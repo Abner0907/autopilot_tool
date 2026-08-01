@@ -144,13 +144,22 @@ void MavlinkReceiver::handleDistanceSensor(const mavlink_message_t& msg)
   mavlink_distance_sensor_t distance{};
   mavlink_msg_distance_sensor_decode(&msg, &distance);
 
-  const bool distanceChanged =
-      !_hasPreviousDistance || distance.current_distance != _previousDistance.current_distance;
-
-  markIfChanged(DistanceSensor, distanceChanged);
-
-  _previousDistance = distance;
-  _hasPreviousDistance = true;
+  // current_distance rarely changes value-to-value while looking at the same
+  // object, so freshness is judged by "did we just receive a valid reading"
+  // rather than "did the value change". 65535 (UINT16_MAX) is the MAVLink
+  // sentinel for an out-of-range/invalid measurement.
+  const bool valid = distance.current_distance != UINT16_MAX;
+  if (valid)
+  {
+    _lastChangeTimer[DistanceSensor].start();
+    _everUpdated[DistanceSensor] = true;
+  }
+  else
+  {
+    // Invalid reading: treat as immediately stale rather than waiting for
+    // the 1s timeout, so it turns red right away.
+    _everUpdated[DistanceSensor] = false;
+  }
 
   emit distanceSensorUpdated();
 }

@@ -9,7 +9,11 @@ Tracked groups (indicator turns red if no new value observed for > 1s):
 - Gyro: `xgyro`, `ygyro`, `zgyro`
 - Mag: `xmag`, `ymag`, `zmag`
 - `pressure_alt`
-- `DISTANCE_SENSOR.current_distance`
+- `DISTANCE_SENSOR.current_distance` — green while a *valid* reading (not
+  `65535`/`UINT16_MAX`, MAVLink's out-of-range sentinel) keeps arriving;
+  red immediately on an invalid reading or after 1s of silence. Judged by
+  "did we just get a valid reading", not "did the value change", since
+  `current_distance` often holds steady while looking at the same object.
 
 ## Build (Ubuntu)
 

@@ -77,9 +77,6 @@ private:
   bool _hasPrevious = false;
   mavlink_highres_imu_t _previous{};
 
-  bool _hasPreviousDistance = false;
-  mavlink_distance_sensor_t _previousDistance{};
-
   std::array<QElapsedTimer, GroupCount> _lastChangeTimer;
   std::array<bool, GroupCount> _everUpdated{};
 
