@@ -41,6 +41,10 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   connect(openLogDownloadButton, &QPushButton::clicked, this, &MainWindow::onOpenLogDownloadClicked);
   topRow->addWidget(openLogDownloadButton);
 
+  auto* openULogViewerButton = new QPushButton("ULog Viewer...", central);
+  connect(openULogViewerButton, &QPushButton::clicked, this, &MainWindow::onOpenULogViewerClicked);
+  topRow->addWidget(openULogViewerButton);
+
   _attitudeIndicator = new AttitudeIndicator(_receiver, central);
   topRow->addWidget(_attitudeIndicator);
   layout->addLayout(topRow);
@@ -110,4 +114,16 @@ void MainWindow::onOpenLogDownloadClicked()
   _logDownloadWindow->show();
   _logDownloadWindow->raise();
   _logDownloadWindow->activateWindow();
+}
+
+void MainWindow::onOpenULogViewerClicked()
+{
+  if (!_ulogViewerWindow)
+  {
+    _ulogViewerWindow = new ULogViewerWindow(this);
+    _ulogViewerWindow->setAttribute(Qt::WA_DeleteOnClose, false);
+  }
+  _ulogViewerWindow->show();
+  _ulogViewerWindow->raise();
+  _ulogViewerWindow->activateWindow();
 }

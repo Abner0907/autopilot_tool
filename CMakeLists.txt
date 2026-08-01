@@ -43,6 +43,10 @@ add_executable(mavlink_monitor
     app/src/parameter_viewer_window.h
     app/src/log_download_window.cpp
     app/src/log_download_window.h
+    app/src/ulog_parser.cpp
+    app/src/ulog_parser.h
+    app/src/ulog_viewer_window.cpp
+    app/src/ulog_viewer_window.h
     app/src/mavlink_link.h
     app/src/serial_link.cpp
     app/src/serial_link.h

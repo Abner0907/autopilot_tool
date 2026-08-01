@@ -15,6 +15,7 @@
 #include "inspector_window.h"
 #include "parameter_viewer_window.h"
 #include "log_download_window.h"
+#include "ulog_viewer_window.h"
 
 class QLabel;
 
@@ -29,6 +30,7 @@ private slots:
   void onOpenInspectorClicked();
   void onOpenParameterViewerClicked();
   void onOpenLogDownloadClicked();
+  void onOpenULogViewerClicked();
 
 private:
   std::unique_ptr<MavlinkLink> _link;
@@ -44,4 +46,5 @@ private:
   InspectorWindow* _inspectorWindow = nullptr;
   ParameterViewerWindow* _parameterViewerWindow = nullptr;
   LogDownloadWindow* _logDownloadWindow = nullptr;
+  ULogViewerWindow* _ulogViewerWindow = nullptr;
 };

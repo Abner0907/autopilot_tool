@@ -1,0 +1,726 @@
+#include "ulog_parser.h"
+
+#include <cstdio>
+#include <functional>
+
+namespace
+{
+// ULog on-disk message layout, from ulog_messages.h in PlotJuggler's
+// DataLoadULog plugin / the PX4 ULog spec.
+#pragma pack(push, 1)
+struct FileHeader
+{
+  uint8_t magic[8];
+  uint64_t timestamp;
+};
+#pragma pack(pop)
+
+constexpr int kMsgHeaderLen = 3;  // uint16_t msg_size + uint8_t msg_type
+
+enum class MsgType : uint8_t
+{
+  Format = 'F',
+  Data = 'D',
+  Info = 'I',
+  InfoMultiple = 'M',
+  Parameter = 'P',
+  ParameterDefault = 'Q',
+  AddLoggedMsg = 'A',
+  RemoveLoggedMsg = 'R',
+  Sync = 'S',
+  Dropout = 'O',
+  Logging = 'L',
+  LoggingTagged = 'C',
+  FlagBits = 'B',
+};
+
+bool startsWith(const std::string& s, const char* prefix)
+{
+  const size_t len = std::strlen(prefix);
+  return s.size() >= len && s.compare(0, len, prefix) == 0;
+}
+
+bool endsWith(const std::string& s, char suffix)
+{
+  return !s.empty() && s.back() == suffix;
+}
+
+std::vector<std::string> splitString(const std::string& s, char delim)
+{
+  std::vector<std::string> parts;
+  size_t pos = 0;
+  while (pos <= s.size())
+  {
+    size_t next = s.find(delim, pos);
+    if (next == std::string::npos)
+    {
+      next = s.size();
+    }
+    parts.push_back(s.substr(pos, next - pos));
+    pos = next + 1;
+  }
+  return parts;
+}
+}  // namespace
+
+ULogParser::ULogParser(DataStream& datastream, bool parseData)
+{
+  if (!readFileHeader(datastream))
+  {
+    throw std::runtime_error("ULog: wrong header");
+  }
+  if (!readFileDefinitions(datastream))
+  {
+    throw std::runtime_error("ULog: error loading definitions");
+  }
+
+  datastream.offset = _dataSectionStart;
+
+  while (datastream)
+  {
+    if (datastream.offset + kMsgHeaderLen > datastream._length)
+    {
+      break;  // truncated trailing header - stop rather than read out of bounds
+    }
+    uint16_t msgSize;
+    uint8_t msgType;
+    {
+      char header[kMsgHeaderLen];
+      datastream.read(header, kMsgHeaderLen);
+      memcpy(&msgSize, header, sizeof(uint16_t));
+      msgType = static_cast<uint8_t>(header[2]);
+    }
+    if (datastream.offset + msgSize > datastream._length)
+    {
+      break;  // truncated trailing message - stop rather than read out of bounds
+    }
+
+    _readBuffer.resize(static_cast<size_t>(msgSize) + 1);
+    char* message = _readBuffer.data();
+    datastream.read(message, msgSize);
+    message[msgSize] = '\0';
+
+    switch (static_cast<MsgType>(msgType))
+    {
+      case MsgType::AddLoggedMsg:
+      {
+        Subscription sub;
+        sub.multi_id = static_cast<uint8_t>(message[0]);
+        memcpy(&sub.msg_id, message + 1, sizeof(uint16_t));
+        sub.message_name.assign(message + 3, static_cast<size_t>(msgSize) - 3);
+
+        const auto it = _formats.find(sub.message_name);
+        if (it != _formats.end())
+        {
+          sub.format = &it->second;
+        }
+        if (sub.multi_id > 0)
+        {
+          _messageNamesWithMultiId.insert(sub.message_name);
+        }
+        _subscriptions[sub.msg_id] = sub;
+      }
+      break;
+
+      case MsgType::RemoveLoggedMsg:
+      {
+        uint16_t msgId;
+        memcpy(&msgId, message, sizeof(uint16_t));
+        _subscriptions.erase(msgId);
+      }
+      break;
+
+      case MsgType::Data:
+      {
+        if (!parseData)
+        {
+          break;
+        }
+        uint16_t msgId;
+        memcpy(&msgId, message, sizeof(uint16_t));
+        const auto subIt = _subscriptions.find(msgId);
+        if (subIt == _subscriptions.end() || !subIt->second.format)
+        {
+          continue;
+        }
+        parseDataMessage(subIt->second, message + 2);
+      }
+      break;
+
+      case MsgType::Parameter:
+      {
+        // key: 1-byte length + "<type> <name>", then the value bytes.
+        const uint8_t keyLen = static_cast<uint8_t>(message[0]);
+        std::string key(message + 1, keyLen);
+        const size_t spacePos = key.find(' ');
+        if (spacePos != std::string::npos)
+        {
+          Parameter param;
+          param.name = key.substr(spacePos + 1);
+          const std::string type = key.substr(0, spacePos);
+          const char* valuePtr = message + 1 + keyLen;
+          if (type == "float")
+          {
+            float v;
+            memcpy(&v, valuePtr, sizeof(float));
+            param.value = v;
+          }
+          else
+          {
+            int32_t v;
+            memcpy(&v, valuePtr, sizeof(int32_t));
+            param.value = v;
+          }
+          bool found = false;
+          for (Parameter& existing : _parameters)
+          {
+            if (existing.name == param.name)
+            {
+              existing = param;
+              found = true;
+              break;
+            }
+          }
+          if (!found)
+          {
+            _parameters.push_back(param);
+          }
+        }
+      }
+      break;
+
+      case MsgType::Logging:
+      {
+        // level(1) + timestamp(8) + message text (remainder)
+        if (msgSize >= 9)
+        {
+          MessageLog log;
+          log.level = message[0];
+          memcpy(&log.timestamp, message + 1, sizeof(uint64_t));
+          log.message.assign(message + 9, static_cast<size_t>(msgSize) - 9);
+          _messageLogs.push_back(std::move(log));
+        }
+      }
+      break;
+
+      default:
+        break;  // SYNC/DROPOUT/INFO_MULTIPLE/PARAMETER_DEFAULT: not needed for plotting
+    }
+  }
+}
+
+void ULogParser::parseDataMessage(const Subscription& sub, const char* message)
+{
+  std::string tsName = sub.message_name;
+  if (_messageNamesWithMultiId.count(tsName) > 0)
+  {
+    char buf[16];
+    snprintf(buf, sizeof(buf), ".%02d", sub.multi_id);
+    tsName += buf;
+  }
+
+  auto it = _timeseries.find(tsName);
+  if (it == _timeseries.end())
+  {
+    it = _timeseries.insert({ tsName, createTimeseries(*sub.format) }).first;
+  }
+
+  size_t index = 0;
+  parseSimpleDataMessage(it->second, *sub.format, message, &index);
+}
+
+const char* ULogParser::parseSimpleDataMessage(Timeseries& ts, const Format& format, const char* message,
+                                                size_t* index)
+{
+  bool timestampPushed = false;
+  for (const Field& field : format.fields)
+  {
+    if (startsWith(field.field_name, "_padding"))
+    {
+      message += field.array_size;
+      continue;
+    }
+
+    for (int arrayPos = 0; arrayPos < field.array_size; ++arrayPos)
+    {
+      if (format.timestamp_idx >= 0 && static_cast<int>(*index) == format.timestamp_idx && !timestampPushed)
+      {
+        timestampPushed = true;
+        uint64_t t;
+        memcpy(&t, message, sizeof(uint64_t));
+        ts.timestamps.push_back(t);
+        message += sizeof(uint64_t);
+      }
+
+      double value = 0.0;
+      switch (field.type)
+      {
+        case UINT8:
+        {
+          uint8_t v;
+          memcpy(&v, message, 1);
+          value = v;
+          message += 1;
+        }
+        break;
+        case INT8:
+        {
+          int8_t v;
+          memcpy(&v, message, 1);
+          value = v;
+          message += 1;
+        }
+        break;
+        case UINT16:
+        {
+          uint16_t v;
+          memcpy(&v, message, 2);
+          value = v;
+          message += 2;
+        }
+        break;
+        case INT16:
+        {
+          int16_t v;
+          memcpy(&v, message, 2);
+          value = v;
+          message += 2;
+        }
+        break;
+        case UINT32:
+        {
+          uint32_t v;
+          memcpy(&v, message, 4);
+          value = v;
+          message += 4;
+        }
+        break;
+        case INT32:
+        {
+          int32_t v;
+          memcpy(&v, message, 4);
+          value = v;
+          message += 4;
+        }
+        break;
+        case UINT64:
+        {
+          uint64_t v;
+          memcpy(&v, message, 8);
+          value = static_cast<double>(v);
+          message += 8;
+        }
+        break;
+        case INT64:
+        {
+          int64_t v;
+          memcpy(&v, message, 8);
+          value = static_cast<double>(v);
+          message += 8;
+        }
+        break;
+        case FLOAT:
+        {
+          float v;
+          memcpy(&v, message, 4);
+          value = v;
+          message += 4;
+        }
+        break;
+        case DOUBLE:
+        {
+          double v;
+          memcpy(&v, message, 8);
+          value = v;
+          message += 8;
+        }
+        break;
+        case CHAR:
+        {
+          value = static_cast<double>(message[0]);
+          message += 1;
+        }
+        break;
+        case BOOL:
+        {
+          value = message[0] != 0 ? 1.0 : 0.0;
+          message += 1;
+        }
+        break;
+        case OTHER:
+        {
+          const auto formatIt = _formats.find(field.other_type_id);
+          if (formatIt == _formats.end())
+          {
+            break;  // unknown nested type - can't safely continue decoding this message
+          }
+          message += sizeof(uint64_t);  // nested struct's own (unused) timestamp field
+          message = parseSimpleDataMessage(ts, formatIt->second, message, index);
+        }
+        break;
+      }
+
+      if (field.type != OTHER)
+      {
+        ts.data[(*index)++].second.push_back(value);
+      }
+    }
+  }
+  return message;
+}
+
+ULogParser::Timeseries ULogParser::createTimeseries(const Format& format)
+{
+  Timeseries ts;
+
+  std::function<void(const Format&, const std::string&)> appendFields = [&](const Format& fmt,
+                                                                              const std::string& prefix) {
+    for (const Field& field : fmt.fields)
+    {
+      if (startsWith(field.field_name, "_padding"))
+      {
+        continue;
+      }
+      const std::string newPrefix = prefix + "/" + field.field_name;
+      for (int i = 0; i < field.array_size; ++i)
+      {
+        std::string suffix;
+        if (field.array_size > 1)
+        {
+          char buf[16];
+          snprintf(buf, sizeof(buf), ".%02d", i);
+          suffix = buf;
+        }
+        if (field.type != OTHER)
+        {
+          ts.data.push_back({ newPrefix + suffix, std::vector<double>() });
+        }
+        else
+        {
+          const auto it = _formats.find(field.other_type_id);
+          if (it != _formats.end())
+          {
+            appendFields(it->second, newPrefix + suffix);
+          }
+        }
+      }
+    }
+  };
+  appendFields(format, {});
+  return ts;
+}
+
+bool ULogParser::readFileHeader(DataStream& ds)
+{
+  FileHeader header;
+  ds.read(reinterpret_cast<char*>(&header), sizeof(header));
+  if (!ds)
+  {
+    return false;
+  }
+  static const uint8_t magic[7] = { 'U', 'L', 'o', 'g', 0x01, 0x12, 0x35 };
+  return memcmp(magic, header.magic, sizeof(magic)) == 0;
+}
+
+bool ULogParser::readFileDefinitions(DataStream& ds)
+{
+  while (true)
+  {
+    if (ds.offset + kMsgHeaderLen > ds._length)
+    {
+      return false;
+    }
+    uint16_t msgSize;
+    uint8_t msgType;
+    {
+      char header[kMsgHeaderLen];
+      ds.read(header, kMsgHeaderLen);
+      memcpy(&msgSize, header, sizeof(uint16_t));
+      msgType = static_cast<uint8_t>(header[2]);
+    }
+    if (ds.offset + msgSize > ds._length)
+    {
+      return false;
+    }
+
+    switch (static_cast<MsgType>(msgType))
+    {
+      case MsgType::FlagBits:
+        if (!readFlagBits(ds, msgSize))
+        {
+          return false;
+        }
+        break;
+      case MsgType::Format:
+        if (!readFormat(ds, msgSize))
+        {
+          return false;
+        }
+        break;
+      case MsgType::Parameter:
+        if (!readParameter(ds, msgSize))
+        {
+          return false;
+        }
+        break;
+      case MsgType::Info:
+        if (!readInfo(ds, msgSize))
+        {
+          return false;
+        }
+        break;
+      case MsgType::AddLoggedMsg:
+        _dataSectionStart = ds.offset - kMsgHeaderLen;
+        return true;
+      default:
+        ds.offset += msgSize;  // INFO_MULTIPLE/PARAMETER_DEFAULT/unknown: skip
+        break;
+    }
+  }
+}
+
+bool ULogParser::readFlagBits(DataStream& ds, uint16_t msgSize)
+{
+  ds.offset += msgSize;  // appended-data handling not needed for plotting
+  return true;
+}
+
+bool ULogParser::readFormat(DataStream& ds, uint16_t msgSize)
+{
+  _readBuffer.resize(static_cast<size_t>(msgSize) + 1);
+  char* buffer = _readBuffer.data();
+  ds.read(buffer, msgSize);
+  if (!ds)
+  {
+    return false;
+  }
+  buffer[msgSize] = '\0';
+
+  const std::string str(buffer);
+  const size_t colonPos = str.find(':');
+  if (colonPos == std::string::npos)
+  {
+    return false;
+  }
+
+  Format format;
+  format.name = str.substr(0, colonPos);
+
+  for (std::string fieldSection : splitString(str.substr(colonPos + 1), ';'))
+  {
+    if (fieldSection.empty())
+    {
+      continue;
+    }
+    const std::vector<std::string> pair = splitString(fieldSection, ' ');
+    if (pair.size() < 2)
+    {
+      continue;
+    }
+    std::string typeStr = pair[0];
+    const std::string& fieldName = pair[1];
+
+    Field field;
+    struct TypeEntry
+    {
+      const char* prefix;
+      FormatType type;
+    };
+    static const TypeEntry kTypes[] = {
+      { "int8_t", INT8 },   { "int16_t", INT16 },   { "int32_t", INT32 },   { "int64_t", INT64 },
+      { "uint8_t", UINT8 }, { "uint16_t", UINT16 }, { "uint32_t", UINT32 }, { "uint64_t", UINT64 },
+      { "double", DOUBLE }, { "float", FLOAT },     { "bool", BOOL },       { "char", CHAR },
+    };
+
+    bool matched = false;
+    for (const TypeEntry& entry : kTypes)
+    {
+      if (startsWith(typeStr, entry.prefix))
+      {
+        field.type = entry.type;
+        typeStr = typeStr.substr(std::strlen(entry.prefix));
+        matched = true;
+        break;
+      }
+    }
+    if (!matched)
+    {
+      field.type = OTHER;
+      const size_t bracketPos = typeStr.find('[');
+      if (bracketPos != std::string::npos && endsWith(typeStr, ']'))
+      {
+        field.other_type_id = typeStr.substr(0, bracketPos);
+        typeStr = typeStr.substr(bracketPos);
+      }
+      else
+      {
+        field.other_type_id = typeStr;
+        typeStr.clear();
+      }
+    }
+
+    field.array_size = 1;
+    if (!typeStr.empty() && typeStr[0] == '[')
+    {
+      field.array_size = 0;
+      size_t i = 1;
+      while (i < typeStr.size() && typeStr[i] != ']')
+      {
+        field.array_size = field.array_size * 10 + (typeStr[i] - '0');
+        ++i;
+      }
+    }
+
+    if (field.type == UINT64 && fieldName == "timestamp")
+    {
+      format.timestamp_idx = static_cast<int>(format.fields.size());
+    }
+    else
+    {
+      field.field_name = fieldName;
+      format.fields.push_back(field);
+    }
+  }
+
+  _formats[format.name] = std::move(format);
+  return true;
+}
+
+bool ULogParser::readInfo(DataStream& ds, uint16_t msgSize)
+{
+  _readBuffer.resize(msgSize);
+  char* message = _readBuffer.data();
+  ds.read(message, msgSize);
+  if (!ds)
+  {
+    return false;
+  }
+
+  const uint8_t keyLen = static_cast<uint8_t>(message[0]);
+  if (static_cast<size_t>(1 + keyLen) > msgSize)
+  {
+    return true;  // malformed - skip rather than read out of bounds
+  }
+  const std::string rawKey(message + 1, keyLen);
+  const char* valuePtr = message + 1 + keyLen;
+  const size_t valueLen = static_cast<size_t>(msgSize) - 1 - keyLen;
+
+  const size_t spacePos = rawKey.find(' ');
+  if (spacePos == std::string::npos)
+  {
+    return true;
+  }
+  const std::string type = rawKey.substr(0, spacePos);
+  const std::string key = rawKey.substr(spacePos + 1);
+
+  std::string value;
+  if (startsWith(type, "char["))
+  {
+    value.assign(valuePtr, valueLen);
+  }
+  else if (type == "bool" && valueLen >= 1)
+  {
+    value = (*reinterpret_cast<const uint8_t*>(valuePtr) != 0) ? "true" : "false";
+  }
+  else if (type == "uint8_t" && valueLen >= 1)
+  {
+    value = std::to_string(*reinterpret_cast<const uint8_t*>(valuePtr));
+  }
+  else if (type == "int8_t" && valueLen >= 1)
+  {
+    value = std::to_string(*reinterpret_cast<const int8_t*>(valuePtr));
+  }
+  else if (type == "uint16_t" && valueLen >= 2)
+  {
+    uint16_t v;
+    memcpy(&v, valuePtr, 2);
+    value = std::to_string(v);
+  }
+  else if (type == "int16_t" && valueLen >= 2)
+  {
+    int16_t v;
+    memcpy(&v, valuePtr, 2);
+    value = std::to_string(v);
+  }
+  else if (type == "uint32_t" && valueLen >= 4)
+  {
+    uint32_t v;
+    memcpy(&v, valuePtr, 4);
+    value = std::to_string(v);
+  }
+  else if (type == "int32_t" && valueLen >= 4)
+  {
+    int32_t v;
+    memcpy(&v, valuePtr, 4);
+    value = std::to_string(v);
+  }
+  else if (type == "uint64_t" && valueLen >= 8)
+  {
+    uint64_t v;
+    memcpy(&v, valuePtr, 8);
+    value = std::to_string(v);
+  }
+  else if (type == "int64_t" && valueLen >= 8)
+  {
+    int64_t v;
+    memcpy(&v, valuePtr, 8);
+    value = std::to_string(v);
+  }
+  else if (type == "float" && valueLen >= 4)
+  {
+    float v;
+    memcpy(&v, valuePtr, 4);
+    value = std::to_string(v);
+  }
+  else if (type == "double" && valueLen >= 8)
+  {
+    double v;
+    memcpy(&v, valuePtr, 8);
+    value = std::to_string(v);
+  }
+  else
+  {
+    return true;  // unknown/unsupported type - skip rather than misinterpret bytes
+  }
+
+  _info[key] = value;
+  return true;
+}
+
+bool ULogParser::readParameter(DataStream& ds, uint16_t msgSize)
+{
+  _readBuffer.resize(msgSize);
+  char* message = _readBuffer.data();
+  ds.read(message, msgSize);
+  if (!ds)
+  {
+    return false;
+  }
+
+  const uint8_t keyLen = static_cast<uint8_t>(message[0]);
+  std::string key(message + 1, keyLen);
+  const size_t spacePos = key.find(' ');
+  if (spacePos == std::string::npos)
+  {
+    return true;
+  }
+
+  Parameter param;
+  param.name = key.substr(spacePos + 1);
+  const std::string type = key.substr(0, spacePos);
+  const char* valuePtr = message + 1 + keyLen;
+  if (type == "float")
+  {
+    float v;
+    memcpy(&v, valuePtr, sizeof(float));
+    param.value = v;
+  }
+  else
+  {
+    int32_t v;
+    memcpy(&v, valuePtr, sizeof(int32_t));
+    param.value = v;
+  }
+  _parameters.push_back(param);
+  return true;
+}

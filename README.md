@@ -314,6 +314,39 @@ as "N% - X.X KB/s", the speed averaged over a ~500ms window (matching
 `mavftp_gui.py`'s update interval) rather than jittering per ~90-byte
 `LOG_DATA` packet.
 
+## ULog Viewer
+
+The "ULog Viewer..." button opens a window for browsing and plotting a
+`.ulg` file already on disk (typically one just fetched via Log
+Download...) - modeled on `mavftp_gui.py`'s ULog Viewer window
+(`open_ulog_viewer`) and on PlotJuggler's `DataLoadULog` plugin, whose
+`ulog_parser.h`/`.cpp` was ported into this project's own
+`app/src/ulog_parser.{h,cpp}` (trimmed to just what's needed here:
+FORMAT/ADD_LOGGED_MSG/DATA/PARAMETER/INFO/LOGGING messages, skipping only
+appended-data/hardfault handling).
+
+**Open .ulg File...** picks a file and parses it fully into memory (a
+full flight log is typically tens of MB, small enough to hold outright
+rather than stream). The window has three tabs:
+
+- **Plot**: the left pane lists every logged topic as a tree, with each
+  of its numeric fields underneath (multi-instance topics like
+  dual-battery logs get a `.00`/`.01` suffix, matching the vehicle's own
+  multi-id scheme); a search box above it filters the tree by topic or
+  field name (matching either hides the topic entirely, matching a field
+  keeps just that field visible). Check a field to plot it. The right
+  pane is a static plot (the whole log is already loaded, so unlike the
+  live Inspector's rolling-window view, the x-axis just spans the full
+  flight - seconds since the topic's first sample) with every checked
+  field overlaid as its own colored curve.
+- **Info**: the file's `INFO` key/value properties (build tag, hardware
+  and firmware version, vehicle UUID, etc.), same data mavftp_gui.py's
+  "Message Info" tabs show.
+- **Message Logs**: the `LOGGING` messages recorded during the flight
+  (timestamp, syslog level, text - the same messages that show up as
+  `STATUSTEXT` live), with a search box to filter by level or message
+  text, matching mavftp_gui.py's "Logged Messages" tab.
+
 ## CI
 
 GitHub Actions (`.github/workflows/build.yml`) builds Ubuntu, Windows, and
