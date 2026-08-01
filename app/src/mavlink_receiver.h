@@ -58,6 +58,18 @@ public:
   // non-float parameters (mavlink_param_union_t), not a numeric cast.
   void setParam(const QString& paramId, double value, quint8 paramType);
 
+  // True once a HEARTBEAT has been seen, i.e. once param/motor-test commands
+  // have somewhere to go.
+  bool hasVehicle() const { return _hasTarget; }
+
+  // Sends MAV_CMD_DO_MOTOR_TEST for a single motor, PWM throttle type (per
+  // MotorComponent::motorTest in FlyDynamics3/QGC, but with an absolute PWM
+  // value in the 1100-1900 range instead of a percentage). motorNumber is
+  // 1-based, as labeled on the board (MOTOR_TEST_ORDER_BOARD). The command
+  // needs to be resent periodically (e.g. while a slider is being dragged)
+  // since the vehicle only holds the test throttle for timeoutSecs.
+  void testMotor(int motorNumber, int pwmValue, int timeoutSecs = 3);
+
 public slots:
   void feed(const QByteArray& data);
 

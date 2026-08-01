@@ -7,6 +7,7 @@
 #include "mavlink_receiver.h"
 #include "status_panel.h"
 #include "param_panel.h"
+#include "motor_test_panel.h"
 
 class MainWindow : public QMainWindow
 {
@@ -19,4 +20,5 @@ private:
   MavlinkReceiver* _receiver;
   StatusPanel* _statusPanel;
   ParamPanel* _paramPanel;
+  MotorTestPanel* _motorTestPanel;
 };

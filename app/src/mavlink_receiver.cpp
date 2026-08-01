@@ -337,3 +337,25 @@ void MavlinkReceiver::setParam(const QString& paramId, double value, quint8 para
   const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
   emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
 }
+
+void MavlinkReceiver::testMotor(int motorNumber, int pwmValue, int timeoutSecs)
+{
+  if (!_hasTarget)
+  {
+    return;
+  }
+
+  mavlink_message_t msg;
+  mavlink_msg_command_long_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, _targetComponent,
+                                 MAV_CMD_DO_MOTOR_TEST,
+                                 0,  // confirmation
+                                 static_cast<float>(motorNumber), MOTOR_TEST_THROTTLE_PWM,
+                                 static_cast<float>(pwmValue), static_cast<float>(timeoutSecs),
+                                 1.0f,  // motor count: this single motor only
+                                 0.0f,  // empty
+                                 MOTOR_TEST_ORDER_BOARD);
+
+  uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
+  emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
+}

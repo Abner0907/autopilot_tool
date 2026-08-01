@@ -59,6 +59,28 @@ values on the connected vehicle: `COM_STEAL_MODE` and `LED_STROB_EN`.
   `mavlink_param_union_t` (matching PX4/ArduPilot/QGC), not numerically
   cast — required for `PARAM_SET`/`PARAM_VALUE` to round-trip correctly.
 
+## Motor test
+
+Below the parameters, a motor test panel sends `MAV_CMD_DO_MOTOR_TEST`
+(PWM throttle type, `MOTOR_TEST_ORDER_BOARD`) - mirroring
+`MotorComponent`/`Vehicle::motorTest` in FlyDynamics3/QGC, but with an
+absolute PWM value instead of a percentage:
+- One slider per motor (1-4), each 1100-1900 PWM, sends a test command for
+  just that motor as it's dragged.
+- An "All motors" slider drives all 4 sliders/motors together to the same
+  value.
+- **Stop All** snaps every slider back to 1100 (idle) immediately.
+- Since the vehicle only holds a motor test throttle for a few seconds, any
+  motor left above idle is resent automatically once per second so it
+  keeps running until you move its slider back down or hit Stop All -
+  mirroring `Vehicle::_commandCanBeDuplicated`'s handling of
+  `MAV_CMD_DO_MOTOR_TEST` in FlyDynamics3/QGC.
+- The panel is disabled until the vehicle's first `HEARTBEAT` is seen.
+
+**Safety:** this sends raw motor test commands with no arm/prop-removed
+checks of its own - only use it the way you would QGC's motor test screen
+(props off, vehicle secured).
+
 ## CI
 
 GitHub Actions (`.github/workflows/build.yml`) builds both an Ubuntu and a

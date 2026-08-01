@@ -23,6 +23,8 @@ add_executable(mavlink_monitor
     app/src/status_panel.h
     app/src/param_panel.cpp
     app/src/param_panel.h
+    app/src/motor_test_panel.cpp
+    app/src/motor_test_panel.h
     app/src/mavlink_link.h
     app/src/serial_link.cpp
     app/src/serial_link.h

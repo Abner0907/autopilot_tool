@@ -17,9 +17,11 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
 
   _statusPanel = new StatusPanel(_receiver, central);
   _paramPanel = new ParamPanel(_receiver, central);
+  _motorTestPanel = new MotorTestPanel(_receiver, central);
 
   layout->addWidget(_statusPanel);
   layout->addWidget(_paramPanel);
+  layout->addWidget(_motorTestPanel);
 
   setCentralWidget(central);
 }
