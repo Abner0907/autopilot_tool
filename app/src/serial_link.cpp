@@ -39,3 +39,11 @@ void SerialLink::onReadyRead()
 {
   emit bytesReceived(_port->readAll());
 }
+
+void SerialLink::write(const QByteArray& data)
+{
+  if (_port)
+  {
+    _port->write(data);
+  }
+}

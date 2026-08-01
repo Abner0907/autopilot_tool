@@ -32,6 +32,14 @@ public:
   // Returns -1 if no data has ever been received for that group.
   qint64 msSinceLastChange(Group group) const;
 
+  // Sends a PARAM_REQUEST_READ for the given parameter to the last-seen
+  // heartbeat sender. No-op if no heartbeat has been observed yet.
+  void requestParam(const QString& paramId);
+
+  // Sends a PARAM_SET for the given parameter, encoded with the given
+  // MAV_PARAM_TYPE (matched to what the vehicle last reported for it).
+  void setParam(const QString& paramId, float value, quint8 paramType);
+
 public slots:
   void feed(const QByteArray& data);
 
@@ -39,10 +47,25 @@ signals:
   void highresImuUpdated();
   void distanceSensorUpdated();
 
+  // Emitted the first time a heartbeat is seen from the vehicle, i.e. once
+  // param requests/sets become possible.
+  void vehicleDiscovered();
+
+  // Emitted whenever a PARAM_VALUE is received for any parameter.
+  void paramValueReceived(const QString& paramId, float value, quint8 paramType);
+
+  // Raw bytes that should be sent back out over the active link.
+  void bytesToSend(const QByteArray& data);
+
 private:
   void handleHighresImu(const mavlink_message_t& msg);
   void handleDistanceSensor(const mavlink_message_t& msg);
+  void handleHeartbeat(const mavlink_message_t& msg);
+  void handleParamValue(const mavlink_message_t& msg);
   void markIfChanged(Group group, bool changed);
+
+  static constexpr quint8 kOwnSystemId = 255;
+  static constexpr quint8 kOwnComponentId = 190;
 
   mavlink_message_t _message{};
   mavlink_status_t _status{};
@@ -55,4 +78,8 @@ private:
 
   std::array<QElapsedTimer, GroupCount> _lastChangeTimer;
   std::array<bool, GroupCount> _everUpdated{};
+
+  bool _hasTarget = false;
+  quint8 _targetSystem = 0;
+  quint8 _targetComponent = 0;
 };

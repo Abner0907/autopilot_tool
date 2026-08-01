@@ -33,7 +33,22 @@ void UdpLink::onReadyRead()
   {
     QByteArray datagram;
     datagram.resize(int(_socket->pendingDatagramSize()));
-    _socket->readDatagram(datagram.data(), datagram.size());
+    QHostAddress sender;
+    quint16 senderPort = 0;
+    _socket->readDatagram(datagram.data(), datagram.size(), &sender, &senderPort);
+
+    _peerAddress = sender;
+    _peerPort = senderPort;
+    _hasPeer = true;
+
     emit bytesReceived(datagram);
+  }
+}
+
+void UdpLink::write(const QByteArray& data)
+{
+  if (_socket && _hasPeer)
+  {
+    _socket->writeDatagram(data, _peerAddress, _peerPort);
   }
 }

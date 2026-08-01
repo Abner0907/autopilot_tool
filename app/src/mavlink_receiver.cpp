@@ -1,5 +1,7 @@
 #include "mavlink_receiver.h"
 
+#include <cstring>
+
 MavlinkReceiver::MavlinkReceiver(QObject* parent) : QObject(parent)
 {
   _everUpdated.fill(false);
@@ -27,6 +29,14 @@ void MavlinkReceiver::feed(const QByteArray& data)
       else if (_message.msgid == MAVLINK_MSG_ID_DISTANCE_SENSOR)
       {
         handleDistanceSensor(_message);
+      }
+      else if (_message.msgid == MAVLINK_MSG_ID_HEARTBEAT)
+      {
+        handleHeartbeat(_message);
+      }
+      else if (_message.msgid == MAVLINK_MSG_ID_PARAM_VALUE)
+      {
+        handleParamValue(_message);
       }
     }
   }
@@ -79,4 +89,74 @@ void MavlinkReceiver::handleDistanceSensor(const mavlink_message_t& msg)
   _hasPreviousDistance = true;
 
   emit distanceSensorUpdated();
+}
+
+void MavlinkReceiver::handleHeartbeat(const mavlink_message_t& msg)
+{
+  // Track the vehicle that is talking to us so param requests/sets have a
+  // destination. Ignore heartbeats from other ground control stations.
+  if (msg.compid == MAV_COMP_ID_AUTOPILOT1 || !_hasTarget)
+  {
+    const bool isFirstDiscovery = !_hasTarget;
+    _targetSystem = msg.sysid;
+    _targetComponent = msg.compid;
+    _hasTarget = true;
+
+    if (isFirstDiscovery)
+    {
+      emit vehicleDiscovered();
+    }
+  }
+}
+
+void MavlinkReceiver::handleParamValue(const mavlink_message_t& msg)
+{
+  mavlink_param_value_t param{};
+  mavlink_msg_param_value_decode(&msg, &param);
+
+  char idBuffer[17] = {};
+  std::memcpy(idBuffer, param.param_id, 16);
+  const QString paramId = QString::fromLatin1(idBuffer);
+
+  emit paramValueReceived(paramId, param.param_value, param.param_type);
+}
+
+void MavlinkReceiver::requestParam(const QString& paramId)
+{
+  if (!_hasTarget)
+  {
+    return;
+  }
+
+  char idBuffer[16] = {};
+  const QByteArray idBytes = paramId.toLatin1().left(16);
+  std::memcpy(idBuffer, idBytes.constData(), idBytes.size());
+
+  mavlink_message_t msg;
+  mavlink_msg_param_request_read_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, _targetComponent, idBuffer,
+                                       -1);
+
+  uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
+  emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
+}
+
+void MavlinkReceiver::setParam(const QString& paramId, float value, quint8 paramType)
+{
+  if (!_hasTarget)
+  {
+    return;
+  }
+
+  char idBuffer[16] = {};
+  const QByteArray idBytes = paramId.toLatin1().left(16);
+  std::memcpy(idBuffer, idBytes.constData(), idBytes.size());
+
+  mavlink_message_t msg;
+  mavlink_msg_param_set_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, _targetComponent, idBuffer, value,
+                              paramType);
+
+  uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
+  emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
 }

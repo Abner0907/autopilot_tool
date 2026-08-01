@@ -13,6 +13,7 @@ public:
 
   virtual bool open() = 0;
   virtual void close() = 0;
+  virtual void write(const QByteArray& data) = 0;
 
 signals:
   void bytesReceived(const QByteArray& data);

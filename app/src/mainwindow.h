@@ -6,6 +6,7 @@
 #include "mavlink_link.h"
 #include "mavlink_receiver.h"
 #include "status_panel.h"
+#include "param_panel.h"
 
 class MainWindow : public QMainWindow
 {
@@ -16,5 +17,6 @@ public:
 private:
   std::unique_ptr<MavlinkLink> _link;
   MavlinkReceiver* _receiver;
-  StatusPanel* _panel;
+  StatusPanel* _statusPanel;
+  ParamPanel* _paramPanel;
 };

@@ -12,6 +12,7 @@ public:
 
   bool open() override;
   void close() override;
+  void write(const QByteArray& data) override;
 
 private slots:
   void onReadyRead();

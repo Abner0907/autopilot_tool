@@ -22,9 +22,20 @@ cmake --build build -j$(nproc)
 ## Run
 
 ```sh
-./build/mavlink_monitor --serial /dev/ttyUSB0 --baud 57600
-./build/mavlink_monitor --udp-port 14550
+./build/mavlink_monitor
 ```
+
+On launch, a dialog lets you choose Serial (port + baud rate) or UDP
+(listen port) and connect. The main window then shows the freshness panel.
+
+## Parameters
+
+Below the freshness panel, a small parameter widget lets you read and set
+`COM_STEAL_MODE` on the connected vehicle:
+- **Refresh** sends `PARAM_REQUEST_READ` and shows the value once
+  `PARAM_VALUE` comes back.
+- **Set** sends `PARAM_SET` with the spin box value.
+- The vehicle is auto-refreshed once its first `HEARTBEAT` is seen.
 
 ## CI
 
