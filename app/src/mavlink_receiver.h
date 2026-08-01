@@ -23,6 +23,7 @@ public:
     Mag,
     PressureAlt,
     DistanceSensor,
+    BatteryLock,
     GroupCount
   };
 
@@ -48,6 +49,7 @@ public slots:
 signals:
   void highresImuUpdated();
   void distanceSensorUpdated();
+  void batteryStatusUpdated();
 
   // Emitted the first time a heartbeat is seen from the vehicle, i.e. once
   // param requests/sets become possible.
@@ -64,6 +66,7 @@ signals:
 private:
   void handleHighresImu(const mavlink_message_t& msg);
   void handleDistanceSensor(const mavlink_message_t& msg);
+  void handleBatteryStatus(const mavlink_message_t& msg);
   void handleHeartbeat(const mavlink_message_t& msg);
   void handleParamValue(const mavlink_message_t& msg);
   void markIfChanged(Group group, bool changed);

@@ -94,6 +94,10 @@ void MavlinkReceiver::feed(const QByteArray& data)
       {
         handleDistanceSensor(_message);
       }
+      else if (_message.msgid == MAVLINK_MSG_ID_BATTERY_STATUS)
+      {
+        handleBatteryStatus(_message);
+      }
       else if (_message.msgid == MAVLINK_MSG_ID_HEARTBEAT)
       {
         handleHeartbeat(_message);
@@ -162,6 +166,28 @@ void MavlinkReceiver::handleDistanceSensor(const mavlink_message_t& msg)
   }
 
   emit distanceSensorUpdated();
+}
+
+void MavlinkReceiver::handleBatteryStatus(const mavlink_message_t& msg)
+{
+  mavlink_battery_status_t battery{};
+  mavlink_msg_battery_status_decode(&msg, &battery);
+
+  // fault_bitmask == 1 (only the lowest fault bit set) is treated as the
+  // "locked/ok" state; any other value (e.g. 5) indicates a fault and is
+  // shown red immediately rather than waiting out the 1s timeout.
+  const bool ok = battery.fault_bitmask == 1;
+  if (ok)
+  {
+    _lastChangeTimer[BatteryLock].start();
+    _everUpdated[BatteryLock] = true;
+  }
+  else
+  {
+    _everUpdated[BatteryLock] = false;
+  }
+
+  emit batteryStatusUpdated();
 }
 
 void MavlinkReceiver::handleHeartbeat(const mavlink_message_t& msg)

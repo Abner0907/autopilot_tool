@@ -14,6 +14,9 @@ Tracked groups (indicator turns red if no new value observed for > 1s):
   red immediately on an invalid reading or after 1s of silence. Judged by
   "did we just get a valid reading", not "did the value change", since
   `current_distance` often holds steady while looking at the same object.
+- `BATTERY_STATUS.fault_bitmask` (Battery Lock) — green while
+  `fault_bitmask == 1` keeps being reported; red immediately for any other
+  value (e.g. `5`) or after 1s of silence.
 
 ## Build (Ubuntu)
 
