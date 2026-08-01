@@ -3,6 +3,12 @@
 Qt5 desktop app that reads MAVLink telemetry over serial or UDP and shows a live
 red/green status panel for `HIGHRES_IMU` freshness.
 
+A small artificial-horizon icon in the top-right corner shows the
+vehicle's current attitude (roll/pitch) from the `ATTITUDE` message,
+rotating/shifting live as it updates. Heading (yaw) is shown as a red "N"
+marker that swings around the ring (like a mini compass rose) plus a
+numeric "HDG" readout underneath.
+
 Tracked groups (indicator turns red if no new value observed for > 1s):
 - `HIGHRES_IMU` message reception
 - Accel: `xacc`, `yacc`, `zacc`

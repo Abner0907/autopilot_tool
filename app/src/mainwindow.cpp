@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 
+#include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -14,6 +15,12 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
 
   auto* central = new QWidget(this);
   auto* layout = new QVBoxLayout(central);
+
+  auto* topRow = new QHBoxLayout;
+  topRow->addStretch();
+  _attitudeIndicator = new AttitudeIndicator(_receiver, central);
+  topRow->addWidget(_attitudeIndicator);
+  layout->addLayout(topRow);
 
   _statusPanel = new StatusPanel(_receiver, central);
   _paramPanel = new ParamPanel(_receiver, central);

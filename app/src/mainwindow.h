@@ -8,6 +8,7 @@
 #include "status_panel.h"
 #include "param_panel.h"
 #include "motor_test_panel.h"
+#include "attitude_indicator.h"
 
 class MainWindow : public QMainWindow
 {
@@ -21,4 +22,5 @@ private:
   StatusPanel* _statusPanel;
   ParamPanel* _paramPanel;
   MotorTestPanel* _motorTestPanel;
+  AttitudeIndicator* _attitudeIndicator;
 };

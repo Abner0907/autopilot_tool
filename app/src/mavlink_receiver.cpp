@@ -174,6 +174,10 @@ void MavlinkReceiver::feed(const QByteArray& data)
       {
         handleEscStatus(_message);
       }
+      else if (_message.msgid == MAVLINK_MSG_ID_ATTITUDE)
+      {
+        handleAttitude(_message);
+      }
       else if (_message.msgid == MAVLINK_MSG_ID_HEARTBEAT)
       {
         handleHeartbeat(_message);
@@ -309,6 +313,19 @@ void MavlinkReceiver::handleEscStatus(const mavlink_message_t& msg)
   }
 
   emit escStatusUpdated();
+}
+
+void MavlinkReceiver::handleAttitude(const mavlink_message_t& msg)
+{
+  mavlink_attitude_t attitude{};
+  mavlink_msg_attitude_decode(&msg, &attitude);
+
+  _roll = attitude.roll;
+  _pitch = attitude.pitch;
+  _yaw = attitude.yaw;
+  _hasAttitude = true;
+
+  emit attitudeUpdated();
 }
 
 void MavlinkReceiver::handleHeartbeat(const mavlink_message_t& msg)

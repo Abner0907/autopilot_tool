@@ -86,6 +86,13 @@ public:
   bool hasEscRpm(int motorNumber) const;
   static constexpr int kMaxEscCount = 4;
 
+  // Latest attitude from ATTITUDE, in radians. Only meaningful if
+  // hasAttitude() is true.
+  double roll() const { return _roll; }
+  double pitch() const { return _pitch; }
+  double yaw() const { return _yaw; }
+  bool hasAttitude() const { return _hasAttitude; }
+
 public slots:
   void feed(const QByteArray& data);
 
@@ -94,6 +101,7 @@ signals:
   void distanceSensorUpdated();
   void batteryStatusUpdated();
   void escStatusUpdated();
+  void attitudeUpdated();
 
   // Emitted the first time a heartbeat is seen from the vehicle, i.e. once
   // param requests/sets become possible.
@@ -112,6 +120,7 @@ private:
   void handleDistanceSensor(const mavlink_message_t& msg);
   void handleBatteryStatus(const mavlink_message_t& msg);
   void handleEscStatus(const mavlink_message_t& msg);
+  void handleAttitude(const mavlink_message_t& msg);
   void handleHeartbeat(const mavlink_message_t& msg);
   void handleParamValue(const mavlink_message_t& msg);
   void markIfChanged(Group group, bool changed);
@@ -139,6 +148,11 @@ private:
 
   std::array<int, kMaxEscCount> _escRpm{};
   std::array<bool, kMaxEscCount> _hasEscRpm{};
+
+  double _roll = 0.0;
+  double _pitch = 0.0;
+  double _yaw = 0.0;
+  bool _hasAttitude = false;
 
   bool _hasTarget = false;
   quint8 _targetSystem = 0;
