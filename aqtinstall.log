@@ -1,0 +1,15 @@
+2026-08-01 19:01:26,046 - aqt.main - INFO - installer 124391663814464 aqtinstall(aqt) v3.3.0 on Python 3.12.3 [CPython GCC 13.3.0]
+2026-08-01 19:01:32,865 - aqt.helper - DEBUG - helper 133140977973056 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt5_5152/Updates.xml.sha256
+2026-08-01 19:02:26,397 - aqt.helper - DEBUG - helper 134066357200704 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt5_5152/Updates.xml.sha256
+2026-08-01 19:03:00,705 - aqt.helper - DEBUG - helper 128923370518336 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt5_5152/Updates.xml.sha256
+2026-08-01 19:03:10,683 - aqt.helper - DEBUG - helper 123966539179840 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt5_5152/Updates.xml.sha256
+2026-08-01 19:03:15,149 - aqt.helper - DEBUG - helper 129423901431616 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt5_5152/Updates.xml.sha256
+2026-08-01 19:03:29,380 - aqt.helper - DEBUG - helper 136669692176192 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt5_5152/Updates.xml.sha256
+2026-08-01 19:03:47,070 - aqt.helper - DEBUG - helper 138191917070144 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt5_5152/Updates.xml.sha256
+2026-08-01 19:03:53,160 - aqt.main - ERROR - installer 138191917070144 The requested modules were not located: ['qt_base']
+==============================Suggested follow-up:==============================
+* Please use 'aqt list-qt windows desktop' to show versions of Qt available.
+* Please use 'aqt list-qt windows desktop --arch <QT_VERSION>' to show architectures available.
+* Please use 'aqt list-qt windows desktop --modules <QT_VERSION>' to show modules available.
+2026-08-01 19:03:59,952 - aqt.helper - DEBUG - helper 124808854923072 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt5_5152/Updates.xml.sha256
+2026-08-01 19:04:39,380 - aqt.helper - DEBUG - helper 128067874576192 Attempt to download checksum at https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt5_5152/Updates.xml.sha256

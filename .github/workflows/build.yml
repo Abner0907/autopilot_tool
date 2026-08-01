@@ -59,14 +59,13 @@ jobs:
         with:
           version: "5.15.2"
           arch: "win64_msvc2019_64"
-          modules: "qtserialport"
-          # The action's default aqtinstall (3.3.*) fails to resolve the
-          # qtserialport module for this exact version/arch with "package
-          # not found while parsing XML" even though the package exists in
-          # Qt's repo metadata - pinning to an earlier, long-stable aqt
-          # release works around it. aqtversion exists precisely for this
-          # ("Version of aqtinstall to use in case of issues").
-          aqtversion: "==3.1.*"
+          # No `modules:` needed: unlike Qt6, QtSerialPort for Qt 5.15.2
+          # Windows isn't a separate addon module at all - it's one of the
+          # base package's own archives (`aqt list-qt windows desktop
+          # --archives 5.15.2 win64_msvc2019_64` lists qtserialport
+          # alongside qtbase, qtdeclarative, etc.), installed automatically.
+          # Requesting it via `modules:` was asking aqt for something that
+          # was never an installable module, hence "package not found".
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
