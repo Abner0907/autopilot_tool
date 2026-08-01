@@ -1,0 +1,45 @@
+cmake_minimum_required(VERSION 3.16)
+project(autopilot_tools LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTOUIC ON)
+set(CMAKE_AUTORCC ON)
+
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
+find_package(Qt5 COMPONENTS Widgets Network SerialPort REQUIRED)
+
+add_executable(mavlink_monitor
+    app/src/main.cpp
+    app/src/mainwindow.cpp
+    app/src/mainwindow.h
+    app/src/status_panel.cpp
+    app/src/status_panel.h
+    app/src/mavlink_link.h
+    app/src/serial_link.cpp
+    app/src/serial_link.h
+    app/src/udp_link.cpp
+    app/src/udp_link.h
+    app/src/mavlink_receiver.cpp
+    app/src/mavlink_receiver.h
+)
+
+target_include_directories(mavlink_monitor PRIVATE
+    ${CMAKE_SOURCE_DIR}/third_party/mavlink
+    ${CMAKE_SOURCE_DIR}/third_party/mavlink/common
+    ${CMAKE_SOURCE_DIR}/app/src
+)
+
+target_compile_definitions(mavlink_monitor PRIVATE MAVLINK_USE_MESSAGE_INFO)
+
+target_link_libraries(mavlink_monitor PRIVATE
+    Qt5::Widgets
+    Qt5::Network
+    Qt5::SerialPort
+)
+
+install(TARGETS mavlink_monitor DESTINATION bin)

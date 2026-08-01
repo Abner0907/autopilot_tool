@@ -1,0 +1,20 @@
+#pragma once
+
+#include <QMainWindow>
+#include <memory>
+
+#include "mavlink_link.h"
+#include "mavlink_receiver.h"
+#include "status_panel.h"
+
+class MainWindow : public QMainWindow
+{
+  Q_OBJECT
+public:
+  explicit MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent = nullptr);
+
+private:
+  std::unique_ptr<MavlinkLink> _link;
+  MavlinkReceiver* _receiver;
+  StatusPanel* _panel;
+};

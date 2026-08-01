@@ -1,0 +1,87 @@
+#include "status_panel.h"
+
+#include <QGridLayout>
+#include <QLabel>
+#include <QPainter>
+#include <QTimer>
+
+IndicatorLed::IndicatorLed(QWidget* parent) : QWidget(parent)
+{
+  setFixedSize(20, 20);
+}
+
+void IndicatorLed::setActive(bool active)
+{
+  if (_active != active)
+  {
+    _active = active;
+    update();
+  }
+}
+
+void IndicatorLed::paintEvent(QPaintEvent*)
+{
+  QPainter painter(this);
+  painter.setRenderHint(QPainter::Antialiasing);
+  painter.setPen(QPen(Qt::black, 1));
+  painter.setBrush(_active ? QColor(0x2e, 0xb8, 0x2e) : QColor(0xc9, 0x2b, 0x2b));
+  painter.drawEllipse(rect().adjusted(1, 1, -1, -1));
+}
+
+namespace
+{
+struct Row
+{
+  const char* label;
+};
+}  // namespace
+
+StatusPanel::StatusPanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget(parent), _receiver(receiver)
+{
+  auto* layout = new QGridLayout(this);
+
+  const std::array<const char*, MavlinkReceiver::GroupCount> groupLabels = { "Accel (xacc, yacc, zacc)",
+                                                                              "Gyro (xgyro, ygyro, zgyro)",
+                                                                              "Mag (xmag, ymag, zmag)",
+                                                                              "Pressure Alt (pressure_alt)" };
+
+  int row = 0;
+  _imuMessageLed = new IndicatorLed(this);
+  layout->addWidget(_imuMessageLed, row, 0);
+  layout->addWidget(new QLabel("HIGHRES_IMU received", this), row, 1);
+  ++row;
+
+  for (int i = 0; i < MavlinkReceiver::GroupCount; ++i)
+  {
+    _groupLeds[i] = new IndicatorLed(this);
+    layout->addWidget(_groupLeds[i], row, 0);
+    layout->addWidget(new QLabel(groupLabels[i], this), row, 1);
+    ++row;
+  }
+
+  connect(_receiver, &MavlinkReceiver::highresImuUpdated, this, &StatusPanel::onImuMessage);
+
+  auto* timer = new QTimer(this);
+  connect(timer, &QTimer::timeout, this, &StatusPanel::refresh);
+  timer->start(200);
+}
+
+void StatusPanel::onImuMessage()
+{
+  _lastMessageTimer.start();
+  _everReceivedMessage = true;
+  refresh();
+}
+
+void StatusPanel::refresh()
+{
+  const bool imuFresh = _everReceivedMessage && _lastMessageTimer.elapsed() <= kStaleAfterMs;
+  _imuMessageLed->setActive(imuFresh);
+
+  for (int i = 0; i < MavlinkReceiver::GroupCount; ++i)
+  {
+    const qint64 ms = _receiver->msSinceLastChange(static_cast<MavlinkReceiver::Group>(i));
+    const bool fresh = ms >= 0 && ms <= kStaleAfterMs;
+    _groupLeds[i]->setActive(fresh);
+  }
+}
