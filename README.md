@@ -30,12 +30,17 @@ On launch, a dialog lets you choose Serial (port + baud rate) or UDP
 
 ## Parameters
 
-Below the freshness panel, a small parameter widget lets you read and set
-`COM_STEAL_MODE` on the connected vehicle:
+Below the freshness panel, one row per parameter lets you read and set
+values on the connected vehicle: `COM_STEAL_MODE` and `LED_STROB_EN`.
+- Each row is an editable combo box: known enum values (e.g. "0: Disabled")
+  are offered as a dropdown, but you can also type any custom integer.
 - **Refresh** sends `PARAM_REQUEST_READ` and shows the value once
   `PARAM_VALUE` comes back.
-- **Set** sends `PARAM_SET` with the spin box value.
-- The vehicle is auto-refreshed once its first `HEARTBEAT` is seen.
+- **Set** sends `PARAM_SET` with the selected/typed value.
+- All rows are auto-refreshed once the vehicle's first `HEARTBEAT` is seen.
+- Non-float parameter values are bit-packed into the wire float per
+  `mavlink_param_union_t` (matching PX4/ArduPilot/QGC), not numerically
+  cast — required for `PARAM_SET`/`PARAM_VALUE` to round-trip correctly.
 
 ## CI
 

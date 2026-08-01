@@ -36,9 +36,11 @@ public:
   // heartbeat sender. No-op if no heartbeat has been observed yet.
   void requestParam(const QString& paramId);
 
-  // Sends a PARAM_SET for the given parameter, encoded with the given
-  // MAV_PARAM_TYPE (matched to what the vehicle last reported for it).
-  void setParam(const QString& paramId, float value, quint8 paramType);
+  // Sends a PARAM_SET for the given parameter. value is the parameter's
+  // real numeric value (not a raw wire float) - it is bit-packed into the
+  // wire float according to paramType, matching how PX4/ArduPilot encode
+  // non-float parameters (mavlink_param_union_t), not a numeric cast.
+  void setParam(const QString& paramId, double value, quint8 paramType);
 
 public slots:
   void feed(const QByteArray& data);
@@ -51,8 +53,10 @@ signals:
   // param requests/sets become possible.
   void vehicleDiscovered();
 
-  // Emitted whenever a PARAM_VALUE is received for any parameter.
-  void paramValueReceived(const QString& paramId, float value, quint8 paramType);
+  // Emitted whenever a PARAM_VALUE is received for any parameter. value is
+  // already decoded to the parameter's real numeric value according to
+  // paramType (see setParam()), not the raw wire float.
+  void paramValueReceived(const QString& paramId, double value, quint8 paramType);
 
   // Raw bytes that should be sent back out over the active link.
   void bytesToSend(const QByteArray& data);

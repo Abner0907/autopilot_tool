@@ -3,63 +3,152 @@
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QLabel>
-#include <QSpinBox>
+#include <QComboBox>
 #include <QPushButton>
 #include <QSignalBlocker>
 
-ParamPanel::ParamPanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget(parent), _receiver(receiver)
+ParamPanel::ParamPanel(MavlinkReceiver* receiver, QWidget* parent)
+  : QWidget(parent), _receiver(receiver), _mainLayout(new QVBoxLayout(this))
 {
-  auto* mainLayout = new QVBoxLayout(this);
+  // COM_STEAL_MODE, PX4 enum:
+  //  @value 0 Disabled
+  //  @value 1 Turnoff Led
+  //  @value 2 Turnoff Led and Sounds
+  //  @value 3 Led Flash Fast
+  addParamRow("COM_STEAL_MODE", MAV_PARAM_TYPE_INT32,
+              { { 0, "Disabled" }, { 1, "Turnoff Led" }, { 2, "Turnoff Led and Sounds" }, { 3, "Led Flash Fast" } });
 
-  auto* row = new QHBoxLayout;
-  row->addWidget(new QLabel(kParamName, this));
-
-  _valueSpin = new QSpinBox(this);
-  _valueSpin->setRange(0, 100);
-  row->addWidget(_valueSpin);
-
-  _refreshButton = new QPushButton("Refresh", this);
-  connect(_refreshButton, &QPushButton::clicked, this, &ParamPanel::onRefreshClicked);
-  row->addWidget(_refreshButton);
-
-  _setButton = new QPushButton("Set", this);
-  connect(_setButton, &QPushButton::clicked, this, &ParamPanel::onSetClicked);
-  row->addWidget(_setButton);
-
-  mainLayout->addLayout(row);
-
-  _statusLabel = new QLabel("Waiting for vehicle...", this);
-  mainLayout->addWidget(_statusLabel);
+  // LED_STROB_EN, PX4 enum:
+  //  @value 0 Strobe light disabled
+  //  @value 1 Strobe light from boot
+  //  @value 2 Strobe light while armed
+  addParamRow(
+      "LED_STROB_EN", MAV_PARAM_TYPE_INT32,
+      { { 0, "Strobe light disabled" }, { 1, "Strobe light from boot" }, { 2, "Strobe light while armed" } });
 
   connect(_receiver, &MavlinkReceiver::paramValueReceived, this, &ParamPanel::onParamValueReceived);
-  connect(_receiver, &MavlinkReceiver::vehicleDiscovered, this, &ParamPanel::onRefreshClicked);
+  connect(_receiver, &MavlinkReceiver::vehicleDiscovered, this, [this]() {
+    for (const auto& row : _params)
+    {
+      requestParam(row.name);
+    }
+  });
 }
 
-void ParamPanel::onRefreshClicked()
+void ParamPanel::addParamRow(const QString& name, quint8 defaultType, const QVector<EnumEntry>& enumValues)
 {
-  _statusLabel->setText("Requesting...");
-  _receiver->requestParam(kParamName);
+  ParamRow row;
+  row.name = name;
+  row.defaultType = defaultType;
+  row.lastType = defaultType;
+
+  auto* rowWidget = new QWidget(this);
+  auto* rowLayout = new QHBoxLayout(rowWidget);
+  rowLayout->setContentsMargins(0, 0, 0, 0);
+
+  rowLayout->addWidget(new QLabel(name, rowWidget));
+
+  auto* combo = new QComboBox(rowWidget);
+  combo->setEditable(true);
+  combo->setInsertPolicy(QComboBox::NoInsert);
+  for (const auto& entry : enumValues)
+  {
+    combo->addItem(QString("%1: %2").arg(entry.value).arg(entry.label), entry.value);
+  }
+  rowLayout->addWidget(combo);
+  row.combo = combo;
+
+  auto* refreshButton = new QPushButton("Refresh", rowWidget);
+  connect(refreshButton, &QPushButton::clicked, this, [this, name]() { requestParam(name); });
+  rowLayout->addWidget(refreshButton);
+
+  auto* setButton = new QPushButton("Set", rowWidget);
+  connect(setButton, &QPushButton::clicked, this, [this, name]() { setParamFromUi(name); });
+  rowLayout->addWidget(setButton);
+
+  auto* statusLabel = new QLabel("Waiting for vehicle...", rowWidget);
+  rowLayout->addWidget(statusLabel);
+  row.statusLabel = statusLabel;
+
+  _mainLayout->addWidget(rowWidget);
+  _params.insert(name, row);
 }
 
-void ParamPanel::onSetClicked()
+void ParamPanel::requestParam(const QString& name)
 {
-  const quint8 paramType = _hasKnownType ? _lastParamType : MAV_PARAM_TYPE_INT32;
-  _receiver->setParam(kParamName, static_cast<float>(_valueSpin->value()), paramType);
-  _statusLabel->setText(QString("Sent %1 = %2, waiting for confirmation...").arg(kParamName).arg(_valueSpin->value()));
-}
-
-void ParamPanel::onParamValueReceived(const QString& paramId, float value, quint8 paramType)
-{
-  if (paramId != kParamName)
+  auto it = _params.find(name);
+  if (it == _params.end())
   {
     return;
   }
+  it->statusLabel->setText("Requesting...");
+  _receiver->requestParam(name);
+}
 
-  _lastParamType = paramType;
-  _hasKnownType = true;
+void ParamPanel::setParamFromUi(const QString& name)
+{
+  auto it = _params.find(name);
+  if (it == _params.end())
+  {
+    return;
+  }
+  ParamRow& row = *it;
 
-  const QSignalBlocker blocker(_valueSpin);
-  _valueSpin->setValue(static_cast<int>(value));
+  const QString text = row.combo->currentText().trimmed();
 
-  _statusLabel->setText(QString("%1 = %2").arg(kParamName).arg(value));
+  // An exact match against a known enum entry's label uses that entry's
+  // value; otherwise treat the text as a custom, directly-typed integer
+  // (allowing values outside the known enum).
+  int value = 0;
+  bool ok = false;
+  const int matchedIndex = row.combo->findText(text);
+  if (matchedIndex >= 0)
+  {
+    value = row.combo->itemData(matchedIndex).toInt();
+    ok = true;
+  }
+  else
+  {
+    value = text.toInt(&ok);
+  }
+
+  if (!ok)
+  {
+    row.statusLabel->setText(QString("Invalid value: %1").arg(text));
+    return;
+  }
+
+  const quint8 paramType = row.hasKnownType ? row.lastType : row.defaultType;
+  _receiver->setParam(name, static_cast<double>(value), paramType);
+  row.statusLabel->setText(QString("Sent %1 = %2, waiting for confirmation...").arg(name).arg(value));
+}
+
+void ParamPanel::onParamValueReceived(const QString& paramId, double value, quint8 paramType)
+{
+  auto it = _params.find(paramId);
+  if (it == _params.end())
+  {
+    return;
+  }
+  ParamRow& row = *it;
+
+  row.lastType = paramType;
+  row.hasKnownType = true;
+
+  const int intValue = static_cast<int>(value);
+  const int index = row.combo->findData(intValue);
+
+  const QSignalBlocker blocker(row.combo);
+  if (index >= 0)
+  {
+    row.combo->setCurrentIndex(index);
+    row.statusLabel->setText(QString("%1 = %2").arg(paramId, row.combo->currentText()));
+  }
+  else
+  {
+    // Value outside the known enum: show it as a plain number in the
+    // editable field rather than silently snapping to some other entry.
+    row.combo->setCurrentText(QString::number(intValue));
+    row.statusLabel->setText(QString("%1 = %2 (custom value)").arg(paramId).arg(value));
+  }
 }

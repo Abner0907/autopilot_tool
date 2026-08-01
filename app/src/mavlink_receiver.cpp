@@ -2,6 +2,70 @@
 
 #include <cstring>
 
+namespace
+{
+// PX4/ArduPilot pack non-float parameters into the wire's float slot as a
+// raw bit pattern (mavlink_param_union_t), not as a numeric float cast -
+// e.g. an INT32 value of 2 is NOT sent as 2.0f, its bytes are reinterpreted
+// as a float. Encode/decode accordingly, mirroring
+// ParameterManager::_sendParamSetToVehicle in FlyDynamics3/QGC.
+
+float encodeParamValue(double value, quint8 paramType)
+{
+  mavlink_param_union_t u{};
+  switch (paramType)
+  {
+    case MAV_PARAM_TYPE_UINT8:
+      u.param_uint8 = static_cast<uint8_t>(value);
+      break;
+    case MAV_PARAM_TYPE_INT8:
+      u.param_int8 = static_cast<int8_t>(value);
+      break;
+    case MAV_PARAM_TYPE_UINT16:
+      u.param_uint16 = static_cast<uint16_t>(value);
+      break;
+    case MAV_PARAM_TYPE_INT16:
+      u.param_int16 = static_cast<int16_t>(value);
+      break;
+    case MAV_PARAM_TYPE_UINT32:
+      u.param_uint32 = static_cast<uint32_t>(value);
+      break;
+    case MAV_PARAM_TYPE_INT32:
+      u.param_int32 = static_cast<int32_t>(value);
+      break;
+    case MAV_PARAM_TYPE_REAL32:
+    default:
+      u.param_float = static_cast<float>(value);
+      break;
+  }
+  return u.param_float;
+}
+
+double decodeParamValue(float wireValue, quint8 paramType)
+{
+  mavlink_param_union_t u{};
+  u.param_float = wireValue;
+  switch (paramType)
+  {
+    case MAV_PARAM_TYPE_UINT8:
+      return u.param_uint8;
+    case MAV_PARAM_TYPE_INT8:
+      return u.param_int8;
+    case MAV_PARAM_TYPE_UINT16:
+      return u.param_uint16;
+    case MAV_PARAM_TYPE_INT16:
+      return u.param_int16;
+    case MAV_PARAM_TYPE_UINT32:
+      return u.param_uint32;
+    case MAV_PARAM_TYPE_INT32:
+      return u.param_int32;
+    case MAV_PARAM_TYPE_REAL32:
+    default:
+      return u.param_float;
+  }
+}
+}  // namespace
+
 MavlinkReceiver::MavlinkReceiver(QObject* parent) : QObject(parent)
 {
   _everUpdated.fill(false);
@@ -118,7 +182,7 @@ void MavlinkReceiver::handleParamValue(const mavlink_message_t& msg)
   std::memcpy(idBuffer, param.param_id, 16);
   const QString paramId = QString::fromLatin1(idBuffer);
 
-  emit paramValueReceived(paramId, param.param_value, param.param_type);
+  emit paramValueReceived(paramId, decodeParamValue(param.param_value, param.param_type), param.param_type);
 }
 
 void MavlinkReceiver::requestParam(const QString& paramId)
@@ -141,7 +205,7 @@ void MavlinkReceiver::requestParam(const QString& paramId)
   emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
 }
 
-void MavlinkReceiver::setParam(const QString& paramId, float value, quint8 paramType)
+void MavlinkReceiver::setParam(const QString& paramId, double value, quint8 paramType)
 {
   if (!_hasTarget)
   {
@@ -152,9 +216,11 @@ void MavlinkReceiver::setParam(const QString& paramId, float value, quint8 param
   const QByteArray idBytes = paramId.toLatin1().left(16);
   std::memcpy(idBuffer, idBytes.constData(), idBytes.size());
 
+  const float wireValue = encodeParamValue(value, paramType);
+
   mavlink_message_t msg;
-  mavlink_msg_param_set_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, _targetComponent, idBuffer, value,
-                              paramType);
+  mavlink_msg_param_set_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, _targetComponent, idBuffer,
+                              wireValue, paramType);
 
   uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
   const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
