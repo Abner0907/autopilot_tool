@@ -41,6 +41,11 @@ private:
 
   void appendLocalMessage(const QString& text);
   void sendCommand(const QString& command);
+  // Sends command but, until the next sendCommand(), only relays output
+  // lines containing one of lineFilters (case-insensitive) to the console -
+  // used by "Gps Version" so "gps status"'s full dump doesn't bury the two
+  // lines that actually matter.
+  void sendFilteredCommand(const QString& command, const QStringList& lineFilters);
   QPushButton* addQuickCommandButton(class QGridLayout* grid, int row, int column, const QString& label,
                                       const QString& command);
   // tap_esc stop, then (after a 2s delay) the given follow-up command -
@@ -56,4 +61,10 @@ private:
   int _historyIndex = 0;
 
   QVector<QPushButton*> _quickCommandButtons;
+
+  // Active only between a sendFilteredCommand() call and the next
+  // sendCommand() - see sendFilteredCommand().
+  bool _filteringOutput = false;
+  QStringList _filterPatterns;
+  QString _filterLineBuffer;  // holds the current line's data until a '\n' completes it
 };

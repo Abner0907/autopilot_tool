@@ -61,7 +61,14 @@ ConsolePanel::ConsolePanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget
   addQuickCommandButton(grid, 2, 3, "Check Memory", "df -h");
 
   addQuickCommandButton(grid, 3, 0, "Px4io Status", "px4io status");
+  auto* gpsVersionButton = addQuickCommandButton(grid, 3, 1, "Gps Version", QString());
   layout->addLayout(grid);
+
+  // Same command as "Gps Status", but only its "u-blox firmware version"/
+  // "u-blox protocol version" lines are worth surfacing on their own.
+  connect(gpsVersionButton, &QPushButton::clicked, this, [this]() {
+    sendFilteredCommand("gps status", { "firmware version", "protocol version" });
+  });
 
   // ESC ID Config/Version/Update need the ESC bus stopped first - matches
   // esc_id_config_sequence/check_version_sequence/update_esc_sequence.
@@ -123,6 +130,16 @@ void ConsolePanel::appendLocalMessage(const QString& text)
 
 void ConsolePanel::sendCommand(const QString& command)
 {
+  _filteringOutput = false;
+  _receiver->sendConsoleCommand(command + "\n");
+}
+
+void ConsolePanel::sendFilteredCommand(const QString& command, const QStringList& lineFilters)
+{
+  _filteringOutput = true;
+  _filterPatterns = lineFilters;
+  _filterLineBuffer.clear();
+  appendLocalMessage(QString("Running \"%1\" (showing matching lines only)...").arg(command));
   _receiver->sendConsoleCommand(command + "\n");
 }
 
@@ -155,11 +172,39 @@ void ConsolePanel::onConsoleDataReceived(const QByteArray& data)
     return;
   }
 
-  auto* cursor = new QTextCursor(_output->document());
-  cursor->movePosition(QTextCursor::End);
-  cursor->insertText(text);
-  delete cursor;
-  _output->verticalScrollBar()->setValue(_output->verticalScrollBar()->maximum());
+  if (!_filteringOutput)
+  {
+    auto* cursor = new QTextCursor(_output->document());
+    cursor->movePosition(QTextCursor::End);
+    cursor->insertText(text);
+    delete cursor;
+    _output->verticalScrollBar()->setValue(_output->verticalScrollBar()->maximum());
+    return;
+  }
+
+  // Filtering mode: SERIAL_CONTROL data arrives in arbitrary-sized chunks,
+  // not aligned to line boundaries, so buffer until each '\n' completes a
+  // line and only relay lines matching one of _filterPatterns.
+  _filterLineBuffer += text;
+  int newlineIndex;
+  while ((newlineIndex = _filterLineBuffer.indexOf('\n')) >= 0)
+  {
+    const QString line = _filterLineBuffer.left(newlineIndex);
+    _filterLineBuffer.remove(0, newlineIndex + 1);
+
+    for (const QString& pattern : _filterPatterns)
+    {
+      if (line.contains(pattern, Qt::CaseInsensitive))
+      {
+        auto* cursor = new QTextCursor(_output->document());
+        cursor->movePosition(QTextCursor::End);
+        cursor->insertText(line.trimmed() + "\n");
+        delete cursor;
+        _output->verticalScrollBar()->setValue(_output->verticalScrollBar()->maximum());
+        break;
+      }
+    }
+  }
 }
 
 void ConsolePanel::onReturnPressed()

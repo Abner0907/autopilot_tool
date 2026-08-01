@@ -15,6 +15,8 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   connect(_link.get(), &MavlinkLink::bytesReceived, _receiver, &MavlinkReceiver::feed);
   connect(_receiver, &MavlinkReceiver::bytesToSend, _link.get(), &MavlinkLink::write);
   connect(_receiver, &MavlinkReceiver::firmwareVersionReceived, this, &MainWindow::onFirmwareVersionReceived);
+  connect(_receiver, &MavlinkReceiver::paramValueReceived, this, &MainWindow::onParamValueReceived);
+  connect(_receiver, &MavlinkReceiver::vehicleDiscovered, this, [this]() { _receiver->requestParam("SYS_HITL"); });
 
   _inspector = new MavlinkInspector(this);
   connect(_receiver, &MavlinkReceiver::messageReceived, _inspector, &MavlinkInspector::onMessageReceived);
@@ -27,6 +29,11 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   _firmwareVersionLabel->setStyleSheet(
       "font-size: 16px; font-weight: bold; color: #2e7dd7; padding: 2px 6px;");
   topRow->addWidget(_firmwareVersionLabel);
+
+  _vehicleModeLabel = new QLabel("Mode: --", central);
+  _vehicleModeLabel->setStyleSheet(
+      "font-size: 16px; font-weight: bold; color: #2e7dd7; padding: 2px 6px;");
+  topRow->addWidget(_vehicleModeLabel);
   topRow->addStretch();
 
   auto* openInspectorButton = new QPushButton("MAVLink Inspector...", central);
@@ -78,6 +85,18 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
 void MainWindow::onFirmwareVersionReceived(const QString& version)
 {
   _firmwareVersionLabel->setText(QString("Firmware Version: %1").arg(version));
+}
+
+void MainWindow::onParamValueReceived(const QString& paramId, double value, quint8 paramType)
+{
+  Q_UNUSED(paramType)
+
+  if (paramId != "SYS_HITL")
+  {
+    return;
+  }
+  const bool isSimulation = static_cast<int>(value) != 0;
+  _vehicleModeLabel->setText(isSimulation ? "Mode: Simulation" : "Mode: Vehicle");
 }
 
 void MainWindow::onOpenInspectorClicked()

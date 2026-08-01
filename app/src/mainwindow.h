@@ -27,6 +27,7 @@ public:
 
 private slots:
   void onFirmwareVersionReceived(const QString& version);
+  void onParamValueReceived(const QString& paramId, double value, quint8 paramType);
   void onOpenInspectorClicked();
   void onOpenParameterViewerClicked();
   void onOpenLogDownloadClicked();
@@ -40,6 +41,7 @@ private:
   MotorTestPanel* _motorTestPanel;
   AttitudeIndicator* _attitudeIndicator;
   QLabel* _firmwareVersionLabel;
+  QLabel* _vehicleModeLabel;  // "Vehicle" or "Simulation", from SYS_HITL
   StatusTextPanel* _statusTextPanel;
   ConsolePanel* _consolePanel;
   MavlinkInspector* _inspector;

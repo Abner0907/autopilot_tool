@@ -31,7 +31,16 @@ public:
     Mag,
     PressureAlt,
     DistanceSensor,
-    BatteryLock,
+    // BATTERY_STATUS.id == 123 is this vehicle's sentinel for "the smart
+    // battery is actually talking to the autopilot" (see
+    // handleBatteryStatus()); any other id means the link/battery isn't
+    // communicating properly.
+    BatteryComm,
+    // Split from a single "Battery Lock" group: BATTERY_STATUS reports one
+    // fault_bitmask/battery_function pair per lock actuator, and left/right
+    // can fault independently (see handleBatteryStatus()).
+    BatteryLockLeft,
+    BatteryLockRight,
     GroupCount
   };
 
@@ -43,15 +52,18 @@ public:
 
   // Latest display value for the group: the vector norm (sqrt(x^2+y^2+z^2))
   // for Accel/Gyro/Mag, or the raw scalar itself for PressureAlt/
-  // DistanceSensor/BatteryLock. Only meaningful if hasDisplayValue() is
-  // true - this is independent of freshness, so it keeps showing the last
-  // value received even while a group is stale/faulted.
+  // DistanceSensor/BatteryComm/BatteryLockLeft/BatteryLockRight (both
+  // battery lock groups show the same raw fault_bitmask, and BatteryComm
+  // shows the raw BATTERY_STATUS.id). Only meaningful if hasDisplayValue()
+  // is true - this is independent of freshness, so it keeps showing the
+  // last value received even while a group is stale/faulted.
   double displayValue(Group group) const;
   bool hasDisplayValue(Group group) const;
 
   // Standard deviation of the group's display value over the last
   // kStdWindowMs. Only computed for Accel/Gyro/Mag/PressureAlt - returns 0 /
-  // false for DistanceSensor/BatteryLock, which aren't continuous signals.
+  // false for DistanceSensor/BatteryComm/BatteryLockLeft/BatteryLockRight,
+  // which aren't continuous signals.
   double stdValue(Group group) const;
   bool hasStdValue(Group group) const;
 

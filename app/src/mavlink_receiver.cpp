@@ -321,21 +321,71 @@ void MavlinkReceiver::handleBatteryStatus(const mavlink_message_t& msg)
   mavlink_battery_status_t battery{};
   mavlink_msg_battery_status_decode(&msg, &battery);
 
-  _displayValue[BatteryLock] = battery.fault_bitmask;
-  _hasDisplayValue[BatteryLock] = true;
+  _displayValue[BatteryComm] = battery.id;
+  _hasDisplayValue[BatteryComm] = true;
 
-  // fault_bitmask == 1 (only the lowest fault bit set) is treated as the
-  // "locked/ok" state; any other value (e.g. 5) indicates a fault and is
-  // shown red immediately rather than waiting out the 1s timeout.
-  const bool ok = battery.fault_bitmask == 1;
-  if (ok)
+  // id == 123 is this vehicle's sentinel for "the smart battery is
+  // actually talking to the autopilot"; any other id means it isn't.
+  if (battery.id == 123)
   {
-    _lastChangeTimer[BatteryLock].start();
-    _everUpdated[BatteryLock] = true;
+    _lastChangeTimer[BatteryComm].start();
+    _everUpdated[BatteryComm] = true;
   }
   else
   {
-    _everUpdated[BatteryLock] = false;
+    _everUpdated[BatteryComm] = false;
+  }
+
+  _displayValue[BatteryLockLeft] = battery.fault_bitmask;
+  _displayValue[BatteryLockRight] = battery.fault_bitmask;
+  _hasDisplayValue[BatteryLockLeft] = true;
+  _hasDisplayValue[BatteryLockRight] = true;
+
+  // fault_bitmask == 1 (only the lowest fault bit set) means both locks are
+  // ok. fault_bitmask == 5 means one or both locks actually faulted, and
+  // battery_function says which: 0 = both bad, 1 = left bad, 2 = right bad.
+  // Any other fault_bitmask is an unrecognized fault state and is treated
+  // as both bad, same as the previous single-indicator behavior.
+  bool leftOk = false;
+  bool rightOk = false;
+  if (battery.fault_bitmask == 1)
+  {
+    leftOk = true;
+    rightOk = true;
+  }
+  else if (battery.fault_bitmask == 5)
+  {
+    switch (battery.battery_function)
+    {
+      case 1:
+        rightOk = true;
+        break;
+      case 2:
+        leftOk = true;
+        break;
+      default:
+        break;  // 0 (or anything unrecognized): both bad
+    }
+  }
+
+  if (leftOk)
+  {
+    _lastChangeTimer[BatteryLockLeft].start();
+    _everUpdated[BatteryLockLeft] = true;
+  }
+  else
+  {
+    _everUpdated[BatteryLockLeft] = false;
+  }
+
+  if (rightOk)
+  {
+    _lastChangeTimer[BatteryLockRight].start();
+    _everUpdated[BatteryLockRight] = true;
+  }
+  else
+  {
+    _everUpdated[BatteryLockRight] = false;
   }
 
   emit batteryStatusUpdated();
