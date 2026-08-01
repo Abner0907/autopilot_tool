@@ -9,6 +9,7 @@
 #include "param_panel.h"
 #include "motor_test_panel.h"
 #include "attitude_indicator.h"
+#include "status_text_panel.h"
 
 class QLabel;
 
@@ -29,4 +30,5 @@ private:
   MotorTestPanel* _motorTestPanel;
   AttitudeIndicator* _attitudeIndicator;
   QLabel* _firmwareVersionLabel;
+  StatusTextPanel* _statusTextPanel;
 };

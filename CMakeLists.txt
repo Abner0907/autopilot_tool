@@ -27,6 +27,8 @@ add_executable(mavlink_monitor
     app/src/motor_test_panel.h
     app/src/attitude_indicator.cpp
     app/src/attitude_indicator.h
+    app/src/status_text_panel.cpp
+    app/src/status_text_panel.h
     app/src/mavlink_link.h
     app/src/serial_link.cpp
     app/src/serial_link.h

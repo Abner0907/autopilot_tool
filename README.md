@@ -3,6 +3,12 @@
 Qt5 desktop app that reads MAVLink telemetry over serial or UDP and shows a live
 red/green status panel for `HIGHRES_IMU` freshness.
 
+`MavlinkReceiver` sends its own `HEARTBEAT` (type `MAV_TYPE_GCS`) immediately
+on connect and every second after, like QGroundControl does. Some
+autopilots - PX4 included - throttle or withhold certain streams (notably
+`STATUSTEXT`) until they've seen a GCS heartbeat, so without this the app
+could receive normal telemetry but never see status text messages.
+
 A small artificial-horizon icon in the top-right corner shows the
 vehicle's current attitude (roll/pitch) from the `ATTITUDE` message,
 rotating/shifting live as it updates. Heading (yaw) is shown as a red "N"
@@ -75,8 +81,8 @@ values on the connected vehicle: `COM_STEAL_MODE` and `LED_STROB_EN`.
 
 ## Motor test
 
-Below the parameters, a motor test panel sends `MAV_CMD_DO_MOTOR_TEST` for
-each motor:
+On the right side of the window, a motor test panel sends
+`MAV_CMD_DO_MOTOR_TEST` for each motor:
 - One slider per motor (1-4), each showing 1100-1900 PWM.
 - An "All motors" slider drives all 4 sliders/motors together to the same
   value.
@@ -122,6 +128,21 @@ are removed - Enable motor sliders"** checkbox that starts unchecked - no
 slider sends anything until it's checked. Unchecking it (or **Stop All**)
 immediately snaps every slider back to 1100 and sends an explicit stop to
 the vehicle.
+
+## Status text log
+
+The bottom of the window is a scrolling log of every `STATUSTEXT`
+message the vehicle sends: `mavlink_statustext_t.text`, timestamped and
+labeled/color-coded by `severity` (`MAV_SEVERITY`, an RFC-5424 log level -
+Emergency/Alert/Critical/Error/Warning/Notice/Informational/Debug).
+Colors are bucketed the same way as `UASMessageHandler::handleTextMessage`
+in FlyDynamics3/QGC: red for Emergency/Alert/Critical/Error, orange for
+Notice/Warning, grey for Info/Debug. Chunked `STATUSTEXT` messages (text
+split across multiple messages sharing a non-zero `id`, reassembled in
+`chunk_seq` order) are joined into a single line before display - missing
+chunks are shown as `...` - mirroring
+`Vehicle::_handleStatusText`/`_chunkedStatusTextCompleted` in
+FlyDynamics3/QGC.
 
 ## CI
 

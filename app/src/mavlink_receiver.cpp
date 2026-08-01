@@ -71,6 +71,31 @@ MavlinkReceiver::MavlinkReceiver(QObject* parent) : QObject(parent)
 {
   _everUpdated.fill(false);
   _clock.start();
+
+  // Many autopilots (PX4 included) throttle or withhold some streams -
+  // STATUSTEXT among them - until they've seen a heartbeat from a GCS,
+  // exactly like QGroundControl does. Send one immediately and then every
+  // kHeartbeatIntervalMs for as long as this receiver exists.
+  connect(&_heartbeatTimer, &QTimer::timeout, this, &MavlinkReceiver::sendHeartbeat);
+  _heartbeatTimer.start(kHeartbeatIntervalMs);
+  // Deferred rather than called directly: emitting bytesToSend from inside
+  // the constructor would fire before the caller (MainWindow) has had a
+  // chance to connect it to the link, silently dropping the first send.
+  QTimer::singleShot(0, this, &MavlinkReceiver::sendHeartbeat);
+}
+
+void MavlinkReceiver::sendHeartbeat()
+{
+  mavlink_message_t msg;
+  mavlink_msg_heartbeat_pack(kOwnSystemId, kOwnComponentId, &msg,
+                              MAV_TYPE_GCS, MAV_AUTOPILOT_INVALID,
+                              0,  // base_mode
+                              0,  // custom_mode
+                              MAV_STATE_ACTIVE);
+
+  uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
+  emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
 }
 
 qint64 MavlinkReceiver::msSinceLastChange(Group group) const
@@ -189,6 +214,10 @@ void MavlinkReceiver::feed(const QByteArray& data)
       else if (_message.msgid == MAVLINK_MSG_ID_PARAM_VALUE)
       {
         handleParamValue(_message);
+      }
+      else if (_message.msgid == MAVLINK_MSG_ID_STATUSTEXT)
+      {
+        handleStatusText(_message);
       }
     }
   }
@@ -383,6 +412,80 @@ void MavlinkReceiver::handleAutopilotVersion(const mavlink_message_t& msg)
   _hasFirmwareVersion = true;
 
   emit firmwareVersionReceived(_firmwareVersion);
+}
+
+void MavlinkReceiver::handleStatusText(const mavlink_message_t& msg)
+{
+  // Mirrors Vehicle::_handleStatusText/_chunkedStatusTextCompleted in
+  // FlyDynamics3/QGC: STATUSTEXT's 50-char text field can be split across
+  // multiple messages sharing a non-zero "id", reassembled in "chunk_seq"
+  // order; id == 0 means a complete, unchunked message.
+  mavlink_statustext_t statustext{};
+  mavlink_msg_statustext_decode(&msg, &statustext);
+
+  char buffer[MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN + 1] = {};
+  std::strncpy(buffer, statustext.text, MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN);
+  buffer[sizeof(buffer) - 1] = '\0';
+  const QString chunkText = QString::fromUtf8(buffer);
+  const bool includesNullTerminator = chunkText.length() < MAVLINK_MSG_STATUSTEXT_FIELD_TEXT_LEN;
+
+  const quint8 compId = msg.compid;
+
+  if (_chunkedStatusTextInfo.contains(compId) && _chunkedStatusTextInfo[compId].chunkId != statustext.id)
+  {
+    // An incomplete chunk sequence was abandoned (a new id showed up before
+    // the old one finished) - flush what we have rather than dropping it.
+    completeChunkedStatusText(compId);
+  }
+
+  if (statustext.id == 0)
+  {
+    ChunkedStatusTextInfo info;
+    info.chunkId = 0;
+    info.severity = statustext.severity;
+    info.chunks.append(chunkText);
+    _chunkedStatusTextInfo[compId] = info;
+  }
+  else if (_chunkedStatusTextInfo.contains(compId))
+  {
+    QStringList& chunks = _chunkedStatusTextInfo[compId].chunks;
+    for (int i = chunks.size(); i < statustext.chunk_seq; ++i)
+    {
+      chunks.append(QString());  // fill in gaps as missing chunks
+    }
+    chunks.append(chunkText);
+  }
+  else
+  {
+    ChunkedStatusTextInfo info;
+    info.chunkId = statustext.id;
+    info.severity = statustext.severity;
+    info.chunks.append(chunkText);
+    _chunkedStatusTextInfo[compId] = info;
+  }
+
+  if (statustext.id == 0 || includesNullTerminator)
+  {
+    completeChunkedStatusText(compId);
+  }
+}
+
+void MavlinkReceiver::completeChunkedStatusText(quint8 compId)
+{
+  if (!_chunkedStatusTextInfo.contains(compId))
+  {
+    return;
+  }
+
+  const ChunkedStatusTextInfo info = _chunkedStatusTextInfo.take(compId);
+
+  QString messageText;
+  for (const QString& chunk : info.chunks)
+  {
+    messageText += chunk.isEmpty() ? QStringLiteral(" ... ") : chunk;
+  }
+
+  emit statusTextReceived(messageText, info.severity);
 }
 
 void MavlinkReceiver::handleParamValue(const mavlink_message_t& msg)

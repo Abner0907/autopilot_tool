@@ -3,6 +3,9 @@
 #include <QObject>
 #include <QByteArray>
 #include <QElapsedTimer>
+#include <QMap>
+#include <QStringList>
+#include <QTimer>
 #include <array>
 #include <deque>
 
@@ -117,6 +120,11 @@ signals:
   void attitudeUpdated();
   void firmwareVersionReceived(const QString& version);
 
+  // Emitted for each fully-reassembled STATUSTEXT (chunks joined per
+  // Vehicle::_handleStatusText/_chunkedStatusTextCompleted in
+  // FlyDynamics3/QGC).
+  void statusTextReceived(const QString& text, quint8 severity);
+
   // Emitted the first time a heartbeat is seen from the vehicle, i.e. once
   // param requests/sets become possible.
   void vehicleDiscovered();
@@ -137,14 +145,20 @@ private:
   void handleAttitude(const mavlink_message_t& msg);
   void handleAutopilotVersion(const mavlink_message_t& msg);
   void requestAutopilotVersion();
+  void handleStatusText(const mavlink_message_t& msg);
+  void completeChunkedStatusText(quint8 compId);
   void handleHeartbeat(const mavlink_message_t& msg);
   void handleParamValue(const mavlink_message_t& msg);
   void markIfChanged(Group group, bool changed);
   void pushHistorySample(Group group, double value);
+  void sendHeartbeat();
 
   static constexpr quint8 kOwnSystemId = 255;
   static constexpr quint8 kOwnComponentId = 190;
   static constexpr qint64 kStdWindowMs = 1000;
+  static constexpr int kHeartbeatIntervalMs = 1000;
+
+  QTimer _heartbeatTimer;
 
   mavlink_message_t _message{};
   mavlink_status_t _status{};
@@ -172,6 +186,14 @@ private:
 
   QString _firmwareVersion;
   bool _hasFirmwareVersion = false;
+
+  struct ChunkedStatusTextInfo
+  {
+    quint16 chunkId = 0;
+    quint8 severity = 0;
+    QStringList chunks;
+  };
+  QMap<quint8, ChunkedStatusTextInfo> _chunkedStatusTextInfo;
 
   bool _hasTarget = false;
   quint8 _targetSystem = 0;

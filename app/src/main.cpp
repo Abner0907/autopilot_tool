@@ -15,7 +15,7 @@ int main(int argc, char* argv[])
   }
 
   MainWindow window(dialog.takeLink());
-  window.resize(420, 220);
+  window.resize(900, 700);
   window.show();
 
   return app.exec();

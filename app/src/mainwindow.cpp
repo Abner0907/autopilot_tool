@@ -20,19 +20,30 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
 
   auto* topRow = new QHBoxLayout;
   _firmwareVersionLabel = new QLabel("Firmware Version: --", central);
+  _firmwareVersionLabel->setStyleSheet(
+      "font-size: 16px; font-weight: bold; color: #2e7dd7; padding: 2px 6px;");
   topRow->addWidget(_firmwareVersionLabel);
   topRow->addStretch();
   _attitudeIndicator = new AttitudeIndicator(_receiver, central);
   topRow->addWidget(_attitudeIndicator);
   layout->addLayout(topRow);
 
+  auto* middleRow = new QHBoxLayout;
+
+  auto* leftColumn = new QVBoxLayout;
   _statusPanel = new StatusPanel(_receiver, central);
   _paramPanel = new ParamPanel(_receiver, central);
-  _motorTestPanel = new MotorTestPanel(_receiver, central);
+  leftColumn->addWidget(_statusPanel);
+  leftColumn->addWidget(_paramPanel);
+  middleRow->addLayout(leftColumn);
 
-  layout->addWidget(_statusPanel);
-  layout->addWidget(_paramPanel);
-  layout->addWidget(_motorTestPanel);
+  _motorTestPanel = new MotorTestPanel(_receiver, central);
+  middleRow->addWidget(_motorTestPanel);
+
+  layout->addLayout(middleRow);
+
+  _statusTextPanel = new StatusTextPanel(_receiver, central);
+  layout->addWidget(_statusTextPanel, /*stretch=*/1);
 
   setCentralWidget(central);
 }
