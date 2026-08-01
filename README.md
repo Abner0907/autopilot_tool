@@ -48,12 +48,34 @@ over the last 1s is also shown. If it exceeds 0.2, the indicator turns
 **yellow** instead of green (still red if stale) to flag an unstable
 reading.
 
-## Build (Ubuntu)
+## Build
+
+Builds on Ubuntu/Linux, Windows, and macOS.
+
+### Ubuntu
 
 ```sh
 sudo apt-get install qtbase5-dev qtbase5-dev-tools libqt5serialport5-dev
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
+```
+
+### macOS
+
+```sh
+brew install qt@5
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt@5)"
+cmake --build build -j$(sysctl -n hw.ncpu)
+```
+
+### Windows
+
+Install Qt5 (5.15+, with the SerialPort module) and CMake, then from a
+Qt-enabled command prompt:
+
+```bat
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
 ```
 
 ## Run
@@ -238,8 +260,8 @@ safely.
 
 ## CI
 
-GitHub Actions (`.github/workflows/build.yml`) builds both an Ubuntu and a
-Windows binary on every push/PR.
+GitHub Actions (`.github/workflows/build.yml`) builds Ubuntu, Windows, and
+macOS binaries on every push/PR.
 
 ## Third-party
 

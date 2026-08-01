@@ -29,6 +29,26 @@ jobs:
           name: mavlink_monitor-ubuntu
           path: build/mavlink_monitor
 
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt5
+        run: brew install qt@5
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt@5)"
+
+      - name: Build
+        run: cmake --build build --config Release -j$(sysctl -n hw.ncpu)
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mavlink_monitor-macos
+          path: build/mavlink_monitor
+
   windows:
     runs-on: windows-latest
     steps:
