@@ -188,6 +188,54 @@ sequence and re-enables once the follow-up command is sent; "[tool] Step
 N: ..." lines mark each step in the output log (these are local status
 messages, not vehicle output).
 
+## MAVLink Inspector
+
+The "MAVLink Inspector..." button in the top row opens a separate window
+for browsing *any* MAVLink message type and plotting its numeric fields
+live, modeled on `MAVLinkInspectorController`/`QGCMAVLinkMessage` in
+FlyDynamics3/QGC and PlotJuggler's live-timeseries plotting - but
+self-contained (no QtCharts/PlotJuggler dependency, no per-message code):
+- **Left**: every message type seen so far, with its live update rate in
+  Hz (an exponential moving average refreshed once a second, matching
+  `QGCMAVLinkMessage::updateFreq`).
+- **Middle**: the selected message's fields and current values, decoded
+  generically via `mavlink_get_message_info()` reflection - the same
+  technique `QGCMAVLinkMessage::_updateFields` uses to read a field's
+  value straight out of the message's payload buffer at its `wire_offset`,
+  without needing a `mavlink_msg_..._decode()` call for every message
+  type. Numeric array fields are expanded into `name[0]`, `name[1]`, ...
+  Check a numeric field's box to plot it, and use its **Target Plot**
+  dropdown (blue-bordered so it reads as clickable, not just a label) to
+  choose which plot panel it goes to.
+- **Right**: one or more independent scrolling plot panels (default 30s
+  window, auto-scaled Y axis, sampled 5x/second), stacked vertically. The
+  blue **+ Add Plot** button is pinned at the top of this column (not
+  buried below a possibly-tall stack of plots) and creates another panel;
+  each panel has its own **Remove** button (at least one always remains).
+  Group fields with different units/scales onto separate plots by picking
+  a different one in their Target Plot dropdown - moving a checked
+  field's selection live-migrates its series between panels.
+
+The three panels sit in a draggable splitter (default widths roughly
+110/130/860px, strongly favoring the plot column) so you can resize any
+of them to taste.
+
+The field table fully rebuilds whenever the selected message changes
+(tracked by msgid, not just row count - two different messages can
+happen to have the same field count) rather than reusing row widgets in
+place, so a row's Target Plot dropdown never ends up silently bound to a
+stale field from a previously-selected message.
+
+Note on correctness: MAVLink2 trims trailing all-zero bytes from a
+message and writes the CRC checksum directly into that trimmed region of
+the payload buffer. A field campaign of testing found that reading such a
+trimmed field's raw bytes back out (as `QGCMAVLinkMessage::_updateFields`
+does, with no such guard) can return checksum bytes instead of the
+field's real (implicitly zero) value - so field decoding here checks
+`wire_offset + size <= message.len` and reports `0` for anything beyond
+that, matching what the generated `mavlink_msg_..._decode()` functions do
+safely.
+
 ## CI
 
 GitHub Actions (`.github/workflows/build.yml`) builds both an Ubuntu and a

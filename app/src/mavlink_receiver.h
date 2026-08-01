@@ -140,6 +140,11 @@ signals:
   // arbitrary chunk boundaries (not line-buffered).
   void consoleDataReceived(const QByteArray& data);
 
+  // Emitted for every successfully parsed MAVLink message, regardless of
+  // type - feeds MavlinkInspector's generic message/field browser and rate
+  // tracking (see MAVLinkMessage::update/updateFreq in FlyDynamics3/QGC).
+  void messageReceived(const mavlink_message_t& message);
+
   // Emitted the first time a heartbeat is seen from the vehicle, i.e. once
   // param requests/sets become possible.
   void vehicleDiscovered();

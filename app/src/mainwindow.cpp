@@ -2,6 +2,7 @@
 
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPushButton>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -15,6 +16,9 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   connect(_receiver, &MavlinkReceiver::bytesToSend, _link.get(), &MavlinkLink::write);
   connect(_receiver, &MavlinkReceiver::firmwareVersionReceived, this, &MainWindow::onFirmwareVersionReceived);
 
+  _inspector = new MavlinkInspector(this);
+  connect(_receiver, &MavlinkReceiver::messageReceived, _inspector, &MavlinkInspector::onMessageReceived);
+
   auto* central = new QWidget(this);
   auto* layout = new QVBoxLayout(central);
 
@@ -24,6 +28,11 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
       "font-size: 16px; font-weight: bold; color: #2e7dd7; padding: 2px 6px;");
   topRow->addWidget(_firmwareVersionLabel);
   topRow->addStretch();
+
+  auto* openInspectorButton = new QPushButton("MAVLink Inspector...", central);
+  connect(openInspectorButton, &QPushButton::clicked, this, &MainWindow::onOpenInspectorClicked);
+  topRow->addWidget(openInspectorButton);
+
   _attitudeIndicator = new AttitudeIndicator(_receiver, central);
   topRow->addWidget(_attitudeIndicator);
   layout->addLayout(topRow);
@@ -57,4 +66,16 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
 void MainWindow::onFirmwareVersionReceived(const QString& version)
 {
   _firmwareVersionLabel->setText(QString("Firmware Version: %1").arg(version));
+}
+
+void MainWindow::onOpenInspectorClicked()
+{
+  if (!_inspectorWindow)
+  {
+    _inspectorWindow = new InspectorWindow(_inspector, this);
+    _inspectorWindow->setAttribute(Qt::WA_DeleteOnClose, false);
+  }
+  _inspectorWindow->show();
+  _inspectorWindow->raise();
+  _inspectorWindow->activateWindow();
 }

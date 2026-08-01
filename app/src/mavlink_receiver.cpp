@@ -183,6 +183,8 @@ void MavlinkReceiver::feed(const QByteArray& data)
   {
     if (mavlink_parse_char(MAVLINK_COMM_0, byte, &_message, &_status))
     {
+      emit messageReceived(_message);
+
       if (_message.msgid == MAVLINK_MSG_ID_HIGHRES_IMU)
       {
         handleHighresImu(_message);

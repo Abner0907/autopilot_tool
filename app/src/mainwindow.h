@@ -11,6 +11,8 @@
 #include "attitude_indicator.h"
 #include "status_text_panel.h"
 #include "console_panel.h"
+#include "mavlink_inspector.h"
+#include "inspector_window.h"
 
 class QLabel;
 
@@ -22,6 +24,7 @@ public:
 
 private slots:
   void onFirmwareVersionReceived(const QString& version);
+  void onOpenInspectorClicked();
 
 private:
   std::unique_ptr<MavlinkLink> _link;
@@ -33,4 +36,6 @@ private:
   QLabel* _firmwareVersionLabel;
   StatusTextPanel* _statusTextPanel;
   ConsolePanel* _consolePanel;
+  MavlinkInspector* _inspector;
+  InspectorWindow* _inspectorWindow = nullptr;
 };
