@@ -15,8 +15,9 @@ ParamPanel::ParamPanel(MavlinkReceiver* receiver, QWidget* parent)
   //  @value 1 Turnoff Led
   //  @value 2 Turnoff Led and Sounds
   //  @value 3 Led Flash Fast
+  //  @value 5 Cycle Led Color
   addParamRow("COM_STEAL_MODE", MAV_PARAM_TYPE_INT32,
-              { { 0, "Disabled" }, { 1, "Turnoff Led" }, { 2, "Turnoff Led and Sounds" }, { 3, "Led Flash Fast" } });
+              { { 0, "Disabled" }, { 1, "Turnoff Led" }, { 2, "Turnoff Led and Sounds" }, { 3, "Led Flash Fast" }, { 5, "Cycle Led Color" } });
 
   // LED_STROB_EN, PX4 enum:
   //  @value 0 Strobe light disabled
