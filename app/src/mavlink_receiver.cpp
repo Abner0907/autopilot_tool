@@ -102,6 +102,26 @@ bool MavlinkReceiver::hasStdValue(Group group) const
   return _hasStdValue[group];
 }
 
+int MavlinkReceiver::escRpm(int motorNumber) const
+{
+  const int index = motorNumber - 1;
+  if (index < 0 || index >= kMaxEscCount)
+  {
+    return 0;
+  }
+  return _escRpm[index];
+}
+
+bool MavlinkReceiver::hasEscRpm(int motorNumber) const
+{
+  const int index = motorNumber - 1;
+  if (index < 0 || index >= kMaxEscCount)
+  {
+    return false;
+  }
+  return _hasEscRpm[index];
+}
+
 void MavlinkReceiver::pushHistorySample(Group group, double value)
 {
   const qint64 now = _clock.elapsed();
@@ -149,6 +169,10 @@ void MavlinkReceiver::feed(const QByteArray& data)
       else if (_message.msgid == MAVLINK_MSG_ID_BATTERY_STATUS)
       {
         handleBatteryStatus(_message);
+      }
+      else if (_message.msgid == MAVLINK_MSG_ID_ESC_STATUS)
+      {
+        handleEscStatus(_message);
       }
       else if (_message.msgid == MAVLINK_MSG_ID_HEARTBEAT)
       {
@@ -264,6 +288,27 @@ void MavlinkReceiver::handleBatteryStatus(const mavlink_message_t& msg)
   }
 
   emit batteryStatusUpdated();
+}
+
+void MavlinkReceiver::handleEscStatus(const mavlink_message_t& msg)
+{
+  mavlink_esc_status_t esc{};
+  mavlink_msg_esc_status_decode(&msg, &esc);
+
+  // ESCs are indexed in motor order; "index" is the motor number (0-based)
+  // of rpm[0] in this particular message, since a vehicle with more than 4
+  // ESCs reports them across multiple ESC_STATUS messages.
+  for (int i = 0; i < 4; ++i)
+  {
+    const int motorIndex = esc.index + i;
+    if (motorIndex >= 0 && motorIndex < kMaxEscCount)
+    {
+      _escRpm[motorIndex] = esc.rpm[i];
+      _hasEscRpm[motorIndex] = true;
+    }
+  }
+
+  emit escStatusUpdated();
 }
 
 void MavlinkReceiver::handleHeartbeat(const mavlink_message_t& msg)

@@ -78,6 +78,14 @@ public:
   // still asks the vehicle to hold 0% for timeoutSecs rather than stop now.
   void stopMotor(int motorNumber);
 
+  // Latest RPM reported for the given 1-based motor/ESC, from ESC_STATUS's
+  // rpm[4] (ESCs are indexed in motor order; a message's "index" field is
+  // the motor number of its first entry). Only meaningful if
+  // hasEscRpm(motorNumber) is true.
+  int escRpm(int motorNumber) const;
+  bool hasEscRpm(int motorNumber) const;
+  static constexpr int kMaxEscCount = 4;
+
 public slots:
   void feed(const QByteArray& data);
 
@@ -85,6 +93,7 @@ signals:
   void highresImuUpdated();
   void distanceSensorUpdated();
   void batteryStatusUpdated();
+  void escStatusUpdated();
 
   // Emitted the first time a heartbeat is seen from the vehicle, i.e. once
   // param requests/sets become possible.
@@ -102,6 +111,7 @@ private:
   void handleHighresImu(const mavlink_message_t& msg);
   void handleDistanceSensor(const mavlink_message_t& msg);
   void handleBatteryStatus(const mavlink_message_t& msg);
+  void handleEscStatus(const mavlink_message_t& msg);
   void handleHeartbeat(const mavlink_message_t& msg);
   void handleParamValue(const mavlink_message_t& msg);
   void markIfChanged(Group group, bool changed);
@@ -126,6 +136,9 @@ private:
   std::array<std::deque<std::pair<qint64, double>>, GroupCount> _history;
   std::array<double, GroupCount> _stdValue{};
   std::array<bool, GroupCount> _hasStdValue{};
+
+  std::array<int, kMaxEscCount> _escRpm{};
+  std::array<bool, kMaxEscCount> _hasEscRpm{};
 
   bool _hasTarget = false;
   quint8 _targetSystem = 0;

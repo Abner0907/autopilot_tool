@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QWidget>
+#include <QElapsedTimer>
 #include <array>
 
 #include "mavlink_receiver.h"
@@ -23,12 +24,18 @@ class QWidget;
 // slider becomes interactive; unchecking it snaps every motor back to idle
 // and sends an explicit stop.
 //
-// Sliders only send while being dragged if the mouse is released or the
-// value is set programmatically (tracking is off) - sending on every
-// intermediate tick while dragging was flooding the link with commands,
-// which was starving the incoming telemetry stream and desyncing the
-// MAVLink parser (all status LEDs going red). The label still updates live
-// via sliderMoved for visual feedback.
+// While a slider is being dragged, commands are rate-limited to at most one
+// every kDragSendIntervalMs (instead of one per pixel of drag, or none at
+// all until release) - sending on every intermediate tick was flooding the
+// link and desyncing the MAVLink parser (all status LEDs going red), but
+// only sending on release meant the motor never visibly responded while
+// the slider was actively being moved. The label always updates live via
+// sliderMoved regardless of whether a command was actually sent that tick.
+//
+// Each of the 4 motor rows also shows the live ESC RPM for that motor, read
+// from ESC_STATUS's rpm[4] (ESCs are indexed in motor order), and - right
+// after the "Motor N" label, at the head of the row - that ESC's firmware
+// version, read from the ESC_%d_VER parameter (ESC_0_VER..ESC_3_VER).
 class MotorTestPanel : public QWidget
 {
   Q_OBJECT
@@ -36,14 +43,14 @@ public:
   explicit MotorTestPanel(MavlinkReceiver* receiver, QWidget* parent = nullptr);
 
 private slots:
-  void onMotorSliderMoved(int motorIndex, int value);
   void onMotorSliderChanged(int motorIndex, int value);
-  void onAllSliderMoved(int value);
   void onAllSliderChanged(int value);
   void onStopClicked();
   void onResendTimeout();
   void onVehicleDiscovered();
   void onSafetySwitchToggled(bool checked);
+  void refreshRpmLabels();
+  void onParamValueReceived(const QString& paramId, double value, quint8 paramType);
 
 private:
   static constexpr int kMotorCount = 4;
@@ -52,10 +59,18 @@ private:
   static constexpr int kIdlePwm = 1100;
   static constexpr int kTestTimeoutSecs = 3;
   static constexpr int kResendIntervalMs = 1000;
+  static constexpr int kDragSendIntervalMs = 200;
+  // Commands to different motors sent back-to-back in the same tick can
+  // overwhelm the link/parser on the vehicle side - mavftp_gui.py's
+  // test_all_motors/stop_all_motors stagger each motor's command by 20ms
+  // for exactly this reason, so do the same here.
+  static constexpr int kInterMotorStaggerMs = 20;
 
   QSlider* addSlider(QWidget* parent, class QGridLayout* layout, int row, const QString& labelText, QLabel** valueLabelOut);
   void resetAllToIdle();
   void stopAllMotors();
+  void sendMotorValue(int motorIndex, int pwmValue, bool force);
+  void applyAllSliderValue(int value, bool force);
   static double pwmToPercent(int pwmValue);
 
   MavlinkReceiver* _receiver;
@@ -68,6 +83,10 @@ private:
   QLabel* _allValueLabel;
   std::array<QSlider*, kMotorCount> _motorSliders;
   std::array<QLabel*, kMotorCount> _motorValueLabels;
+  std::array<QLabel*, kMotorCount> _motorRpmLabels;
+  std::array<QLabel*, kMotorCount> _escVersionLabels;
+  std::array<QElapsedTimer, kMotorCount> _lastSendTimer;
+  std::array<bool, kMotorCount> _hasSent{};
   QPushButton* _stopButton;
   QTimer* _resendTimer;
 };

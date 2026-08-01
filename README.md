@@ -63,9 +63,7 @@ values on the connected vehicle: `COM_STEAL_MODE` and `LED_STROB_EN`.
 
 Below the parameters, a motor test panel sends `MAV_CMD_DO_MOTOR_TEST` for
 each motor:
-- One slider per motor (1-4), each showing 1100-1900 PWM, sends a test
-  command for just that motor when released (not on every tick while
-  dragging - see below).
+- One slider per motor (1-4), each showing 1100-1900 PWM.
 - An "All motors" slider drives all 4 sliders/motors together to the same
   value.
 - **Stop All** snaps every slider back to 1100 and sends an explicit stop
@@ -74,6 +72,10 @@ each motor:
   motor left above idle (1100) is resent automatically once per second so
   it keeps running until you move its slider back down or hit Stop All.
 - The panel is disabled until the vehicle's first `HEARTBEAT` is seen.
+- Each motor row shows that motor's live RPM (`ESC_STATUS.rpm[4]`, ESCs
+  indexed in motor order) and, at the head of the row right after "Motor
+  N", that ESC's firmware version from the `ESC_0_VER`..`ESC_3_VER`
+  parameters (requested automatically once the vehicle is discovered).
 
 On the wire, the slider's 1100-1900 range is mapped to 0-100% and sent as
 `MOTOR_TEST_THROTTLE_PERCENT` with `param5`/`param7` left at 0 - matching
@@ -85,11 +87,20 @@ combined with a non-default motor-test-order parameter (as QGC's
 rather than routing through the percent formula, which would otherwise
 send a nonzero throttle at the "idle" position.
 
-Sliders only send when released, not on every intermediate tick while
-being dragged (the label still updates live) - sending continuously while
-dragging was flooding the link with commands, starving the incoming
-telemetry stream and desyncing the MAVLink parser, which showed up as
-every status LED going red while a motor was being adjusted.
+While a slider is being dragged, commands are rate-limited to at most one
+every 200ms (plus one final send on release), instead of one per pixel of
+drag or none at all until release: sending on every intermediate tick was
+flooding the link and desyncing the MAVLink parser (all status LEDs going
+red), but only sending on release meant the motor never visibly responded
+while a slider was actively being moved.
+
+Whenever more than one motor is commanded at once (the "All motors"
+slider, Stop All, or the periodic resend), each motor's command is
+staggered by 20ms rather than sent back-to-back in the same tick - sending
+all 4 simultaneously was overwhelming the link/parser on the vehicle side
+so only the first motor's command reliably landed, same as
+`mavftp_gui.py`'s `test_all_motors`/`stop_all_motors`, which stagger with
+`time.sleep(0.02)` between each motor for the same reason.
 
 **Safety switch:** as in QGC's `MotorComponent.qml` and `mavftp_gui.py`'s
 motor safety checkbox, the sliders are locked out behind a **"Propellers
