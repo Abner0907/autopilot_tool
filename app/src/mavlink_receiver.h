@@ -109,6 +109,15 @@ public:
   QString firmwareVersion() const { return _firmwareVersion; }
   bool hasFirmwareVersion() const { return _hasFirmwareVersion; }
 
+  // Sends a shell command (NSH console) via SERIAL_CONTROL, matching
+  // MAVLinkConsoleController::_sendSerialData in FlyDynamics3/QGC: device
+  // SERIAL_CONTROL_DEV_SHELL, flags EXCLUSIVE|RESPOND|MULTI, chunked into
+  // MAVLINK_MSG_SERIAL_CONTROL_FIELD_DATA_LEN-sized pieces with each chunk
+  // zero-padded to the full field length (the parser expects exactly that
+  // many bytes). command should already include a trailing newline if one
+  // is wanted. No-op if no vehicle has been discovered yet.
+  void sendConsoleCommand(const QString& command);
+
 public slots:
   void feed(const QByteArray& data);
 
@@ -124,6 +133,12 @@ signals:
   // Vehicle::_handleStatusText/_chunkedStatusTextCompleted in
   // FlyDynamics3/QGC).
   void statusTextReceived(const QString& text, quint8 severity);
+
+  // Raw shell output from SERIAL_CONTROL (device SERIAL_CONTROL_DEV_SHELL),
+  // matching Vehicle::mavlinkSerialControl/MAVLinkConsoleController::
+  // _receiveData in FlyDynamics3/QGC. May contain ANSI escape codes and
+  // arbitrary chunk boundaries (not line-buffered).
+  void consoleDataReceived(const QByteArray& data);
 
   // Emitted the first time a heartbeat is seen from the vehicle, i.e. once
   // param requests/sets become possible.
@@ -146,6 +161,7 @@ private:
   void handleAutopilotVersion(const mavlink_message_t& msg);
   void requestAutopilotVersion();
   void handleStatusText(const mavlink_message_t& msg);
+  void handleSerialControl(const mavlink_message_t& msg);
   void completeChunkedStatusText(quint8 compId);
   void handleHeartbeat(const mavlink_message_t& msg);
   void handleParamValue(const mavlink_message_t& msg);

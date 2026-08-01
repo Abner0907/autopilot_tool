@@ -144,6 +144,22 @@ chunks are shown as `...` - mirroring
 `Vehicle::_handleStatusText`/`_chunkedStatusTextCompleted` in
 FlyDynamics3/QGC.
 
+## MAVLink console
+
+To the left of the status text log is a shell console over MAVLink
+`SERIAL_CONTROL` (device `SERIAL_CONTROL_DEV_SHELL`), matching
+`MAVLinkConsoleController`/`MAVLinkConsolePage.qml` in FlyDynamics3/QGC:
+type a command in the input box and press Enter to send it (with flags
+`EXCLUSIVE | RESPOND | MULTI`, chunked into
+`MAVLINK_MSG_SERIAL_CONTROL_FIELD_DATA_LEN`-sized pieces); output is
+appended to the log above as it streams back. Up/Down arrows in the input
+box recall command history. The input is disabled until the vehicle's
+first `HEARTBEAT` is seen.
+
+This is a lightweight port, not a full terminal emulator: ANSI escape
+codes are stripped rather than interpreted (no cursor-addressed redraw),
+unlike `MAVLinkConsoleController`'s ANSI state machine in FlyDynamics3/QGC.
+
 ## CI
 
 GitHub Actions (`.github/workflows/build.yml`) builds both an Ubuntu and a

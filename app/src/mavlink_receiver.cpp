@@ -219,6 +219,10 @@ void MavlinkReceiver::feed(const QByteArray& data)
       {
         handleStatusText(_message);
       }
+      else if (_message.msgid == MAVLINK_MSG_ID_SERIAL_CONTROL)
+      {
+        handleSerialControl(_message);
+      }
     }
   }
 }
@@ -486,6 +490,58 @@ void MavlinkReceiver::completeChunkedStatusText(quint8 compId)
   }
 
   emit statusTextReceived(messageText, info.severity);
+}
+
+void MavlinkReceiver::handleSerialControl(const mavlink_message_t& msg)
+{
+  mavlink_serial_control_t serial{};
+  mavlink_msg_serial_control_decode(&msg, &serial);
+
+  if (serial.device != SERIAL_CONTROL_DEV_SHELL)
+  {
+    return;
+  }
+
+  if (static_cast<size_t>(serial.count) > sizeof(serial.data))
+  {
+    // Matches Vehicle.cc's guard against a malformed/oversized count.
+    return;
+  }
+
+  emit consoleDataReceived(QByteArray(reinterpret_cast<const char*>(serial.data), serial.count));
+}
+
+void MavlinkReceiver::sendConsoleCommand(const QString& command)
+{
+  if (!_hasTarget)
+  {
+    return;
+  }
+
+  QByteArray remaining = command.toUtf8();
+  do
+  {
+    QByteArray chunk = remaining.left(MAVLINK_MSG_SERIAL_CONTROL_FIELD_DATA_LEN);
+    remaining.remove(0, chunk.size());
+
+    const int dataSize = chunk.size();
+    // The parser expects exactly MAVLINK_MSG_SERIAL_CONTROL_FIELD_DATA_LEN
+    // bytes in the data field regardless of count.
+    chunk.append(MAVLINK_MSG_SERIAL_CONTROL_FIELD_DATA_LEN - chunk.size(), '\0');
+
+    mavlink_message_t msg;
+    mavlink_msg_serial_control_pack(kOwnSystemId, kOwnComponentId, &msg, SERIAL_CONTROL_DEV_SHELL,
+                                     SERIAL_CONTROL_FLAG_EXCLUSIVE | SERIAL_CONTROL_FLAG_RESPOND |
+                                         SERIAL_CONTROL_FLAG_MULTI,
+                                     0,  // timeout
+                                     0,  // baudrate: no change
+                                     static_cast<uint8_t>(dataSize), reinterpret_cast<uint8_t*>(chunk.data()),
+                                     _targetSystem, _targetComponent);
+
+    uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+    const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
+    emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
+  } while (!remaining.isEmpty());
 }
 
 void MavlinkReceiver::handleParamValue(const mavlink_message_t& msg)

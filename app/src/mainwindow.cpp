@@ -42,8 +42,14 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
 
   layout->addLayout(middleRow);
 
+  auto* bottomRow = new QHBoxLayout;
+  _consolePanel = new ConsolePanel(_receiver, central);
+  bottomRow->addWidget(_consolePanel, /*stretch=*/1);
+
   _statusTextPanel = new StatusTextPanel(_receiver, central);
-  layout->addWidget(_statusTextPanel, /*stretch=*/1);
+  bottomRow->addWidget(_statusTextPanel, /*stretch=*/1);
+
+  layout->addLayout(bottomRow, /*stretch=*/1);
 
   setCentralWidget(central);
 }
