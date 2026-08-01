@@ -9,6 +9,14 @@ rotating/shifting live as it updates. Heading (yaw) is shown as a red "N"
 marker that swings around the ring (like a mini compass rose) plus a
 numeric "HDG" readout underneath.
 
+The top-left corner shows **"Firmware Version: major.minor.patch"**,
+from `AUTOPILOT_VERSION.flight_custom_version[2]/[1]/[0]` - PX4's custom
+version bytes, matching the "Custom Fw. Ver." row in QGC/FlyDynamics3's
+`AirframeComponentSummary.qml`. Requested automatically each time a
+vehicle is discovered (its first `HEARTBEAT`) via
+`MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES`; shows "--" until the reply
+arrives.
+
 Tracked groups (indicator turns red if no new value observed for > 1s):
 - `HIGHRES_IMU` message reception
 - Accel: `xacc`, `yacc`, `zacc`

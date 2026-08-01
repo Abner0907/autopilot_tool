@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -12,11 +13,14 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   _receiver = new MavlinkReceiver(this);
   connect(_link.get(), &MavlinkLink::bytesReceived, _receiver, &MavlinkReceiver::feed);
   connect(_receiver, &MavlinkReceiver::bytesToSend, _link.get(), &MavlinkLink::write);
+  connect(_receiver, &MavlinkReceiver::firmwareVersionReceived, this, &MainWindow::onFirmwareVersionReceived);
 
   auto* central = new QWidget(this);
   auto* layout = new QVBoxLayout(central);
 
   auto* topRow = new QHBoxLayout;
+  _firmwareVersionLabel = new QLabel("Firmware Version: --", central);
+  topRow->addWidget(_firmwareVersionLabel);
   topRow->addStretch();
   _attitudeIndicator = new AttitudeIndicator(_receiver, central);
   topRow->addWidget(_attitudeIndicator);
@@ -31,4 +35,9 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   layout->addWidget(_motorTestPanel);
 
   setCentralWidget(central);
+}
+
+void MainWindow::onFirmwareVersionReceived(const QString& version)
+{
+  _firmwareVersionLabel->setText(QString("Firmware Version: %1").arg(version));
 }

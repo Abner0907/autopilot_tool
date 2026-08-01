@@ -7,6 +7,10 @@
 #include <deque>
 
 #include <mavlink.h>
+// AUTOPILOT_VERSION lives in the "standard" dialect in this vendored
+// mavlink copy (common/common.h only forward-references its message-info
+// macro), so it needs its own include.
+#include <standard/mavlink_msg_autopilot_version.h>
 
 // Tracks whether each field-group of HIGHRES_IMU (and DISTANCE_SENSOR's
 // current_distance) is actively changing. A group is "fresh" if its
@@ -93,6 +97,15 @@ public:
   double yaw() const { return _yaw; }
   bool hasAttitude() const { return _hasAttitude; }
 
+  // Custom firmware version ("major.minor.patch") from AUTOPILOT_VERSION's
+  // flight_custom_version[2]/[1]/[0] - matching
+  // InitialConnectStateMachine's PX4 handling and AirframeComponentSummary
+  // .qml's "Custom Fw. Ver." row in FlyDynamics3/QGC. Requested
+  // automatically each time a vehicle is discovered (first HEARTBEAT); only
+  // meaningful once hasFirmwareVersion() is true.
+  QString firmwareVersion() const { return _firmwareVersion; }
+  bool hasFirmwareVersion() const { return _hasFirmwareVersion; }
+
 public slots:
   void feed(const QByteArray& data);
 
@@ -102,6 +115,7 @@ signals:
   void batteryStatusUpdated();
   void escStatusUpdated();
   void attitudeUpdated();
+  void firmwareVersionReceived(const QString& version);
 
   // Emitted the first time a heartbeat is seen from the vehicle, i.e. once
   // param requests/sets become possible.
@@ -121,6 +135,8 @@ private:
   void handleBatteryStatus(const mavlink_message_t& msg);
   void handleEscStatus(const mavlink_message_t& msg);
   void handleAttitude(const mavlink_message_t& msg);
+  void handleAutopilotVersion(const mavlink_message_t& msg);
+  void requestAutopilotVersion();
   void handleHeartbeat(const mavlink_message_t& msg);
   void handleParamValue(const mavlink_message_t& msg);
   void markIfChanged(Group group, bool changed);
@@ -153,6 +169,9 @@ private:
   double _pitch = 0.0;
   double _yaw = 0.0;
   bool _hasAttitude = false;
+
+  QString _firmwareVersion;
+  bool _hasFirmwareVersion = false;
 
   bool _hasTarget = false;
   quint8 _targetSystem = 0;

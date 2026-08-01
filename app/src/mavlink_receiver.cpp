@@ -178,6 +178,10 @@ void MavlinkReceiver::feed(const QByteArray& data)
       {
         handleAttitude(_message);
       }
+      else if (_message.msgid == MAVLINK_MSG_ID_AUTOPILOT_VERSION)
+      {
+        handleAutopilotVersion(_message);
+      }
       else if (_message.msgid == MAVLINK_MSG_ID_HEARTBEAT)
       {
         handleHeartbeat(_message);
@@ -342,8 +346,43 @@ void MavlinkReceiver::handleHeartbeat(const mavlink_message_t& msg)
     if (isFirstDiscovery)
     {
       emit vehicleDiscovered();
+      requestAutopilotVersion();
     }
   }
+}
+
+void MavlinkReceiver::requestAutopilotVersion()
+{
+  mavlink_message_t msg;
+  mavlink_msg_command_long_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, _targetComponent,
+                                 MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES,
+                                 0,     // confirmation
+                                 1.0f,  // param1: request autopilot version
+                                 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+
+  uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
+  emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
+}
+
+void MavlinkReceiver::handleAutopilotVersion(const mavlink_message_t& msg)
+{
+  mavlink_autopilot_version_t version{};
+  mavlink_msg_autopilot_version_decode(&msg, &version);
+
+  // PX4 packs the custom (git-hash-derived) major/minor/patch version into
+  // the lower 3 bytes of flight_custom_version, matching
+  // InitialConnectStateMachine::_autopilotVersionRequestMessageHandler and
+  // AirframeComponentSummary.qml's "Custom Fw. Ver." row in FlyDynamics3/QGC
+  // (ArduPilot instead stores the git hash as plain ASCII text here, but
+  // this tool targets PX4).
+  const int majorVersion = version.flight_custom_version[2];
+  const int minorVersion = version.flight_custom_version[1];
+  const int patchVersion = version.flight_custom_version[0];
+  _firmwareVersion = QString("%1.%2.%3").arg(majorVersion).arg(minorVersion).arg(patchVersion);
+  _hasFirmwareVersion = true;
+
+  emit firmwareVersionReceived(_firmwareVersion);
 }
 
 void MavlinkReceiver::handleParamValue(const mavlink_message_t& msg)

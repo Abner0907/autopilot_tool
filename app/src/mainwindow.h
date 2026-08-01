@@ -10,11 +10,16 @@
 #include "motor_test_panel.h"
 #include "attitude_indicator.h"
 
+class QLabel;
+
 class MainWindow : public QMainWindow
 {
   Q_OBJECT
 public:
   explicit MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent = nullptr);
+
+private slots:
+  void onFirmwareVersionReceived(const QString& version);
 
 private:
   std::unique_ptr<MavlinkLink> _link;
@@ -23,4 +28,5 @@ private:
   ParamPanel* _paramPanel;
   MotorTestPanel* _motorTestPanel;
   AttitudeIndicator* _attitudeIndicator;
+  QLabel* _firmwareVersionLabel;
 };
