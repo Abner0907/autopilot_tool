@@ -61,25 +61,42 @@ values on the connected vehicle: `COM_STEAL_MODE` and `LED_STROB_EN`.
 
 ## Motor test
 
-Below the parameters, a motor test panel sends `MAV_CMD_DO_MOTOR_TEST`
-(PWM throttle type, `MOTOR_TEST_ORDER_BOARD`) - mirroring
-`MotorComponent`/`Vehicle::motorTest` in FlyDynamics3/QGC, but with an
-absolute PWM value instead of a percentage:
-- One slider per motor (1-4), each 1100-1900 PWM, sends a test command for
-  just that motor as it's dragged.
+Below the parameters, a motor test panel sends `MAV_CMD_DO_MOTOR_TEST` for
+each motor:
+- One slider per motor (1-4), each showing 1100-1900 PWM, sends a test
+  command for just that motor when released (not on every tick while
+  dragging - see below).
 - An "All motors" slider drives all 4 sliders/motors together to the same
   value.
-- **Stop All** snaps every slider back to 1100 (idle) immediately.
+- **Stop All** snaps every slider back to 1100 and sends an explicit stop
+  to every motor.
 - Since the vehicle only holds a motor test throttle for a few seconds, any
-  motor left above idle is resent automatically once per second so it
-  keeps running until you move its slider back down or hit Stop All -
-  mirroring `Vehicle::_commandCanBeDuplicated`'s handling of
-  `MAV_CMD_DO_MOTOR_TEST` in FlyDynamics3/QGC.
+  motor left above idle (1100) is resent automatically once per second so
+  it keeps running until you move its slider back down or hit Stop All.
 - The panel is disabled until the vehicle's first `HEARTBEAT` is seen.
 
-**Safety:** this sends raw motor test commands with no arm/prop-removed
-checks of its own - only use it the way you would QGC's motor test screen
-(props off, vehicle secured).
+On the wire, the slider's 1100-1900 range is mapped to 0-100% and sent as
+`MOTOR_TEST_THROTTLE_PERCENT` with `param5`/`param7` left at 0 - matching
+`quick_test_motor`/`send_motor_test_command` in `mavftp_gui.py`, the
+known-working reference for this vehicle. `MOTOR_TEST_THROTTLE_PWM`
+combined with a non-default motor-test-order parameter (as QGC's
+`MotorComponent` sends) was rejected by this firmware. A slider at 1100
+(idle) sends an explicit stop (`MavlinkReceiver::stopMotor`, 0%/0s timeout)
+rather than routing through the percent formula, which would otherwise
+send a nonzero throttle at the "idle" position.
+
+Sliders only send when released, not on every intermediate tick while
+being dragged (the label still updates live) - sending continuously while
+dragging was flooding the link with commands, starving the incoming
+telemetry stream and desyncing the MAVLink parser, which showed up as
+every status LED going red while a motor was being adjusted.
+
+**Safety switch:** as in QGC's `MotorComponent.qml` and `mavftp_gui.py`'s
+motor safety checkbox, the sliders are locked out behind a **"Propellers
+are removed - Enable motor sliders"** checkbox that starts unchecked - no
+slider sends anything until it's checked. Unchecking it (or **Stop All**)
+immediately snaps every slider back to 1100 and sends an explicit stop to
+the vehicle.
 
 ## CI
 

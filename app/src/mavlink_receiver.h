@@ -62,13 +62,21 @@ public:
   // have somewhere to go.
   bool hasVehicle() const { return _hasTarget; }
 
-  // Sends MAV_CMD_DO_MOTOR_TEST for a single motor, PWM throttle type (per
-  // MotorComponent::motorTest in FlyDynamics3/QGC, but with an absolute PWM
-  // value in the 1100-1900 range instead of a percentage). motorNumber is
-  // 1-based, as labeled on the board (MOTOR_TEST_ORDER_BOARD). The command
-  // needs to be resent periodically (e.g. while a slider is being dragged)
-  // since the vehicle only holds the test throttle for timeoutSecs.
-  void testMotor(int motorNumber, int pwmValue, int timeoutSecs = 3);
+  // Sends MAV_CMD_DO_MOTOR_TEST for a single motor at the given throttle
+  // (0-100%), using MOTOR_TEST_THROTTLE_PERCENT on the wire - matching
+  // mavftp_gui.py's quick_test_motor/send_motor_test_command (the
+  // known-working reference for this vehicle), since MOTOR_TEST_THROTTLE_PWM
+  // plus a non-default motor-test-order param gets rejected on some
+  // firmwares. motorNumber is 1-based. The command needs to be resent
+  // periodically since the vehicle only holds the test throttle for
+  // timeoutSecs.
+  void testMotor(int motorNumber, double percent, int timeoutSecs = 3);
+
+  // Sends an explicit stop for a single motor: 0% throttle, 0s
+  // timeout/duration (meaning "stop immediately"), matching
+  // mavftp_gui.py's stop_all_motors exactly - a plain testMotor(motor, 0)
+  // still asks the vehicle to hold 0% for timeoutSecs rather than stop now.
+  void stopMotor(int motorNumber);
 
 public slots:
   void feed(const QByteArray& data);

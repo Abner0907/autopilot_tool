@@ -338,22 +338,50 @@ void MavlinkReceiver::setParam(const QString& paramId, double value, quint8 para
   emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
 }
 
-void MavlinkReceiver::testMotor(int motorNumber, int pwmValue, int timeoutSecs)
+void MavlinkReceiver::testMotor(int motorNumber, double percent, int timeoutSecs)
 {
   if (!_hasTarget)
   {
     return;
   }
 
+  const double clampedPercent = qBound(0.0, percent, 100.0);
+
   mavlink_message_t msg;
   mavlink_msg_command_long_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, _targetComponent,
                                  MAV_CMD_DO_MOTOR_TEST,
                                  0,  // confirmation
-                                 static_cast<float>(motorNumber), MOTOR_TEST_THROTTLE_PWM,
-                                 static_cast<float>(pwmValue), static_cast<float>(timeoutSecs),
-                                 1.0f,  // motor count: this single motor only
-                                 0.0f,  // empty
-                                 MOTOR_TEST_ORDER_BOARD);
+                                 static_cast<float>(motorNumber), MOTOR_TEST_THROTTLE_PERCENT,
+                                 static_cast<float>(clampedPercent), static_cast<float>(timeoutSecs),
+                                 0.0f,  // motor count: unused
+                                 0.0f,  // unused
+                                 0.0f   // motor test order: unused
+  );
+
+  uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
+  emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
+}
+
+void MavlinkReceiver::stopMotor(int motorNumber)
+{
+  if (!_hasTarget)
+  {
+    return;
+  }
+
+  // Mirrors mavftp_gui.py's stop_all_motors exactly: 0% throttle, 0s
+  // timeout. A 0s timeout/duration means "stop immediately" rather than
+  // "hold 0% for 0 seconds", which is what makes this different from (and
+  // more reliable than) testMotor(motor, 0.0).
+  mavlink_message_t msg;
+  mavlink_msg_command_long_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, _targetComponent,
+                                 MAV_CMD_DO_MOTOR_TEST,
+                                 0,  // confirmation
+                                 static_cast<float>(motorNumber), MOTOR_TEST_THROTTLE_PERCENT,
+                                 0.0f,  // 0% throttle
+                                 0.0f,  // 0s timeout: stop immediately
+                                 0.0f, 0.0f, 0.0f);
 
   uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
   const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
