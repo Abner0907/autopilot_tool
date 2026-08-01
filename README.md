@@ -9,6 +9,7 @@ Tracked groups (indicator turns red if no new value observed for > 1s):
 - Gyro: `xgyro`, `ygyro`, `zgyro`
 - Mag: `xmag`, `ymag`, `zmag`
 - `pressure_alt`
+- `DISTANCE_SENSOR.current_distance`
 
 ## Build (Ubuntu)
 

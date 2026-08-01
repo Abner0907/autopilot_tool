@@ -7,10 +7,11 @@
 
 #include <mavlink.h>
 
-// Tracks whether each field-group of HIGHRES_IMU is actively changing.
-// A group is "fresh" if any of its values changed the last time a
-// HIGHRES_IMU message was received; the timestamp of that last change
-// is exposed so the UI can decide when a group has gone stale (> 1s).
+// Tracks whether each field-group of HIGHRES_IMU (and DISTANCE_SENSOR's
+// current_distance) is actively changing. A group is "fresh" if its
+// value(s) changed the last time the corresponding message was received;
+// the timestamp of that last change is exposed so the UI can decide when
+// a group has gone stale (> 1s).
 class MavlinkReceiver : public QObject
 {
   Q_OBJECT
@@ -21,6 +22,7 @@ public:
     Gyro,
     Mag,
     PressureAlt,
+    DistanceSensor,
     GroupCount
   };
 
@@ -35,15 +37,21 @@ public slots:
 
 signals:
   void highresImuUpdated();
+  void distanceSensorUpdated();
 
 private:
   void handleHighresImu(const mavlink_message_t& msg);
+  void handleDistanceSensor(const mavlink_message_t& msg);
+  void markIfChanged(Group group, bool changed);
 
   mavlink_message_t _message{};
   mavlink_status_t _status{};
 
   bool _hasPrevious = false;
   mavlink_highres_imu_t _previous{};
+
+  bool _hasPreviousDistance = false;
+  mavlink_distance_sensor_t _previousDistance{};
 
   std::array<QElapsedTimer, GroupCount> _lastChangeTimer;
   std::array<bool, GroupCount> _everUpdated{};

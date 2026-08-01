@@ -24,7 +24,20 @@ void MavlinkReceiver::feed(const QByteArray& data)
       {
         handleHighresImu(_message);
       }
+      else if (_message.msgid == MAVLINK_MSG_ID_DISTANCE_SENSOR)
+      {
+        handleDistanceSensor(_message);
+      }
     }
+  }
+}
+
+void MavlinkReceiver::markIfChanged(Group group, bool changed)
+{
+  if (changed || !_everUpdated[group])
+  {
+    _lastChangeTimer[group].start();
+    _everUpdated[group] = true;
   }
 }
 
@@ -32,14 +45,6 @@ void MavlinkReceiver::handleHighresImu(const mavlink_message_t& msg)
 {
   mavlink_highres_imu_t imu{};
   mavlink_msg_highres_imu_decode(&msg, &imu);
-
-  auto markIfChanged = [this](Group group, bool changed) {
-    if (changed || !_everUpdated[group])
-    {
-      _lastChangeTimer[group].start();
-      _everUpdated[group] = true;
-    }
-  };
 
   const bool accelChanged = !_hasPrevious || imu.xacc != _previous.xacc || imu.yacc != _previous.yacc ||
                              imu.zacc != _previous.zacc;
@@ -58,4 +63,20 @@ void MavlinkReceiver::handleHighresImu(const mavlink_message_t& msg)
   _hasPrevious = true;
 
   emit highresImuUpdated();
+}
+
+void MavlinkReceiver::handleDistanceSensor(const mavlink_message_t& msg)
+{
+  mavlink_distance_sensor_t distance{};
+  mavlink_msg_distance_sensor_decode(&msg, &distance);
+
+  const bool distanceChanged =
+      !_hasPreviousDistance || distance.current_distance != _previousDistance.current_distance;
+
+  markIfChanged(DistanceSensor, distanceChanged);
+
+  _previousDistance = distance;
+  _hasPreviousDistance = true;
+
+  emit distanceSensorUpdated();
 }

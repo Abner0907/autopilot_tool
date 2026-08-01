@@ -40,10 +40,10 @@ StatusPanel::StatusPanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget(p
 {
   auto* layout = new QGridLayout(this);
 
-  const std::array<const char*, MavlinkReceiver::GroupCount> groupLabels = { "Accel (xacc, yacc, zacc)",
-                                                                              "Gyro (xgyro, ygyro, zgyro)",
-                                                                              "Mag (xmag, ymag, zmag)",
-                                                                              "Pressure Alt (pressure_alt)" };
+  const std::array<const char*, MavlinkReceiver::GroupCount> groupLabels = {
+    "Accel (xacc, yacc, zacc)", "Gyro (xgyro, ygyro, zgyro)", "Mag (xmag, ymag, zmag)",
+    "Pressure Alt (pressure_alt)", "Distance Sensor (current_distance)"
+  };
 
   int row = 0;
   _imuMessageLed = new IndicatorLed(this);
@@ -60,6 +60,7 @@ StatusPanel::StatusPanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget(p
   }
 
   connect(_receiver, &MavlinkReceiver::highresImuUpdated, this, &StatusPanel::onImuMessage);
+  connect(_receiver, &MavlinkReceiver::distanceSensorUpdated, this, &StatusPanel::refresh);
 
   auto* timer = new QTimer(this);
   connect(timer, &QTimer::timeout, this, &StatusPanel::refresh);
