@@ -13,6 +13,7 @@
 #include "console_panel.h"
 #include "mavlink_inspector.h"
 #include "inspector_window.h"
+#include "parameter_viewer_window.h"
 
 class QLabel;
 
@@ -25,6 +26,7 @@ public:
 private slots:
   void onFirmwareVersionReceived(const QString& version);
   void onOpenInspectorClicked();
+  void onOpenParameterViewerClicked();
 
 private:
   std::unique_ptr<MavlinkLink> _link;
@@ -38,4 +40,5 @@ private:
   ConsolePanel* _consolePanel;
   MavlinkInspector* _inspector;
   InspectorWindow* _inspectorWindow = nullptr;
+  ParameterViewerWindow* _parameterViewerWindow = nullptr;
 };

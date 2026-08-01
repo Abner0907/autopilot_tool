@@ -555,7 +555,24 @@ void MavlinkReceiver::handleParamValue(const mavlink_message_t& msg)
   std::memcpy(idBuffer, param.param_id, 16);
   const QString paramId = QString::fromLatin1(idBuffer);
 
-  emit paramValueReceived(paramId, decodeParamValue(param.param_value, param.param_type), param.param_type);
+  const double value = decodeParamValue(param.param_value, param.param_type);
+  emit paramValueReceived(paramId, value, param.param_type);
+  emit paramListEntryReceived(paramId, value, param.param_type, param.param_index, param.param_count);
+}
+
+void MavlinkReceiver::requestAllParams()
+{
+  if (!_hasTarget)
+  {
+    return;
+  }
+
+  mavlink_message_t msg;
+  mavlink_msg_param_request_list_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, _targetComponent);
+
+  uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
+  emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
 }
 
 void MavlinkReceiver::requestParam(const QString& paramId)

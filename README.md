@@ -258,6 +258,33 @@ field's real (implicitly zero) value - so field decoding here checks
 that, matching what the generated `mavlink_msg_..._decode()` functions do
 safely.
 
+## Parameter Viewer
+
+The "Parameter Viewer..." button opens a read-only window listing every
+parameter the vehicle reports - modeled on `mavftp_gui.py`'s "Parameter
+Viewer" (`open_parameter_viewer`/`_load_parameters`) and
+`ParameterManager.cc` in FlyDynamics3/QGC:
+- **Refresh All** sends `PARAM_REQUEST_LIST`; a progress bar and
+  "Parameters: N/M" counter track how many of the vehicle's declared
+  total have arrived so far (from each `PARAM_VALUE`'s `param_count`).
+- Table columns: **Name**, **Value**, **Type**, **Description** -
+  sortable by clicking a header, filterable by the search box (matches
+  name or description).
+- **Search** filters by substring against name or description.
+
+Type handling: the **Value** and **Type** columns always come from the
+live `PARAM_VALUE` message's `param_type`, decoded through the same
+`mavlink_param_union_t` bit-reinterpretation `MavlinkReceiver` uses
+everywhere else in this app - never inferred from the separate
+descriptive metadata file. **Description** comes from a vendored copy of
+PX4's `parameters.xml` (`resources/parameters.xml`, embedded via Qt
+resources at build time - the same file `mavftp_gui.py` parses locally),
+looked up by parameter name; parameters not present in that file (e.g.
+very new or vendor-specific ones) show a blank description rather than a
+guess. These two data sources are kept strictly separate on purpose:
+trusting the metadata file's declared type over the wire type was an
+earlier mistake in this project.
+
 ## CI
 
 GitHub Actions (`.github/workflows/build.yml`) builds Ubuntu, Windows, and

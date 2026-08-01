@@ -118,6 +118,12 @@ public:
   // is wanted. No-op if no vehicle has been discovered yet.
   void sendConsoleCommand(const QString& command);
 
+  // Sends PARAM_REQUEST_LIST, asking the vehicle to stream back every
+  // parameter it has (each as a separate PARAM_VALUE, see
+  // paramListEntryReceived) - matching mavftp_gui.py's _load_parameters
+  // (param_request_list_send). No-op if no vehicle has been discovered yet.
+  void requestAllParams();
+
 public slots:
   void feed(const QByteArray& data);
 
@@ -153,6 +159,13 @@ signals:
   // already decoded to the parameter's real numeric value according to
   // paramType (see setParam()), not the raw wire float.
   void paramValueReceived(const QString& paramId, double value, quint8 paramType);
+
+  // Emitted for every PARAM_VALUE, same decoded value/type as
+  // paramValueReceived plus the index/count fields needed to track
+  // "received N of M parameters" progress for a full-list fetch (see
+  // requestAllParams()). Fires regardless of whether the PARAM_VALUE was
+  // solicited via requestAllParams(), requestParam(), or unsolicited.
+  void paramListEntryReceived(const QString& paramId, double value, quint8 paramType, quint16 index, quint16 count);
 
   // Raw bytes that should be sent back out over the active link.
   void bytesToSend(const QByteArray& data);

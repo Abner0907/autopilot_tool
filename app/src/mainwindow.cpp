@@ -33,6 +33,10 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   connect(openInspectorButton, &QPushButton::clicked, this, &MainWindow::onOpenInspectorClicked);
   topRow->addWidget(openInspectorButton);
 
+  auto* openParamViewerButton = new QPushButton("Parameter Viewer...", central);
+  connect(openParamViewerButton, &QPushButton::clicked, this, &MainWindow::onOpenParameterViewerClicked);
+  topRow->addWidget(openParamViewerButton);
+
   _attitudeIndicator = new AttitudeIndicator(_receiver, central);
   topRow->addWidget(_attitudeIndicator);
   layout->addLayout(topRow);
@@ -78,4 +82,16 @@ void MainWindow::onOpenInspectorClicked()
   _inspectorWindow->show();
   _inspectorWindow->raise();
   _inspectorWindow->activateWindow();
+}
+
+void MainWindow::onOpenParameterViewerClicked()
+{
+  if (!_parameterViewerWindow)
+  {
+    _parameterViewerWindow = new ParameterViewerWindow(_receiver, this);
+    _parameterViewerWindow->setAttribute(Qt::WA_DeleteOnClose, false);
+  }
+  _parameterViewerWindow->show();
+  _parameterViewerWindow->raise();
+  _parameterViewerWindow->activateWindow();
 }

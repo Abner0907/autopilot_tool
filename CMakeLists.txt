@@ -37,6 +37,10 @@ add_executable(mavlink_monitor
     app/src/plot_widget.h
     app/src/inspector_window.cpp
     app/src/inspector_window.h
+    app/src/param_metadata.cpp
+    app/src/param_metadata.h
+    app/src/parameter_viewer_window.cpp
+    app/src/parameter_viewer_window.h
     app/src/mavlink_link.h
     app/src/serial_link.cpp
     app/src/serial_link.h
@@ -44,6 +48,7 @@ add_executable(mavlink_monitor
     app/src/udp_link.h
     app/src/mavlink_receiver.cpp
     app/src/mavlink_receiver.h
+    resources/resources.qrc
 )
 
 target_include_directories(mavlink_monitor PRIVATE
