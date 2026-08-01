@@ -17,6 +17,8 @@ add_executable(mavlink_monitor
     app/src/main.cpp
     app/src/mainwindow.cpp
     app/src/mainwindow.h
+    app/src/connect_dialog.cpp
+    app/src/connect_dialog.h
     app/src/status_panel.cpp
     app/src/status_panel.h
     app/src/mavlink_link.h

@@ -1,0 +1,40 @@
+#pragma once
+
+#include <QDialog>
+#include <memory>
+
+#include "mavlink_link.h"
+
+class QComboBox;
+class QSpinBox;
+class QStackedWidget;
+class QLineEdit;
+
+// Startup dialog letting the user pick Serial or UDP and its parameters,
+// then constructs the corresponding MavlinkLink when accepted.
+class ConnectDialog : public QDialog
+{
+  Q_OBJECT
+public:
+  explicit ConnectDialog(QWidget* parent = nullptr);
+
+  // Valid only after the dialog was accepted.
+  std::unique_ptr<MavlinkLink> takeLink();
+
+private slots:
+  void onConnectClicked();
+  void refreshSerialPorts();
+
+private:
+  QComboBox* _typeCombo;
+  QStackedWidget* _stack;
+
+  // Serial page
+  QComboBox* _portCombo;
+  QSpinBox* _baudSpin;
+
+  // UDP page
+  QSpinBox* _udpPortSpin;
+
+  std::unique_ptr<MavlinkLink> _link;
+};
