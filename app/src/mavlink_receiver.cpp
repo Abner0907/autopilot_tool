@@ -70,6 +70,7 @@ double decodeParamValue(float wireValue, quint8 paramType)
 MavlinkReceiver::MavlinkReceiver(QObject* parent) : QObject(parent)
 {
   _everUpdated.fill(false);
+  _clock.start();
 }
 
 qint64 MavlinkReceiver::msSinceLastChange(Group group) const
@@ -89,6 +90,46 @@ double MavlinkReceiver::displayValue(Group group) const
 bool MavlinkReceiver::hasDisplayValue(Group group) const
 {
   return _hasDisplayValue[group];
+}
+
+double MavlinkReceiver::stdValue(Group group) const
+{
+  return _stdValue[group];
+}
+
+bool MavlinkReceiver::hasStdValue(Group group) const
+{
+  return _hasStdValue[group];
+}
+
+void MavlinkReceiver::pushHistorySample(Group group, double value)
+{
+  const qint64 now = _clock.elapsed();
+  auto& history = _history[group];
+
+  history.emplace_back(now, value);
+  while (!history.empty() && now - history.front().first > kStdWindowMs)
+  {
+    history.pop_front();
+  }
+
+  double mean = 0.0;
+  for (const auto& sample : history)
+  {
+    mean += sample.second;
+  }
+  mean /= static_cast<double>(history.size());
+
+  double variance = 0.0;
+  for (const auto& sample : history)
+  {
+    const double diff = sample.second - mean;
+    variance += diff * diff;
+  }
+  variance /= static_cast<double>(history.size());
+
+  _stdValue[group] = std::sqrt(variance);
+  _hasStdValue[group] = true;
 }
 
 void MavlinkReceiver::feed(const QByteArray& data)
@@ -160,6 +201,11 @@ void MavlinkReceiver::handleHighresImu(const mavlink_message_t& msg)
   _hasDisplayValue[Gyro] = true;
   _hasDisplayValue[Mag] = true;
   _hasDisplayValue[PressureAlt] = true;
+
+  pushHistorySample(Accel, _displayValue[Accel]);
+  pushHistorySample(Gyro, _displayValue[Gyro]);
+  pushHistorySample(Mag, _displayValue[Mag]);
+  pushHistorySample(PressureAlt, _displayValue[PressureAlt]);
 
   _previous = imu;
   _hasPrevious = true;

@@ -4,6 +4,7 @@
 #include <QByteArray>
 #include <QElapsedTimer>
 #include <array>
+#include <deque>
 
 #include <mavlink.h>
 
@@ -40,6 +41,12 @@ public:
   // value received even while a group is stale/faulted.
   double displayValue(Group group) const;
   bool hasDisplayValue(Group group) const;
+
+  // Standard deviation of the group's display value over the last
+  // kStdWindowMs. Only computed for Accel/Gyro/Mag/PressureAlt - returns 0 /
+  // false for DistanceSensor/BatteryLock, which aren't continuous signals.
+  double stdValue(Group group) const;
+  bool hasStdValue(Group group) const;
 
   // Sends a PARAM_REQUEST_READ for the given parameter to the last-seen
   // heartbeat sender. No-op if no heartbeat has been observed yet.
@@ -78,9 +85,11 @@ private:
   void handleHeartbeat(const mavlink_message_t& msg);
   void handleParamValue(const mavlink_message_t& msg);
   void markIfChanged(Group group, bool changed);
+  void pushHistorySample(Group group, double value);
 
   static constexpr quint8 kOwnSystemId = 255;
   static constexpr quint8 kOwnComponentId = 190;
+  static constexpr qint64 kStdWindowMs = 1000;
 
   mavlink_message_t _message{};
   mavlink_status_t _status{};
@@ -92,6 +101,11 @@ private:
   std::array<bool, GroupCount> _everUpdated{};
   std::array<double, GroupCount> _displayValue{};
   std::array<bool, GroupCount> _hasDisplayValue{};
+
+  QElapsedTimer _clock;
+  std::array<std::deque<std::pair<qint64, double>>, GroupCount> _history;
+  std::array<double, GroupCount> _stdValue{};
+  std::array<bool, GroupCount> _hasStdValue{};
 
   bool _hasTarget = false;
   quint8 _targetSystem = 0;

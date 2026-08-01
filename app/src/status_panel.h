@@ -7,20 +7,27 @@
 
 #include "mavlink_receiver.h"
 
-// Simple colored-circle indicator that is green while "fresh" and red once
-// no update has been observed for more than staleAfterMs.
+// Simple colored-circle indicator: green while fresh and stable, yellow
+// while fresh but unstable (std dev over threshold), red once stale/faulted.
 class IndicatorLed : public QWidget
 {
   Q_OBJECT
 public:
+  enum class State
+  {
+    Red,
+    Yellow,
+    Green
+  };
+
   explicit IndicatorLed(QWidget* parent = nullptr);
-  void setActive(bool active);
+  void setState(State state);
 
 protected:
   void paintEvent(QPaintEvent* event) override;
 
 private:
-  bool _active = false;
+  State _state = State::Red;
 };
 
 class StatusPanel : public QWidget
@@ -40,7 +47,10 @@ private:
   QElapsedTimer _lastMessageTimer;
   bool _everReceivedMessage = false;
 
+  static constexpr double kStdWarningThreshold = 0.2;
+
   IndicatorLed* _imuMessageLed;
   std::array<IndicatorLed*, MavlinkReceiver::GroupCount> _groupLeds;
   std::array<QLabel*, MavlinkReceiver::GroupCount> _groupValueLabels;
+  std::array<QLabel*, MavlinkReceiver::GroupCount> _groupStdLabels;
 };

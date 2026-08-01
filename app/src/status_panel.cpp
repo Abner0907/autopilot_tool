@@ -10,11 +10,11 @@ IndicatorLed::IndicatorLed(QWidget* parent) : QWidget(parent)
   setFixedSize(20, 20);
 }
 
-void IndicatorLed::setActive(bool active)
+void IndicatorLed::setState(State state)
 {
-  if (_active != active)
+  if (_state != state)
   {
-    _active = active;
+    _state = state;
     update();
   }
 }
@@ -24,17 +24,24 @@ void IndicatorLed::paintEvent(QPaintEvent*)
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing);
   painter.setPen(QPen(Qt::black, 1));
-  painter.setBrush(_active ? QColor(0x2e, 0xb8, 0x2e) : QColor(0xc9, 0x2b, 0x2b));
+
+  QColor color;
+  switch (_state)
+  {
+    case State::Green:
+      color = QColor(0x2e, 0xb8, 0x2e);
+      break;
+    case State::Yellow:
+      color = QColor(0xe6, 0xc2, 0x00);
+      break;
+    case State::Red:
+    default:
+      color = QColor(0xc9, 0x2b, 0x2b);
+      break;
+  }
+  painter.setBrush(color);
   painter.drawEllipse(rect().adjusted(1, 1, -1, -1));
 }
-
-namespace
-{
-struct Row
-{
-  const char* label;
-};
-}  // namespace
 
 StatusPanel::StatusPanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget(parent), _receiver(receiver)
 {
@@ -61,6 +68,9 @@ StatusPanel::StatusPanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget(p
     _groupValueLabels[i] = new QLabel("--", this);
     layout->addWidget(_groupValueLabels[i], row, 2);
 
+    _groupStdLabels[i] = new QLabel("", this);
+    layout->addWidget(_groupStdLabels[i], row, 3);
+
     ++row;
   }
 
@@ -83,17 +93,28 @@ void StatusPanel::onImuMessage()
 void StatusPanel::refresh()
 {
   const bool imuFresh = _everReceivedMessage && _lastMessageTimer.elapsed() <= kStaleAfterMs;
-  _imuMessageLed->setActive(imuFresh);
+  _imuMessageLed->setState(imuFresh ? IndicatorLed::State::Green : IndicatorLed::State::Red);
 
   for (int i = 0; i < MavlinkReceiver::GroupCount; ++i)
   {
     const auto group = static_cast<MavlinkReceiver::Group>(i);
     const qint64 ms = _receiver->msSinceLastChange(group);
     const bool fresh = ms >= 0 && ms <= kStaleAfterMs;
-    _groupLeds[i]->setActive(fresh);
+
+    const bool hasStd = _receiver->hasStdValue(group);
+    const double std = _receiver->stdValue(group);
+    const bool unstable = hasStd && std > kStdWarningThreshold;
+
+    IndicatorLed::State state = IndicatorLed::State::Red;
+    if (fresh)
+    {
+      state = unstable ? IndicatorLed::State::Yellow : IndicatorLed::State::Green;
+    }
+    _groupLeds[i]->setState(state);
 
     _groupValueLabels[i]->setText(_receiver->hasDisplayValue(group)
                                        ? QString::number(_receiver->displayValue(group), 'f', 3)
                                        : "--");
+    _groupStdLabels[i]->setText(hasStd ? QString("std %1").arg(std, 0, 'f', 3) : "");
   }
 }

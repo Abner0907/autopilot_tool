@@ -23,6 +23,11 @@ norm (`sqrt(x^2+y^2+z^2)`) for Accel/Gyro/Mag, or the raw scalar itself for
 `pressure_alt`/`current_distance`/`fault_bitmask`. This keeps showing the
 last received value even while its indicator is stale/red.
 
+For Accel/Gyro/Mag/`pressure_alt`, the standard deviation of that value
+over the last 1s is also shown. If it exceeds 0.2, the indicator turns
+**yellow** instead of green (still red if stale) to flag an unstable
+reading.
+
 ## Build (Ubuntu)
 
 ```sh
