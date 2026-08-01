@@ -2,13 +2,24 @@
 
 #include <QEvent>
 #include <QFont>
+#include <QGridLayout>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollBar>
 #include <QTextCursor>
+#include <QTimer>
 #include <QVBoxLayout>
+
+namespace
+{
+// Device path used by all tap_esc_config invocations in mavftp_gui.py's
+// quick commands - hardcoded there too, so kept the same here.
+constexpr const char* kEscStopCommand = "tap_esc stop";
+}  // namespace
 
 ConsolePanel::ConsolePanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget(parent), _receiver(receiver)
 {
@@ -31,9 +42,64 @@ ConsolePanel::ConsolePanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget
   _input->installEventFilter(this);
   layout->addWidget(_input);
 
+  layout->addWidget(new QLabel("Quick Commands:", this));
+
+  auto* grid = new QGridLayout;
+  addQuickCommandButton(grid, 0, 0, "Bootloader Update", "bl_update /etc/extras/bootloader.bin");
+  addQuickCommandButton(grid, 0, 1, "Parameter Reset", "param reset_all");
+  auto* escIdConfigButton = addQuickCommandButton(grid, 0, 2, "ESC ID Config", QString());
+  auto* escVersionButton = addQuickCommandButton(grid, 0, 3, "ESC Version", QString());
+
+  auto* escUpdateButton = addQuickCommandButton(grid, 1, 0, "ESC Update", QString());
+  addQuickCommandButton(grid, 1, 1, "ESC Stop", kEscStopCommand);
+  addQuickCommandButton(grid, 1, 2, "Ver All", "ver all");
+  addQuickCommandButton(grid, 1, 3, "Dmesg", "dmesg");
+
+  addQuickCommandButton(grid, 2, 0, "Gps Status", "gps status");
+  addQuickCommandButton(grid, 2, 1, "Sdcard Speeds", "sd_bench -r 10");
+  addQuickCommandButton(grid, 2, 2, "Check Memory", "df -h");
+  addQuickCommandButton(grid, 2, 3, "Px4io Status", "px4io status");
+  layout->addLayout(grid);
+
+  // ESC ID Config/Version/Update need the ESC bus stopped first - matches
+  // esc_id_config_sequence/check_version_sequence/update_esc_sequence.
+  connect(escIdConfigButton, &QPushButton::clicked, this, [this, escIdConfigButton]() {
+    sendEscStopThenCommand(escIdConfigButton, "tap_esc_config identify -d /dev/ttyS4 -n 4", "Configuring ESC IDs");
+  });
+  connect(escVersionButton, &QPushButton::clicked, this, [this, escVersionButton]() {
+    sendEscStopThenCommand(escVersionButton, "tap_esc_config log_versions -d /dev/ttyS4 -n 4",
+                            "Checking ESC versions");
+  });
+  connect(escUpdateButton, &QPushButton::clicked, this, [this, escUpdateButton]() {
+    sendEscStopThenCommand(escUpdateButton, "tap_esc_config upload SDCARD -d /dev/ttyS4 -n 4",
+                            "Starting ESC update");
+  });
+
   connect(_input, &QLineEdit::returnPressed, this, &ConsolePanel::onReturnPressed);
   connect(_receiver, &MavlinkReceiver::consoleDataReceived, this, &ConsolePanel::onConsoleDataReceived);
   connect(_receiver, &MavlinkReceiver::vehicleDiscovered, this, &ConsolePanel::onVehicleDiscovered);
+}
+
+QPushButton* ConsolePanel::addQuickCommandButton(QGridLayout* grid, int row, int column, const QString& label,
+                                                  const QString& command)
+{
+  auto* button = new QPushButton(label, this);
+  button->setEnabled(_receiver->hasVehicle());
+  // Matches mavftp_gui.py's quick-command buttons: a green background with
+  // bold text to visually set them apart from the plain "Send" button.
+  button->setStyleSheet(
+      "QPushButton { background-color: #1e7d32; color: white; font-weight: bold; padding: 6px 10px; }"
+      "QPushButton:disabled { background-color: #7a7a7a; color: #d0d0d0; }"
+      "QPushButton:hover:!disabled { background-color: #26963f; }");
+  grid->addWidget(button, row, column);
+  _quickCommandButtons.append(button);
+
+  if (!command.isEmpty())
+  {
+    connect(button, &QPushButton::clicked, this, [this, command]() { sendCommand(command); });
+  }
+
+  return button;
 }
 
 QString ConsolePanel::stripAnsiCodes(const QString& text)
@@ -42,6 +108,37 @@ QString ConsolePanel::stripAnsiCodes(const QString& text)
   QString result = text;
   result.remove(ansiEscape);
   return result;
+}
+
+void ConsolePanel::appendLocalMessage(const QString& text)
+{
+  auto* cursor = new QTextCursor(_output->document());
+  cursor->movePosition(QTextCursor::End);
+  cursor->insertHtml(QString("<span style=\"color:#808080\">[tool] %1</span><br>").arg(text.toHtmlEscaped()));
+  delete cursor;
+  _output->verticalScrollBar()->setValue(_output->verticalScrollBar()->maximum());
+}
+
+void ConsolePanel::sendCommand(const QString& command)
+{
+  _receiver->sendConsoleCommand(command + "\n");
+}
+
+void ConsolePanel::sendEscStopThenCommand(QPushButton* button, const QString& followUpCommand,
+                                           const QString& stepDescription)
+{
+  button->setEnabled(false);
+
+  appendLocalMessage("Step 1: Stopping ESC...");
+  sendCommand(kEscStopCommand);
+
+  // Matches the 2-second gap in mavftp_gui.py's *_sequence() methods
+  // between "tap_esc stop" and the follow-up tap_esc_config command.
+  QTimer::singleShot(2000, this, [this, button, followUpCommand, stepDescription]() {
+    appendLocalMessage(QString("Step 2: %1...").arg(stepDescription));
+    sendCommand(followUpCommand);
+    button->setEnabled(true);
+  });
 }
 
 void ConsolePanel::onConsoleDataReceived(const QByteArray& data)
@@ -74,13 +171,17 @@ void ConsolePanel::onReturnPressed()
   _history.append(command);
   _historyIndex = _history.size();
 
-  _receiver->sendConsoleCommand(command + "\n");
+  sendCommand(command);
   _input->clear();
 }
 
 void ConsolePanel::onVehicleDiscovered()
 {
   _input->setEnabled(true);
+  for (QPushButton* button : _quickCommandButtons)
+  {
+    button->setEnabled(true);
+  }
 }
 
 bool ConsolePanel::eventFilter(QObject* watched, QEvent* event)

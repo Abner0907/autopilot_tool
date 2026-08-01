@@ -160,6 +160,33 @@ This is a lightweight port, not a full terminal emulator: ANSI escape
 codes are stripped rather than interpreted (no cursor-addressed redraw),
 unlike `MAVLinkConsoleController`'s ANSI state machine in FlyDynamics3/QGC.
 
+Below the input box, a grid of one-click NSH commands mirrors
+`mavftp_gui.py`'s "Quick Commands" row (also disabled until the vehicle is
+discovered):
+
+| Button | Command |
+| --- | --- |
+| Bootloader Update | `bl_update /etc/extras/bootloader.bin` |
+| Parameter Reset | `param reset_all` |
+| ESC ID Config | `tap_esc stop`, then (2s later) `tap_esc_config identify -d /dev/ttyS4 -n 4` |
+| ESC Version | `tap_esc stop`, then (2s later) `tap_esc_config log_versions -d /dev/ttyS4 -n 4` |
+| ESC Update | `tap_esc stop`, then (2s later) `tap_esc_config upload SDCARD -d /dev/ttyS4 -n 4` |
+| ESC Stop | `tap_esc stop` |
+| Ver All | `ver all` |
+| Dmesg | `dmesg` |
+| Gps Status | `gps status` |
+| Sdcard Speeds | `sd_bench -r 10` |
+| Check Memory | `df -h` |
+| Px4io Status | `px4io status` |
+
+The 2-step ESC buttons match `update_esc_sequence`/`check_version_sequence`/
+`esc_id_config_sequence` in `mavftp_gui.py`: the ESC bus needs to be
+stopped before `tap_esc_config` can use it, and the 2s gap gives it time
+to actually stop. The button disables itself for the duration of the
+sequence and re-enables once the follow-up command is sent; "[tool] Step
+N: ..." lines mark each step in the output log (these are local status
+messages, not vehicle output).
+
 ## CI
 
 GitHub Actions (`.github/workflows/build.yml`) builds both an Ubuntu and a
