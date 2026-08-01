@@ -1,5 +1,6 @@
 <RCC>
   <qresource prefix="/">
     <file>parameters.xml</file>
+    <file>icon_codev.ico</file>
   </qresource>
 </RCC>

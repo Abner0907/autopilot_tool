@@ -37,6 +37,10 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   connect(openParamViewerButton, &QPushButton::clicked, this, &MainWindow::onOpenParameterViewerClicked);
   topRow->addWidget(openParamViewerButton);
 
+  auto* openLogDownloadButton = new QPushButton("Log Download...", central);
+  connect(openLogDownloadButton, &QPushButton::clicked, this, &MainWindow::onOpenLogDownloadClicked);
+  topRow->addWidget(openLogDownloadButton);
+
   _attitudeIndicator = new AttitudeIndicator(_receiver, central);
   topRow->addWidget(_attitudeIndicator);
   layout->addLayout(topRow);
@@ -94,4 +98,16 @@ void MainWindow::onOpenParameterViewerClicked()
   _parameterViewerWindow->show();
   _parameterViewerWindow->raise();
   _parameterViewerWindow->activateWindow();
+}
+
+void MainWindow::onOpenLogDownloadClicked()
+{
+  if (!_logDownloadWindow)
+  {
+    _logDownloadWindow = new LogDownloadWindow(_receiver, this);
+    _logDownloadWindow->setAttribute(Qt::WA_DeleteOnClose, false);
+  }
+  _logDownloadWindow->show();
+  _logDownloadWindow->raise();
+  _logDownloadWindow->activateWindow();
 }

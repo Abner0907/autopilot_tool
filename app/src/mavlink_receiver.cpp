@@ -217,6 +217,14 @@ void MavlinkReceiver::feed(const QByteArray& data)
       {
         handleParamValue(_message);
       }
+      else if (_message.msgid == MAVLINK_MSG_ID_LOG_ENTRY)
+      {
+        handleLogEntry(_message);
+      }
+      else if (_message.msgid == MAVLINK_MSG_ID_LOG_DATA)
+      {
+        handleLogData(_message);
+      }
       else if (_message.msgid == MAVLINK_MSG_ID_STATUSTEXT)
       {
         handleStatusText(_message);
@@ -573,6 +581,70 @@ void MavlinkReceiver::requestAllParams()
   uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
   const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
   emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
+}
+
+void MavlinkReceiver::requestLogList()
+{
+  if (!_hasTarget)
+  {
+    return;
+  }
+
+  mavlink_message_t msg;
+  mavlink_msg_log_request_list_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, _targetComponent,
+                                     0,       // start: first available
+                                     0xffff);  // end: last available
+
+  uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
+  emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
+}
+
+void MavlinkReceiver::requestLogEnd()
+{
+  if (!_hasTarget)
+  {
+    return;
+  }
+
+  mavlink_message_t msg;
+  mavlink_msg_log_request_end_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, _targetComponent);
+
+  uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
+  emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
+}
+
+void MavlinkReceiver::requestLogData(quint16 logId, quint32 offset, quint32 count)
+{
+  if (!_hasTarget)
+  {
+    return;
+  }
+
+  mavlink_message_t msg;
+  mavlink_msg_log_request_data_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, _targetComponent, logId,
+                                     offset, count);
+
+  uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
+  emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
+}
+
+void MavlinkReceiver::handleLogEntry(const mavlink_message_t& msg)
+{
+  mavlink_log_entry_t entry{};
+  mavlink_msg_log_entry_decode(&msg, &entry);
+
+  emit logEntryReceived(entry.id, entry.size, entry.time_utc, entry.num_logs, entry.last_log_num);
+}
+
+void MavlinkReceiver::handleLogData(const mavlink_message_t& msg)
+{
+  mavlink_log_data_t data{};
+  mavlink_msg_log_data_decode(&msg, &data);
+
+  emit logDataReceived(data.id, data.ofs, QByteArray(reinterpret_cast<const char*>(data.data), data.count));
 }
 
 void MavlinkReceiver::requestParam(const QString& paramId)

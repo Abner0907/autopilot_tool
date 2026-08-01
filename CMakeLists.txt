@@ -41,6 +41,8 @@ add_executable(mavlink_monitor
     app/src/param_metadata.h
     app/src/parameter_viewer_window.cpp
     app/src/parameter_viewer_window.h
+    app/src/log_download_window.cpp
+    app/src/log_download_window.h
     app/src/mavlink_link.h
     app/src/serial_link.cpp
     app/src/serial_link.h
@@ -50,6 +52,10 @@ add_executable(mavlink_monitor
     app/src/mavlink_receiver.h
     resources/resources.qrc
 )
+
+if(WIN32)
+    target_sources(mavlink_monitor PRIVATE resources/win_icon.rc)
+endif()
 
 target_include_directories(mavlink_monitor PRIVATE
     ${CMAKE_SOURCE_DIR}/third_party/mavlink

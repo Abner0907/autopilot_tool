@@ -124,6 +124,18 @@ public:
   // (param_request_list_send). No-op if no vehicle has been discovered yet.
   void requestAllParams();
 
+  // Onboard log download (LOG_ENTRY/LOG_DATA), matching
+  // LogDownloadController.cc in FlyDynamics3/QGC and mavftp_gui.py's Log
+  // Download window (open_log_download). No-op if no vehicle has been
+  // discovered yet.
+  //
+  // requestLogEnd() first (matching mavftp_gui.py's "ensure any previous
+  // log operation is terminated" before listing) is recommended before
+  // requestLogList().
+  void requestLogList();
+  void requestLogEnd();
+  void requestLogData(quint16 logId, quint32 offset, quint32 count);
+
 public slots:
   void feed(const QByteArray& data);
 
@@ -167,6 +179,16 @@ signals:
   // solicited via requestAllParams(), requestParam(), or unsolicited.
   void paramListEntryReceived(const QString& paramId, double value, quint8 paramType, quint16 index, quint16 count);
 
+  // One LOG_ENTRY: a log the vehicle has onboard. timeUtc is 0 if the
+  // vehicle doesn't know wall-clock time for it.
+  void logEntryReceived(quint16 logId, quint32 size, quint32 timeUtc, quint16 numLogs, quint16 lastLogNum);
+
+  // One LOG_DATA chunk: up to 90 bytes of log file content at byte offset
+  // "offset" within log logId. count == 0 conventionally marks "no more
+  // data at/after this offset" for some firmwares, per
+  // LogDownloadController.cc in FlyDynamics3/QGC.
+  void logDataReceived(quint16 logId, quint32 offset, const QByteArray& data);
+
   // Raw bytes that should be sent back out over the active link.
   void bytesToSend(const QByteArray& data);
 
@@ -183,6 +205,8 @@ private:
   void completeChunkedStatusText(quint8 compId);
   void handleHeartbeat(const mavlink_message_t& msg);
   void handleParamValue(const mavlink_message_t& msg);
+  void handleLogEntry(const mavlink_message_t& msg);
+  void handleLogData(const mavlink_message_t& msg);
   void markIfChanged(Group group, bool changed);
   void pushHistorySample(Group group, double value);
   void sendHeartbeat();

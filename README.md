@@ -285,6 +285,35 @@ guess. These two data sources are kept strictly separate on purpose:
 trusting the metadata file's declared type over the wire type was an
 earlier mistake in this project.
 
+## Log Download
+
+The "Log Download..." button opens a window for browsing and downloading
+the vehicle's onboard binary logs (`.ulg`), over either serial or UDP -
+modeled on `LogDownloadController.cc` in FlyDynamics3/QGC and
+`mavftp_gui.py`'s Log Download window (`open_log_download`/
+`download_logs`):
+- **Refresh** sends `LOG_REQUEST_END` (to make sure any previous,
+  half-finished log operation on the vehicle is terminated first, per
+  `mavftp_gui.py`) then `LOG_REQUEST_LIST`, and populates a table (ID,
+  Date, Size, Status) from the resulting `LOG_ENTRY` messages, newest log
+  first (entries with an unknown timestamp always sort last).
+- Check the logs you want, click **Download Selected...**, and pick a
+  save directory. Logs download one at a time as
+  `log_<id>_<timestamp>.ulg`.
+
+Downloading follows `mavftp_gui.py`'s windowed-request approach rather
+than requesting the whole file in one shot: the file is requested in
+32KB chunks (`LOG_REQUEST_DATA`), each chunk's 90-byte bins (the
+`LOG_DATA` payload size) are tracked until the chunk is complete, then
+the next chunk is requested. If no new data arrives for 2 seconds
+(`LOG_DATA` isn't guaranteed reliable or ordered), only the missing
+sub-range of the current chunk is re-requested rather than the whole
+chunk. **Cancel Download** stops after the current log and deletes its
+partial file. While downloading, the Status column shows live progress
+as "N% - X.X KB/s", the speed averaged over a ~500ms window (matching
+`mavftp_gui.py`'s update interval) rather than jittering per ~90-byte
+`LOG_DATA` packet.
+
 ## CI
 
 GitHub Actions (`.github/workflows/build.yml`) builds Ubuntu, Windows, and
