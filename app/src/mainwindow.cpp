@@ -17,6 +17,7 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   connect(_receiver, &MavlinkReceiver::firmwareVersionReceived, this, &MainWindow::onFirmwareVersionReceived);
   connect(_receiver, &MavlinkReceiver::paramValueReceived, this, &MainWindow::onParamValueReceived);
   connect(_receiver, &MavlinkReceiver::vehicleDiscovered, this, [this]() { _receiver->requestParam("SYS_HITL"); });
+  connect(_link.get(), &MavlinkLink::errorOccurred, this, &MainWindow::onLinkErrorOccurred);
 
   _inspector = new MavlinkInspector(this);
   connect(_receiver, &MavlinkReceiver::messageReceived, _inspector, &MavlinkInspector::onMessageReceived);
@@ -34,6 +35,10 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   _vehicleModeLabel->setStyleSheet(
       "font-size: 16px; font-weight: bold; color: #2e7dd7; padding: 2px 6px;");
   topRow->addWidget(_vehicleModeLabel);
+
+  _linkStatusLabel = new QLabel(central);
+  _linkStatusLabel->setStyleSheet("font-size: 13px; padding: 2px 6px;");
+  topRow->addWidget(_linkStatusLabel);
   topRow->addStretch();
 
   auto* openInspectorButton = new QPushButton("MAVLink Inspector...", central);
@@ -97,6 +102,25 @@ void MainWindow::onParamValueReceived(const QString& paramId, double value, quin
   }
   const bool isSimulation = static_cast<int>(value) != 0;
   _vehicleModeLabel->setText(isSimulation ? "Mode: Simulation" : "Mode: Vehicle");
+}
+
+void MainWindow::onLinkErrorOccurred(const QString& message)
+{
+  // SerialLink emits this both for the disconnect and, once its background
+  // retry loop succeeds, for the reconnect - color-code so a glance tells
+  // which; anything else (e.g. the initial connect-dialog failure path)
+  // still shows up here too, just without special coloring.
+  QString color = "#c92b2b";
+  if (message.contains("reconnected"))
+  {
+    color = "#2eb82e";
+  }
+  else if (message.contains("disconnected"))
+  {
+    color = "#e6c200";
+  }
+  _linkStatusLabel->setStyleSheet(QString("font-size: 13px; padding: 2px 6px; color: %1;").arg(color));
+  _linkStatusLabel->setText(message);
 }
 
 void MainWindow::onOpenInspectorClicked()

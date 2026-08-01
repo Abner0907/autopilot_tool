@@ -110,9 +110,22 @@ void ConnectDialog::onConnectClicked()
 
   MavlinkLink* linkPtr = link.get();
   QString errorMessage;
-  connect(linkPtr, &MavlinkLink::errorOccurred, this, [&errorMessage](const QString& msg) { errorMessage = msg; });
+  // linkPtr outlives this function - it's handed off via takeLink() to
+  // MainWindow, which keeps using the same underlying object (e.g. for
+  // SerialLink's auto-reconnect). A connection capturing errorMessage by
+  // reference must not survive past this function returning, or a later
+  // errorOccurred (from a reconnect attempt, long after this stack frame
+  // and its errorMessage are gone) would write through a dangling
+  // reference - so disconnect explicitly rather than relying on `this`
+  // (the dialog, which main() keeps alive for the whole program) to ever
+  // tear the connection down.
+  QMetaObject::Connection connection =
+      connect(linkPtr, &MavlinkLink::errorOccurred, this, [&errorMessage](const QString& msg) { errorMessage = msg; });
 
-  if (!link->open())
+  const bool opened = link->open();
+  disconnect(connection);
+
+  if (!opened)
   {
     QMessageBox::critical(this, "Connection failed",
                            errorMessage.isEmpty() ? "Failed to open the connection." : errorMessage);

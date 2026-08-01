@@ -28,6 +28,7 @@ public:
 private slots:
   void onFirmwareVersionReceived(const QString& version);
   void onParamValueReceived(const QString& paramId, double value, quint8 paramType);
+  void onLinkErrorOccurred(const QString& message);
   void onOpenInspectorClicked();
   void onOpenParameterViewerClicked();
   void onOpenLogDownloadClicked();
@@ -42,6 +43,7 @@ private:
   AttitudeIndicator* _attitudeIndicator;
   QLabel* _firmwareVersionLabel;
   QLabel* _vehicleModeLabel;  // "Vehicle" or "Simulation", from SYS_HITL
+  QLabel* _linkStatusLabel;   // reflects SerialLink's auto-reconnect state
   StatusTextPanel* _statusTextPanel;
   ConsolePanel* _consolePanel;
   MavlinkInspector* _inspector;
