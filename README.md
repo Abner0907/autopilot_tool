@@ -18,6 +18,11 @@ Tracked groups (indicator turns red if no new value observed for > 1s):
   `fault_bitmask == 1` keeps being reported; red immediately for any other
   value (e.g. `5`) or after 1s of silence.
 
+Each row also shows the current value next to its indicator: the vector
+norm (`sqrt(x^2+y^2+z^2)`) for Accel/Gyro/Mag, or the raw scalar itself for
+`pressure_alt`/`current_distance`/`fault_bitmask`. This keeps showing the
+last received value even while its indicator is stale/red.
+
 ## Build (Ubuntu)
 
 ```sh

@@ -57,6 +57,10 @@ StatusPanel::StatusPanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget(p
     _groupLeds[i] = new IndicatorLed(this);
     layout->addWidget(_groupLeds[i], row, 0);
     layout->addWidget(new QLabel(groupLabels[i], this), row, 1);
+
+    _groupValueLabels[i] = new QLabel("--", this);
+    layout->addWidget(_groupValueLabels[i], row, 2);
+
     ++row;
   }
 
@@ -83,8 +87,13 @@ void StatusPanel::refresh()
 
   for (int i = 0; i < MavlinkReceiver::GroupCount; ++i)
   {
-    const qint64 ms = _receiver->msSinceLastChange(static_cast<MavlinkReceiver::Group>(i));
+    const auto group = static_cast<MavlinkReceiver::Group>(i);
+    const qint64 ms = _receiver->msSinceLastChange(group);
     const bool fresh = ms >= 0 && ms <= kStaleAfterMs;
     _groupLeds[i]->setActive(fresh);
+
+    _groupValueLabels[i]->setText(_receiver->hasDisplayValue(group)
+                                       ? QString::number(_receiver->displayValue(group), 'f', 3)
+                                       : "--");
   }
 }

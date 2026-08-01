@@ -1,5 +1,6 @@
 #include "mavlink_receiver.h"
 
+#include <cmath>
 #include <cstring>
 
 namespace
@@ -80,6 +81,16 @@ qint64 MavlinkReceiver::msSinceLastChange(Group group) const
   return _lastChangeTimer[group].elapsed();
 }
 
+double MavlinkReceiver::displayValue(Group group) const
+{
+  return _displayValue[group];
+}
+
+bool MavlinkReceiver::hasDisplayValue(Group group) const
+{
+  return _hasDisplayValue[group];
+}
+
 void MavlinkReceiver::feed(const QByteArray& data)
 {
   for (unsigned char byte : data)
@@ -137,6 +148,19 @@ void MavlinkReceiver::handleHighresImu(const mavlink_message_t& msg)
   markIfChanged(Mag, magChanged);
   markIfChanged(PressureAlt, pressureAltChanged);
 
+  _displayValue[Accel] = std::sqrt(static_cast<double>(imu.xacc) * imu.xacc + static_cast<double>(imu.yacc) * imu.yacc +
+                                    static_cast<double>(imu.zacc) * imu.zacc);
+  _displayValue[Gyro] = std::sqrt(static_cast<double>(imu.xgyro) * imu.xgyro +
+                                   static_cast<double>(imu.ygyro) * imu.ygyro +
+                                   static_cast<double>(imu.zgyro) * imu.zgyro);
+  _displayValue[Mag] = std::sqrt(static_cast<double>(imu.xmag) * imu.xmag + static_cast<double>(imu.ymag) * imu.ymag +
+                                  static_cast<double>(imu.zmag) * imu.zmag);
+  _displayValue[PressureAlt] = imu.pressure_alt;
+  _hasDisplayValue[Accel] = true;
+  _hasDisplayValue[Gyro] = true;
+  _hasDisplayValue[Mag] = true;
+  _hasDisplayValue[PressureAlt] = true;
+
   _previous = imu;
   _hasPrevious = true;
 
@@ -147,6 +171,9 @@ void MavlinkReceiver::handleDistanceSensor(const mavlink_message_t& msg)
 {
   mavlink_distance_sensor_t distance{};
   mavlink_msg_distance_sensor_decode(&msg, &distance);
+
+  _displayValue[DistanceSensor] = distance.current_distance;
+  _hasDisplayValue[DistanceSensor] = true;
 
   // current_distance rarely changes value-to-value while looking at the same
   // object, so freshness is judged by "did we just receive a valid reading"
@@ -172,6 +199,9 @@ void MavlinkReceiver::handleBatteryStatus(const mavlink_message_t& msg)
 {
   mavlink_battery_status_t battery{};
   mavlink_msg_battery_status_decode(&msg, &battery);
+
+  _displayValue[BatteryLock] = battery.fault_bitmask;
+  _hasDisplayValue[BatteryLock] = true;
 
   // fault_bitmask == 1 (only the lowest fault bit set) is treated as the
   // "locked/ok" state; any other value (e.g. 5) indicates a fault and is

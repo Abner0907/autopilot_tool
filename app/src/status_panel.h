@@ -42,4 +42,5 @@ private:
 
   IndicatorLed* _imuMessageLed;
   std::array<IndicatorLed*, MavlinkReceiver::GroupCount> _groupLeds;
+  std::array<QLabel*, MavlinkReceiver::GroupCount> _groupValueLabels;
 };

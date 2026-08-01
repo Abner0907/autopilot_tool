@@ -33,6 +33,14 @@ public:
   // Returns -1 if no data has ever been received for that group.
   qint64 msSinceLastChange(Group group) const;
 
+  // Latest display value for the group: the vector norm (sqrt(x^2+y^2+z^2))
+  // for Accel/Gyro/Mag, or the raw scalar itself for PressureAlt/
+  // DistanceSensor/BatteryLock. Only meaningful if hasDisplayValue() is
+  // true - this is independent of freshness, so it keeps showing the last
+  // value received even while a group is stale/faulted.
+  double displayValue(Group group) const;
+  bool hasDisplayValue(Group group) const;
+
   // Sends a PARAM_REQUEST_READ for the given parameter to the last-seen
   // heartbeat sender. No-op if no heartbeat has been observed yet.
   void requestParam(const QString& paramId);
@@ -82,6 +90,8 @@ private:
 
   std::array<QElapsedTimer, GroupCount> _lastChangeTimer;
   std::array<bool, GroupCount> _everUpdated{};
+  std::array<double, GroupCount> _displayValue{};
+  std::array<bool, GroupCount> _hasDisplayValue{};
 
   bool _hasTarget = false;
   quint8 _targetSystem = 0;
