@@ -55,10 +55,12 @@ ConsolePanel::ConsolePanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget
   addQuickCommandButton(grid, 1, 2, "Ver All", "ver all");
   addQuickCommandButton(grid, 1, 3, "Dmesg", "dmesg");
 
-  addQuickCommandButton(grid, 2, 0, "Gps Status", "gps status");
-  addQuickCommandButton(grid, 2, 1, "Sdcard Speeds", "sd_bench -r 10");
-  addQuickCommandButton(grid, 2, 2, "Check Memory", "df -h");
-  addQuickCommandButton(grid, 2, 3, "Px4io Status", "px4io status");
+  addQuickCommandButton(grid, 2, 0, "Sensors Status", "sensors status");
+  addQuickCommandButton(grid, 2, 1, "Gps Status", "gps status");
+  addQuickCommandButton(grid, 2, 2, "Sdcard Speeds", "sd_bench -r 10");
+  addQuickCommandButton(grid, 2, 3, "Check Memory", "df -h");
+
+  addQuickCommandButton(grid, 3, 0, "Px4io Status", "px4io status");
   layout->addLayout(grid);
 
   // ESC ID Config/Version/Update need the ESC bus stopped first - matches

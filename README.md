@@ -174,6 +174,7 @@ discovered):
 | ESC Stop | `tap_esc stop` |
 | Ver All | `ver all` |
 | Dmesg | `dmesg` |
+| Sensors Status | `sensors status` |
 | Gps Status | `gps status` |
 | Sdcard Speeds | `sd_bench -r 10` |
 | Check Memory | `df -h` |

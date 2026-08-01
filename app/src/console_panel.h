@@ -18,10 +18,10 @@ class QPushButton;
 //
 // Also includes mavftp_gui.py's "Quick Commands" row of one-click NSH
 // commands (Bootloader Update, Parameter Reset, ESC ID Config/Version/
-// Update/Stop, Ver All, Dmesg, Gps Status, Sdcard Speeds, Check Memory,
-// Px4io Status). ESC ID Config/Version/Update are each a 2-step sequence
-// (tap_esc stop, then the actual command 2s later) matching
-// update_esc_sequence/check_version_sequence/esc_id_config_sequence.
+// Update/Stop, Ver All, Dmesg, Sensors Status, Gps Status, Sdcard Speeds,
+// Check Memory, Px4io Status). ESC ID Config/Version/Update are each a
+// 2-step sequence (tap_esc stop, then the actual command 2s later)
+// matching update_esc_sequence/check_version_sequence/esc_id_config_sequence.
 class ConsolePanel : public QWidget
 {
   Q_OBJECT
