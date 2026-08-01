@@ -58,7 +58,15 @@ jobs:
         uses: jurplel/install-qt-action@v4
         with:
           version: "5.15.2"
+          arch: "win64_msvc2019_64"
           modules: "qtserialport"
+          # The action's default aqtinstall (3.3.*) fails to resolve the
+          # qtserialport module for this exact version/arch with "package
+          # not found while parsing XML" even though the package exists in
+          # Qt's repo metadata - pinning to an earlier, long-stable aqt
+          # release works around it. aqtversion exists precisely for this
+          # ("Version of aqtinstall to use in case of issues").
+          aqtversion: "==3.1.*"
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
