@@ -1,10 +1,38 @@
 #include "mainwindow.h"
 
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QVBoxLayout>
 #include <QWidget>
+
+namespace
+{
+// Wraps content in a plain bordered QFrame (no title bar) so each functional
+// area of the window is visually outlined - previously every panel was
+// packed edge-to-edge with no separation at all, making it hard to tell
+// where one control group ended and the next began. A titled QGroupBox per
+// panel was tried first, but the title bars' cumulative height pushed the
+// window's minimum size past a full screen's height; a plain outline gives
+// the same visual separation for a couple of pixels of overhead instead.
+QFrame* outline(QWidget* content, QWidget* parent)
+{
+  auto* frame = new QFrame(parent);
+  // Scoped to #moduleOutline (rather than a bare "QFrame" selector) so the
+  // border only applies to this wrapper, not to any QFrame-derived widgets
+  // nested inside the panel content. No background color: the app's text
+  // colors assume the existing dark background, so an opaque light frame
+  // background would make that text unreadable.
+  frame->setObjectName("moduleOutline");
+  frame->setStyleSheet("QFrame#moduleOutline { border: 1px solid #444444; border-radius: 3px; }");
+  auto* frameLayout = new QVBoxLayout(frame);
+  frameLayout->setContentsMargins(4, 4, 4, 4);
+  frameLayout->addWidget(content);
+  return frame;
+}
+}  // namespace
 
 MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   : QMainWindow(parent), _link(std::move(link))
@@ -25,72 +53,105 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   auto* central = new QWidget(this);
   auto* layout = new QVBoxLayout(central);
 
+  // --- Top row: vehicle info | tool windows | attitude, each its own
+  // outlined module so the info labels, the window-opening buttons, and the
+  // attitude display don't read as one undifferentiated strip. ---
   auto* topRow = new QHBoxLayout;
-  _firmwareVersionLabel = new QLabel("Firmware Version: --", central);
+
+  auto* vehicleInfoWidget = new QWidget(central);
+  auto* vehicleInfoLayout = new QHBoxLayout(vehicleInfoWidget);
+  vehicleInfoLayout->setContentsMargins(0, 0, 0, 0);
+
+  _firmwareVersionLabel = new QLabel("Firmware Version: --", vehicleInfoWidget);
   _firmwareVersionLabel->setStyleSheet(
       "font-size: 16px; font-weight: bold; color: #2e7dd7; padding: 2px 6px;");
-  topRow->addWidget(_firmwareVersionLabel);
+  vehicleInfoLayout->addWidget(_firmwareVersionLabel);
 
-  _vehicleModeLabel = new QLabel("Mode: --", central);
+  _vehicleModeLabel = new QLabel("Mode: --", vehicleInfoWidget);
   _vehicleModeLabel->setStyleSheet(
       "font-size: 16px; font-weight: bold; color: #2e7dd7; padding: 2px 6px;");
-  topRow->addWidget(_vehicleModeLabel);
+  vehicleInfoLayout->addWidget(_vehicleModeLabel);
 
-  _linkStatusLabel = new QLabel(central);
+  _linkStatusLabel = new QLabel(vehicleInfoWidget);
   _linkStatusLabel->setStyleSheet("font-size: 13px; padding: 2px 6px;");
-  topRow->addWidget(_linkStatusLabel);
-  topRow->addStretch();
+  vehicleInfoLayout->addWidget(_linkStatusLabel);
 
-  auto* openInspectorButton = new QPushButton("MAVLink Inspector...", central);
+  topRow->addWidget(outline(vehicleInfoWidget, central));
+
+  auto* toolsWidget = new QWidget(central);
+  auto* toolsLayout = new QHBoxLayout(toolsWidget);
+  toolsLayout->setContentsMargins(0, 0, 0, 0);
+
+  auto* openInspectorButton = new QPushButton("MAVLink Inspector...", toolsWidget);
   connect(openInspectorButton, &QPushButton::clicked, this, &MainWindow::onOpenInspectorClicked);
-  topRow->addWidget(openInspectorButton);
+  toolsLayout->addWidget(openInspectorButton);
 
-  auto* openParamViewerButton = new QPushButton("Parameter Viewer...", central);
+  auto* openParamViewerButton = new QPushButton("Parameter Viewer...", toolsWidget);
   connect(openParamViewerButton, &QPushButton::clicked, this, &MainWindow::onOpenParameterViewerClicked);
-  topRow->addWidget(openParamViewerButton);
+  toolsLayout->addWidget(openParamViewerButton);
 
-  auto* openLogDownloadButton = new QPushButton("Log Download...", central);
+  auto* openLogDownloadButton = new QPushButton("Log Download...", toolsWidget);
   connect(openLogDownloadButton, &QPushButton::clicked, this, &MainWindow::onOpenLogDownloadClicked);
-  topRow->addWidget(openLogDownloadButton);
+  toolsLayout->addWidget(openLogDownloadButton);
 
-  auto* openULogViewerButton = new QPushButton("ULog Viewer...", central);
+  auto* openULogViewerButton = new QPushButton("ULog Viewer...", toolsWidget);
   connect(openULogViewerButton, &QPushButton::clicked, this, &MainWindow::onOpenULogViewerClicked);
-  topRow->addWidget(openULogViewerButton);
+  toolsLayout->addWidget(openULogViewerButton);
 
-  auto* openFirmwareUpgradeButton = new QPushButton("Firmware Upgrade...", central);
+  auto* openFirmwareUpgradeButton = new QPushButton("Firmware Upgrade...", toolsWidget);
   connect(openFirmwareUpgradeButton, &QPushButton::clicked, this, &MainWindow::onOpenFirmwareUpgradeClicked);
-  topRow->addWidget(openFirmwareUpgradeButton);
+  toolsLayout->addWidget(openFirmwareUpgradeButton);
+
+  topRow->addWidget(outline(toolsWidget, central));
 
   _attitudeIndicator = new AttitudeIndicator(_receiver, central);
-  topRow->addWidget(_attitudeIndicator);
+  topRow->addWidget(outline(_attitudeIndicator, central));
+  topRow->addStretch();
+
   layout->addLayout(topRow);
 
+  // --- Middle row: left column (telemetry/params) | right column (ESC
+  // transfer/motor test), each panel outlined as its own module. ---
   auto* middleRow = new QHBoxLayout;
 
   auto* leftColumn = new QVBoxLayout;
   _statusPanel = new StatusPanel(_receiver, central);
   _paramPanel = new ParamPanel(_receiver, central);
-  _escFileTransferPanel = new EscFileTransferPanel(_receiver, central);
-  leftColumn->addWidget(_statusPanel);
-  leftColumn->addWidget(_paramPanel);
-  leftColumn->addWidget(_escFileTransferPanel);
+  leftColumn->addWidget(outline(_statusPanel, central));
+  leftColumn->addWidget(outline(_paramPanel, central));
   middleRow->addLayout(leftColumn);
 
+  auto* rightColumn = new QVBoxLayout;
+  _escFileTransferPanel = new EscFileTransferPanel(_receiver, central);
   _motorTestPanel = new MotorTestPanel(_receiver, central);
-  middleRow->addWidget(_motorTestPanel);
+  rightColumn->addWidget(outline(_escFileTransferPanel, central));
+  rightColumn->addWidget(outline(_motorTestPanel, central));
+  middleRow->addLayout(rightColumn);
 
   layout->addLayout(middleRow);
 
+  // --- Bottom row: console | status messages, each its own module. ---
   auto* bottomRow = new QHBoxLayout;
   _consolePanel = new ConsolePanel(_receiver, central);
-  bottomRow->addWidget(_consolePanel, /*stretch=*/1);
+  bottomRow->addWidget(outline(_consolePanel, central), /*stretch=*/1);
 
   _statusTextPanel = new StatusTextPanel(_receiver, central);
-  bottomRow->addWidget(_statusTextPanel, /*stretch=*/1);
+  bottomRow->addWidget(outline(_statusTextPanel, central), /*stretch=*/1);
 
   layout->addLayout(bottomRow, /*stretch=*/1);
 
-  setCentralWidget(central);
+  // Outlining every panel in its own QGroupBox (above) means the content's
+  // combined minimum size can easily exceed a real screen's work area -
+  // without this, QMainWindow refuses to shrink below that combined minimum,
+  // which makes the window unresizable/unmaximizable in any useful sense
+  // once there are enough panels. A QScrollArea decouples "window's minimum
+  // size" from "content's natural size": the window can be resized/maximized
+  // freely, and content that doesn't fit simply scrolls instead of forcing
+  // the window open.
+  auto* scrollArea = new QScrollArea(this);
+  scrollArea->setWidget(central);
+  scrollArea->setWidgetResizable(true);
+  setCentralWidget(scrollArea);
 }
 
 void MainWindow::onFirmwareVersionReceived(const QString& version)
