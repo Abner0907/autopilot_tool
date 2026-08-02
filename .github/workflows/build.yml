@@ -32,6 +32,15 @@ jobs:
         run: |
           wget -c -nv "https://github.com/probonopd/linuxdeployqt/releases/download/continuous/linuxdeployqt-continuous-x86_64.AppImage"
           chmod a+x linuxdeployqt-continuous-x86_64.AppImage
+
+          # linuxdeployqt looks for <appDirPath>/<binary-name>.desktop and
+          # .png next to the binary and only falls back to auto-generating
+          # its own placeholder .desktop file if it can't find one - and
+          # that placeholder is missing the Categories= key appimagetool
+          # requires, which fails the build. Supplying our own avoids that.
+          cp resources/Autopilot_Tools.desktop build/Autopilot_Tools.desktop
+          cp resources/icon_codev.png build/Autopilot_Tools.png
+
           # --appimage-extract-and-run: sidesteps needing FUSE on the runner
           # (not reliably available in CI containers) to execute the tool
           # itself.

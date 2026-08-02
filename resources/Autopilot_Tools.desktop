@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Autopilot Tools
+Comment=MAVLink ground station utility for autopilot bring-up and diagnostics
+Exec=Autopilot_Tools
+Icon=Autopilot_Tools
+Categories=Utility;
+Terminal=false
