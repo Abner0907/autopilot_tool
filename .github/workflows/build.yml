@@ -51,21 +51,36 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: qt5
+            qt_version: "5.15.2"
+            qt_arch: "win64_msvc2019_64"
+            qt_modules: ""
+            # No `modules:` needed: unlike Qt6, QtSerialPort for Qt 5.15.2
+            # Windows isn't a separate addon module at all - it's one of the
+            # base package's own archives (`aqt list-qt windows desktop
+            # --archives 5.15.2 win64_msvc2019_64` lists qtserialport
+            # alongside qtbase, qtdeclarative, etc.), installed automatically.
+            # Requesting it via `modules:` was asking aqt for something that
+            # was never an installable module, hence "package not found".
+          - label: qt6
+            qt_version: "6.6.1"
+            qt_arch: "win64_msvc2019_64"
+            # Qt6 did split QtSerialPort out into a separate addon module,
+            # so it does need to be requested explicitly here.
+            qt_modules: "qtserialport"
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Qt5
+      - name: Install Qt
         uses: jurplel/install-qt-action@v4
         with:
-          version: "5.15.2"
-          arch: "win64_msvc2019_64"
-          # No `modules:` needed: unlike Qt6, QtSerialPort for Qt 5.15.2
-          # Windows isn't a separate addon module at all - it's one of the
-          # base package's own archives (`aqt list-qt windows desktop
-          # --archives 5.15.2 win64_msvc2019_64` lists qtserialport
-          # alongside qtbase, qtdeclarative, etc.), installed automatically.
-          # Requesting it via `modules:` was asking aqt for something that
-          # was never an installable module, hence "package not found".
+          version: ${{ matrix.qt_version }}
+          arch: ${{ matrix.qt_arch }}
+          modules: ${{ matrix.qt_modules }}
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -79,5 +94,5 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mavlink_monitor-windows
+          name: mavlink_monitor-windows-${{ matrix.label }}
           path: build\
