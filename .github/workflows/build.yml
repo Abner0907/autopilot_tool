@@ -79,10 +79,27 @@ jobs:
       # artifact is an unsigned .app (fine for local testing, but macOS
       # Gatekeeper will block it for other users without these steps).
       #
+      # GitHub Actions doesn't allow referencing the `secrets` context
+      # directly inside an `if:` condition (fails with "Unrecognized
+      # named-value: 'secrets'") - secrets are only usable inside `env:`/
+      # `with:` mappings. So whether signing is configured is computed once
+      # here as a step output, and every conditional step below gates on
+      # `steps.signing.outputs.enabled` instead.
+      - name: Check for signing secrets
+        id: signing
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+        run: |
+          if [ -n "$MACOS_CERTIFICATE_P12" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
       # This must run before macdeployqt (next step) so the certificate is
       # already in the keychain for macdeployqt's own -codesign pass.
       - name: Import signing certificate
-        if: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+        if: steps.signing.outputs.enabled == 'true'
         uses: apple-actions/import-codesign-certs@v3
         with:
           p12-file-base64: ${{ secrets.MACOS_CERTIFICATE_P12 }}
@@ -103,10 +120,12 @@ jobs:
       # Qt frameworks/plugins. Letting macdeployqt sign them itself avoids
       # that, so the codesign step below only needs to sign the outer bundle.
       - name: Bundle Qt frameworks with macdeployqt
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
         run: |
-          if [ -n "${{ secrets.MACOS_SIGNING_IDENTITY }}" ]; then
+          if [ -n "$MACOS_SIGNING_IDENTITY" ]; then
             $(brew --prefix qt@5)/bin/macdeployqt build/Autopilot_Tools.app \
-              -codesign="${{ secrets.MACOS_SIGNING_IDENTITY }}"
+              -codesign="$MACOS_SIGNING_IDENTITY"
           else
             $(brew --prefix qt@5)/bin/macdeployqt build/Autopilot_Tools.app
           fi
@@ -114,24 +133,30 @@ jobs:
       # Signs just the outer bundle/executable (no --deep - the embedded
       # frameworks/plugins were already correctly signed above).
       - name: Codesign app bundle
-        if: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
         run: |
           codesign --force --options runtime --timestamp \
-            --sign "${{ secrets.MACOS_SIGNING_IDENTITY }}" build/Autopilot_Tools.app
+            --sign "$MACOS_SIGNING_IDENTITY" build/Autopilot_Tools.app
           codesign --verify --deep --strict --verbose=2 build/Autopilot_Tools.app
 
       - name: Notarize app bundle
-        if: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+        if: steps.signing.outputs.enabled == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           ditto -c -k --keepParent build/Autopilot_Tools.app notarize-submission.zip
           xcrun notarytool submit notarize-submission.zip \
-            --apple-id "${{ secrets.APPLE_ID }}" \
-            --password "${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}" \
-            --team-id "${{ secrets.APPLE_TEAM_ID }}" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
             --wait
 
       - name: Staple notarization ticket
-        if: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+        if: steps.signing.outputs.enabled == 'true'
         run: |
           xcrun stapler staple build/Autopilot_Tools.app
           # Extra assurance beyond "notarization submitted successfully":
