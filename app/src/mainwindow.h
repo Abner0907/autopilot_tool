@@ -17,6 +17,7 @@
 #include "log_download_window.h"
 #include "ulog_viewer_window.h"
 #include "firmware_upgrade_window.h"
+#include "esc_file_transfer_panel.h"
 
 class QLabel;
 
@@ -48,6 +49,7 @@ private:
   QLabel* _linkStatusLabel;   // reflects SerialLink's auto-reconnect state
   StatusTextPanel* _statusTextPanel;
   ConsolePanel* _consolePanel;
+  EscFileTransferPanel* _escFileTransferPanel;
   MavlinkInspector* _inspector;
   InspectorWindow* _inspectorWindow = nullptr;
   ParameterViewerWindow* _parameterViewerWindow = nullptr;

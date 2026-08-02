@@ -148,6 +148,13 @@ public:
   void requestLogEnd();
   void requestLogData(quint16 logId, quint32 offset, quint32 count);
 
+  // Sends a raw MAVLink FTP (FILE_TRANSFER_PROTOCOL) operation, matching
+  // pymavlink's MAVFTP.__send in mavftp_gui.py/mavftp.py: opPayload is the
+  // FTP_OP header+payload (already packed, see MavftpUploader), zero-padded
+  // here to the wire's fixed 251-byte payload field. No-op if no vehicle has
+  // been discovered yet.
+  void sendFileTransferProtocol(const QByteArray& opPayload);
+
 public slots:
   void feed(const QByteArray& data);
 
@@ -201,6 +208,12 @@ signals:
   // LogDownloadController.cc in FlyDynamics3/QGC.
   void logDataReceived(quint16 logId, quint32 offset, const QByteArray& data);
 
+  // Raw FTP_OP payload from a FILE_TRANSFER_PROTOCOL message (the full wire
+  // payload[251], untrimmed - MavftpUploader reads the header's size field
+  // itself to know how much of it is meaningful, matching __op_parse in
+  // mavftp.py).
+  void fileTransferProtocolReceived(const QByteArray& payload);
+
   // Raw bytes that should be sent back out over the active link.
   void bytesToSend(const QByteArray& data);
 
@@ -219,6 +232,7 @@ private:
   void handleParamValue(const mavlink_message_t& msg);
   void handleLogEntry(const mavlink_message_t& msg);
   void handleLogData(const mavlink_message_t& msg);
+  void handleFileTransferProtocol(const mavlink_message_t& msg);
   void markIfChanged(Group group, bool changed);
   void pushHistorySample(Group group, double value);
   void sendHeartbeat();

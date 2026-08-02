@@ -58,6 +58,10 @@ add_executable(mavlink_monitor
     app/src/firmware_upgrade_worker.h
     app/src/firmware_upgrade_window.cpp
     app/src/firmware_upgrade_window.h
+    app/src/mavftp_uploader.cpp
+    app/src/mavftp_uploader.h
+    app/src/esc_file_transfer_panel.cpp
+    app/src/esc_file_transfer_panel.h
     app/src/mavlink_link.h
     app/src/serial_link.cpp
     app/src/serial_link.h

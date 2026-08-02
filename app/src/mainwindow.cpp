@@ -70,8 +70,10 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   auto* leftColumn = new QVBoxLayout;
   _statusPanel = new StatusPanel(_receiver, central);
   _paramPanel = new ParamPanel(_receiver, central);
+  _escFileTransferPanel = new EscFileTransferPanel(_receiver, central);
   leftColumn->addWidget(_statusPanel);
   leftColumn->addWidget(_paramPanel);
+  leftColumn->addWidget(_escFileTransferPanel);
   middleRow->addLayout(leftColumn);
 
   _motorTestPanel = new MotorTestPanel(_receiver, central);

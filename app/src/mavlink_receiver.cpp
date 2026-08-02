@@ -233,6 +233,10 @@ void MavlinkReceiver::feed(const QByteArray& data)
       {
         handleSerialControl(_message);
       }
+      else if (_message.msgid == MAVLINK_MSG_ID_FILE_TRANSFER_PROTOCOL)
+      {
+        handleFileTransferProtocol(_message);
+      }
     }
   }
 }
@@ -569,6 +573,46 @@ void MavlinkReceiver::handleSerialControl(const mavlink_message_t& msg)
   }
 
   emit consoleDataReceived(QByteArray(reinterpret_cast<const char*>(serial.data), serial.count));
+}
+
+void MavlinkReceiver::handleFileTransferProtocol(const mavlink_message_t& msg)
+{
+  mavlink_file_transfer_protocol_t ftp{};
+  mavlink_msg_file_transfer_protocol_decode(&msg, &ftp);
+
+  // Matches mavftp.py's __mavlink_packet: discard replies not addressed to us.
+  if (ftp.target_system != kOwnSystemId || ftp.target_component != kOwnComponentId)
+  {
+    return;
+  }
+
+  emit fileTransferProtocolReceived(QByteArray(reinterpret_cast<const char*>(ftp.payload), sizeof(ftp.payload)));
+}
+
+void MavlinkReceiver::sendFileTransferProtocol(const QByteArray& opPayload)
+{
+  if (!_hasTarget)
+  {
+    return;
+  }
+
+  QByteArray payload = opPayload;
+  // The wire payload field is a fixed 251 bytes regardless of the FTP_OP's
+  // actual size - matches mavftp.py's __send zero-padding to HDR_Len+MAX_Payload.
+  if (payload.size() < 251)
+  {
+    payload.append(251 - payload.size(), '\0');
+  }
+
+  mavlink_message_t msg;
+  mavlink_msg_file_transfer_protocol_pack(kOwnSystemId, kOwnComponentId, &msg,
+                                           0,  // target_network: broadcast, matches mavftp.py's self.network = 0
+                                           _targetSystem, _targetComponent,
+                                           reinterpret_cast<const uint8_t*>(payload.constData()));
+
+  uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
+  emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
 }
 
 void MavlinkReceiver::sendConsoleCommand(const QString& command)
