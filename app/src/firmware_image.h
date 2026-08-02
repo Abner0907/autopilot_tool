@@ -1,0 +1,67 @@
+#pragma once
+
+#include <QByteArray>
+#include <QList>
+#include <QObject>
+#include <QString>
+#include <QTextStream>
+
+class QJsonObject;
+
+// Firmware file loader, ported from QGroundControl's
+// Vehicle/VehicleSetup/FirmwareImage.cc/h, trimmed to what this tool needs:
+// the .px4/.apj JSON path here only extracts board_id/image_size/image (the
+// parameter_xml/airframe_xml metadata fields QGC also embeds are dropped -
+// this tool has no metadata cache to feed them into).
+class FirmwareImage : public QObject
+{
+  Q_OBJECT
+public:
+  explicit FirmwareImage(QObject* parent = nullptr);
+
+  // Loads the given image file. Supported formats: .px4, .apj, .bin, .ihx.
+  // Emits statusMessage() with progress/diagnostic text while loading.
+  //     boardId: board id (from Bootloader::getBoardInfo) the image will be
+  //              flashed onto - used to validate .px4/.apj compatibility.
+  bool load(const QString& imageFilename, quint32 boardId);
+
+  quint32 imageSize() const { return _imageSize; }
+  bool imageIsBinFormat() const { return _binFormat; }
+  QString binFilename() const { return _binFilename; }
+
+  quint16 ihxBlockCount() const;
+  bool ihxGetBlock(quint16 index, quint16& address, QByteArray& bytes) const;
+
+  // true: firmwareId is compatible with the board actually connected (boardId)
+  static bool isCompatible(quint32 boardId, quint32 firmwareId);
+
+signals:
+  void statusMessage(const QString& message);
+
+private:
+  bool _binLoad(const QString& filename);
+  bool _px4Load(const QString& filename);
+  bool _ihxLoad(const QString& filename);
+
+  bool _readByteFromStream(QTextStream& stream, quint8& byte);
+  bool _readWordFromStream(QTextStream& stream, quint16& word);
+  bool _readBytesFromStream(QTextStream& stream, quint8 byteCount, QByteArray& bytes);
+
+  bool _decompressImage(const QJsonObject& jsonObject, const QByteArray& jsonDocBytes, QByteArray& decompressedBytes);
+
+  struct IntelHexBlock
+  {
+    quint16 address;
+    QByteArray bytes;
+  };
+
+  bool _binFormat = false;
+  quint32 _boardId = 0;
+  QString _binFilename;
+  QList<IntelHexBlock> _ihxBlocks;
+  quint32 _imageSize = 0;
+
+  static constexpr const char* kJsonBoardIdKey = "board_id";
+  static constexpr const char* kJsonImageSizeKey = "image_size";
+  static constexpr const char* kJsonImageKey = "image";
+};

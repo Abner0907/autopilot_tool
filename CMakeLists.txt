@@ -11,7 +11,8 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
-find_package(Qt5 COMPONENTS Widgets Network SerialPort REQUIRED)
+find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets Network SerialPort)
+find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets Network SerialPort)
 
 add_executable(mavlink_monitor
     app/src/main.cpp
@@ -47,6 +48,16 @@ add_executable(mavlink_monitor
     app/src/ulog_parser.h
     app/src/ulog_viewer_window.cpp
     app/src/ulog_viewer_window.h
+    app/src/firmware_board_info.cpp
+    app/src/firmware_board_info.h
+    app/src/firmware_image.cpp
+    app/src/firmware_image.h
+    app/src/firmware_bootloader.cpp
+    app/src/firmware_bootloader.h
+    app/src/firmware_upgrade_worker.cpp
+    app/src/firmware_upgrade_worker.h
+    app/src/firmware_upgrade_window.cpp
+    app/src/firmware_upgrade_window.h
     app/src/mavlink_link.h
     app/src/serial_link.cpp
     app/src/serial_link.h
@@ -70,9 +81,9 @@ target_include_directories(mavlink_monitor PRIVATE
 target_compile_definitions(mavlink_monitor PRIVATE MAVLINK_USE_MESSAGE_INFO)
 
 target_link_libraries(mavlink_monitor PRIVATE
-    Qt5::Widgets
-    Qt5::Network
-    Qt5::SerialPort
+    Qt${QT_VERSION_MAJOR}::Widgets
+    Qt${QT_VERSION_MAJOR}::Network
+    Qt${QT_VERSION_MAJOR}::SerialPort
 )
 
 install(TARGETS mavlink_monitor DESTINATION bin)

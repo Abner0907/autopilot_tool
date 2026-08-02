@@ -57,6 +57,10 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   connect(openULogViewerButton, &QPushButton::clicked, this, &MainWindow::onOpenULogViewerClicked);
   topRow->addWidget(openULogViewerButton);
 
+  auto* openFirmwareUpgradeButton = new QPushButton("Firmware Upgrade...", central);
+  connect(openFirmwareUpgradeButton, &QPushButton::clicked, this, &MainWindow::onOpenFirmwareUpgradeClicked);
+  topRow->addWidget(openFirmwareUpgradeButton);
+
   _attitudeIndicator = new AttitudeIndicator(_receiver, central);
   topRow->addWidget(_attitudeIndicator);
   layout->addLayout(topRow);
@@ -169,4 +173,16 @@ void MainWindow::onOpenULogViewerClicked()
   _ulogViewerWindow->show();
   _ulogViewerWindow->raise();
   _ulogViewerWindow->activateWindow();
+}
+
+void MainWindow::onOpenFirmwareUpgradeClicked()
+{
+  if (!_firmwareUpgradeWindow)
+  {
+    _firmwareUpgradeWindow = new FirmwareUpgradeWindow(this);
+    _firmwareUpgradeWindow->setAttribute(Qt::WA_DeleteOnClose, false);
+  }
+  _firmwareUpgradeWindow->show();
+  _firmwareUpgradeWindow->raise();
+  _firmwareUpgradeWindow->activateWindow();
 }

@@ -16,6 +16,7 @@
 #include "parameter_viewer_window.h"
 #include "log_download_window.h"
 #include "ulog_viewer_window.h"
+#include "firmware_upgrade_window.h"
 
 class QLabel;
 
@@ -33,6 +34,7 @@ private slots:
   void onOpenParameterViewerClicked();
   void onOpenLogDownloadClicked();
   void onOpenULogViewerClicked();
+  void onOpenFirmwareUpgradeClicked();
 
 private:
   std::unique_ptr<MavlinkLink> _link;
@@ -51,4 +53,5 @@ private:
   ParameterViewerWindow* _parameterViewerWindow = nullptr;
   LogDownloadWindow* _logDownloadWindow = nullptr;
   ULogViewerWindow* _ulogViewerWindow = nullptr;
+  FirmwareUpgradeWindow* _firmwareUpgradeWindow = nullptr;
 };
