@@ -14,7 +14,7 @@ endif()
 find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets Network SerialPort)
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets Network SerialPort)
 
-add_executable(mavlink_monitor
+add_executable(Autopilot_Tools
     app/src/main.cpp
     app/src/mainwindow.cpp
     app/src/mainwindow.h
@@ -73,21 +73,28 @@ add_executable(mavlink_monitor
 )
 
 if(WIN32)
-    target_sources(mavlink_monitor PRIVATE resources/win_icon.rc)
+    target_sources(Autopilot_Tools PRIVATE resources/win_icon.rc)
 endif()
 
-target_include_directories(mavlink_monitor PRIVATE
+if(APPLE)
+    # Without this, add_executable() produces a plain Unix binary on macOS,
+    # not a .app bundle - macdeployqt (and codesigning/notarization, which
+    # both operate on bundles) need MACOSX_BUNDLE to have anything to work on.
+    set_target_properties(Autopilot_Tools PROPERTIES MACOSX_BUNDLE TRUE)
+endif()
+
+target_include_directories(Autopilot_Tools PRIVATE
     ${CMAKE_SOURCE_DIR}/third_party/mavlink
     ${CMAKE_SOURCE_DIR}/third_party/mavlink/common
     ${CMAKE_SOURCE_DIR}/app/src
 )
 
-target_compile_definitions(mavlink_monitor PRIVATE MAVLINK_USE_MESSAGE_INFO)
+target_compile_definitions(Autopilot_Tools PRIVATE MAVLINK_USE_MESSAGE_INFO)
 
-target_link_libraries(mavlink_monitor PRIVATE
+target_link_libraries(Autopilot_Tools PRIVATE
     Qt${QT_VERSION_MAJOR}::Widgets
     Qt${QT_VERSION_MAJOR}::Network
     Qt${QT_VERSION_MAJOR}::SerialPort
 )
 
-install(TARGETS mavlink_monitor DESTINATION bin)
+install(TARGETS Autopilot_Tools DESTINATION bin)

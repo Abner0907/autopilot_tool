@@ -37,7 +37,7 @@ QFrame* outline(QWidget* content, QWidget* parent)
 MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   : QMainWindow(parent), _link(std::move(link))
 {
-  setWindowTitle("Autopilot MAVLink Monitor");
+  setWindowTitle("Autopilot Tools");
 
   _receiver = new MavlinkReceiver(this);
   connect(_link.get(), &MavlinkLink::bytesReceived, _receiver, &MavlinkReceiver::feed);

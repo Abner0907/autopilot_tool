@@ -81,7 +81,7 @@ cmake --build build --config Release
 ## Run
 
 ```sh
-./build/mavlink_monitor
+./build/Autopilot_Tools
 ```
 
 On launch, a dialog lets you choose Serial (port + baud rate) or UDP

@@ -23,11 +23,30 @@ jobs:
       - name: Build
         run: cmake --build build --config Release -j$(nproc)
 
+      # Without this, build/Autopilot_Tools only runs on machines that
+      # already have the same Qt5 libraries installed - it's dynamically
+      # linked against system libQt5*.so, which a plain end-user machine
+      # won't have. linuxdeployqt bundles those libraries (and Qt plugins)
+      # alongside the binary into a self-contained AppImage.
+      - name: Bundle Qt runtime into an AppImage
+        run: |
+          wget -c -nv "https://github.com/probonopd/linuxdeployqt/releases/download/continuous/linuxdeployqt-continuous-x86_64.AppImage"
+          chmod a+x linuxdeployqt-continuous-x86_64.AppImage
+          # --appimage-extract-and-run: sidesteps needing FUSE on the runner
+          # (not reliably available in CI containers) to execute the tool
+          # itself.
+          # -unsupported-allow-new-glibc: ubuntu-latest's glibc is newer than
+          # linuxdeployqt's own compatibility check expects; this is the
+          # documented workaround rather than a real compatibility risk for
+          # our own build.
+          ./linuxdeployqt-continuous-x86_64.AppImage --appimage-extract-and-run \
+            build/Autopilot_Tools -appimage -unsupported-allow-new-glibc
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mavlink_monitor-ubuntu
-          path: build/mavlink_monitor
+          name: Autopilot_Tools-ubuntu
+          path: "*.AppImage"
 
   macos:
     runs-on: macos-latest
@@ -43,11 +62,92 @@ jobs:
       - name: Build
         run: cmake --build build --config Release -j$(sysctl -n hw.ncpu)
 
+      # Codesigning/notarizing require an Apple Developer ID certificate and
+      # notarization credentials, which only the repo owner can provide - as
+      # repository secrets (Settings -> Secrets and variables -> Actions):
+      #   MACOS_CERTIFICATE_P12       base64 of the exported .p12 certificate
+      #                               (`base64 -i DeveloperIDApplication.p12 | pbcopy`)
+      #   MACOS_CERTIFICATE_PASSWORD  password the .p12 was exported with
+      #   MACOS_SIGNING_IDENTITY      exact cert common name, e.g.
+      #                               "Developer ID Application: Your Name (TEAMID)"
+      #   APPLE_ID                   Apple ID email used for notarization
+      #   APPLE_APP_SPECIFIC_PASSWORD  app-specific password for that Apple ID
+      #                               (generate at appleid.apple.com, not the
+      #                               account password itself)
+      #   APPLE_TEAM_ID               10-character Developer Team ID
+      # Until these are configured, the steps below are skipped and the
+      # artifact is an unsigned .app (fine for local testing, but macOS
+      # Gatekeeper will block it for other users without these steps).
+      #
+      # This must run before macdeployqt (next step) so the certificate is
+      # already in the keychain for macdeployqt's own -codesign pass.
+      - name: Import signing certificate
+        if: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+        uses: apple-actions/import-codesign-certs@v3
+        with:
+          p12-file-base64: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          p12-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+
+      # Bundles Qt frameworks into the .app (CMakeLists.txt now sets
+      # MACOSX_BUNDLE so this actually produces a bundle to deploy into,
+      # rather than a bare Unix binary) - without this, the app only runs on
+      # a machine that already has this exact Qt5 installed via Homebrew.
+      #
+      # When signing secrets are present, macdeployqt's own -codesign flag
+      # signs each embedded framework/plugin individually, in the correct
+      # inside-out order and with the hardened runtime applied to each one.
+      # Apple explicitly warns against `codesign --deep` for exactly this
+      # kind of bundle (many nested Mach-O frameworks/plugins) - it doesn't
+      # reliably apply hardened-runtime/entitlements to nested items, which
+      # is a well-known cause of notarization rejecting individual bundled
+      # Qt frameworks/plugins. Letting macdeployqt sign them itself avoids
+      # that, so the codesign step below only needs to sign the outer bundle.
+      - name: Bundle Qt frameworks with macdeployqt
+        run: |
+          if [ -n "${{ secrets.MACOS_SIGNING_IDENTITY }}" ]; then
+            $(brew --prefix qt@5)/bin/macdeployqt build/Autopilot_Tools.app \
+              -codesign="${{ secrets.MACOS_SIGNING_IDENTITY }}"
+          else
+            $(brew --prefix qt@5)/bin/macdeployqt build/Autopilot_Tools.app
+          fi
+
+      # Signs just the outer bundle/executable (no --deep - the embedded
+      # frameworks/plugins were already correctly signed above).
+      - name: Codesign app bundle
+        if: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+        run: |
+          codesign --force --options runtime --timestamp \
+            --sign "${{ secrets.MACOS_SIGNING_IDENTITY }}" build/Autopilot_Tools.app
+          codesign --verify --deep --strict --verbose=2 build/Autopilot_Tools.app
+
+      - name: Notarize app bundle
+        if: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+        run: |
+          ditto -c -k --keepParent build/Autopilot_Tools.app notarize-submission.zip
+          xcrun notarytool submit notarize-submission.zip \
+            --apple-id "${{ secrets.APPLE_ID }}" \
+            --password "${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}" \
+            --team-id "${{ secrets.APPLE_TEAM_ID }}" \
+            --wait
+
+      - name: Staple notarization ticket
+        if: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+        run: |
+          xcrun stapler staple build/Autopilot_Tools.app
+          # Extra assurance beyond "notarization submitted successfully":
+          # this is the same check Gatekeeper itself performs on a user's
+          # machine, so it catches a stapled-but-still-broken bundle here in
+          # CI rather than only after a user downloads it.
+          spctl --assess --type execute --verbose=2 build/Autopilot_Tools.app
+
+      - name: Zip app bundle for distribution
+        run: ditto -c -k --keepParent build/Autopilot_Tools.app Autopilot_Tools-macos.zip
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mavlink_monitor-macos
-          path: build/mavlink_monitor
+          name: Autopilot_Tools-macos
+          path: Autopilot_Tools-macos.zip
 
   windows:
     runs-on: windows-latest
@@ -88,11 +188,16 @@ jobs:
       - name: Build
         run: cmake --build build --config Release
 
+      # --compiler-runtime bundles the MSVC redistributable DLLs
+      # (vcruntime140.dll, msvcp140.dll, ...) alongside the Qt DLLs -
+      # without it, windeployqt only copies Qt's own DLLs, and the exe still
+      # fails to launch on a machine without the Visual C++ Redistributable
+      # installed (which most end-user machines won't have).
       - name: Deploy Qt runtime
-        run: windeployqt --release build\Release\mavlink_monitor.exe
+        run: windeployqt --release --compiler-runtime build\Release\Autopilot_Tools.exe
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mavlink_monitor-windows-${{ matrix.label }}
+          name: Autopilot_Tools-windows-${{ matrix.label }}
           path: build\
