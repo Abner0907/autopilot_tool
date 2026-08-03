@@ -66,9 +66,11 @@ ConnectDialog::ConnectDialog(QWidget* parent) : QDialog(parent)
   connect(_typeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), _stack, &QStackedWidget::setCurrentIndex);
 
   auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
+  auto* continueButton = buttons->addButton("Open without connection", QDialogButtonBox::ActionRole);
   auto* connectButton = buttons->addButton("Connect", QDialogButtonBox::AcceptRole);
   connectButton->setDefault(true);
   connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+  connect(continueButton, &QPushButton::clicked, this, &QDialog::accept);
   connect(connectButton, &QPushButton::clicked, this, &ConnectDialog::onConnectClicked);
   mainLayout->addWidget(buttons);
 

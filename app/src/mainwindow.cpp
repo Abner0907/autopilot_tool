@@ -1,5 +1,7 @@
 #include "mainwindow.h"
 
+#include "connect_dialog.h"
+
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -35,17 +37,14 @@ QFrame* outline(QWidget* content, QWidget* parent)
 }  // namespace
 
 MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
-  : QMainWindow(parent), _link(std::move(link))
+  : QMainWindow(parent)
 {
   setWindowTitle("Autopilot Tools");
 
   _receiver = new MavlinkReceiver(this);
-  connect(_link.get(), &MavlinkLink::bytesReceived, _receiver, &MavlinkReceiver::feed);
-  connect(_receiver, &MavlinkReceiver::bytesToSend, _link.get(), &MavlinkLink::write);
   connect(_receiver, &MavlinkReceiver::firmwareVersionReceived, this, &MainWindow::onFirmwareVersionReceived);
   connect(_receiver, &MavlinkReceiver::paramValueReceived, this, &MainWindow::onParamValueReceived);
   connect(_receiver, &MavlinkReceiver::vehicleDiscovered, this, [this]() { _receiver->requestParam("SYS_HITL"); });
-  connect(_link.get(), &MavlinkLink::errorOccurred, this, &MainWindow::onLinkErrorOccurred);
 
   _inspector = new MavlinkInspector(this);
   connect(_receiver, &MavlinkReceiver::messageReceived, _inspector, &MavlinkInspector::onMessageReceived);
@@ -75,6 +74,10 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   _linkStatusLabel = new QLabel(vehicleInfoWidget);
   _linkStatusLabel->setStyleSheet("font-size: 13px; padding: 2px 6px;");
   vehicleInfoLayout->addWidget(_linkStatusLabel);
+
+  auto* connectButton = new QPushButton("Connect...", vehicleInfoWidget);
+  connect(connectButton, &QPushButton::clicked, this, &MainWindow::onConnectClicked);
+  vehicleInfoLayout->addWidget(connectButton);
 
   topRow->addWidget(outline(vehicleInfoWidget, central));
 
@@ -152,6 +155,30 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   scrollArea->setWidget(central);
   scrollArea->setWidgetResizable(true);
   setCentralWidget(scrollArea);
+
+  setLink(std::move(link));
+}
+
+void MainWindow::setLink(std::unique_ptr<MavlinkLink> link)
+{
+  if (_link)
+  {
+    _link->close();
+  }
+  _link = std::move(link);
+
+  if (!_link)
+  {
+    _linkStatusLabel->setStyleSheet("font-size: 13px; padding: 2px 6px; color: #e6c200;");
+    _linkStatusLabel->setText("Not connected. Select Connect... to refresh ports and connect.");
+    return;
+  }
+
+  connect(_link.get(), &MavlinkLink::bytesReceived, _receiver, &MavlinkReceiver::feed);
+  connect(_receiver, &MavlinkReceiver::bytesToSend, _link.get(), &MavlinkLink::write);
+  connect(_link.get(), &MavlinkLink::errorOccurred, this, &MainWindow::onLinkErrorOccurred);
+  _linkStatusLabel->setStyleSheet("font-size: 13px; padding: 2px 6px; color: #2eb82e;");
+  _linkStatusLabel->setText("Connected");
 }
 
 void MainWindow::onFirmwareVersionReceived(const QString& version)
@@ -188,6 +215,19 @@ void MainWindow::onLinkErrorOccurred(const QString& message)
   }
   _linkStatusLabel->setStyleSheet(QString("font-size: 13px; padding: 2px 6px; color: %1;").arg(color));
   _linkStatusLabel->setText(message);
+}
+
+void MainWindow::onConnectClicked()
+{
+  ConnectDialog dialog(this);
+  if (dialog.exec() == QDialog::Accepted)
+  {
+    auto link = dialog.takeLink();
+    if (link)
+    {
+      setLink(std::move(link));
+    }
+  }
 }
 
 void MainWindow::onOpenInspectorClicked()

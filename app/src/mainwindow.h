@@ -31,6 +31,7 @@ private slots:
   void onFirmwareVersionReceived(const QString& version);
   void onParamValueReceived(const QString& paramId, double value, quint8 paramType);
   void onLinkErrorOccurred(const QString& message);
+  void onConnectClicked();
   void onOpenInspectorClicked();
   void onOpenParameterViewerClicked();
   void onOpenLogDownloadClicked();
@@ -38,6 +39,8 @@ private slots:
   void onOpenFirmwareUpgradeClicked();
 
 private:
+  void setLink(std::unique_ptr<MavlinkLink> link);
+
   std::unique_ptr<MavlinkLink> _link;
   MavlinkReceiver* _receiver;
   StatusPanel* _statusPanel;
