@@ -1,22 +1,53 @@
 #pragma once
 
 #include <QWidget>
+#include <QTreeWidget>
+#include <QHash>
 #include <memory>
 #include <vector>
 
 #include "ulog_parser.h"
+#include "ulog_plot_widget.h"
 
 class QTableWidget;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class ULogPlotGrid;
+class ULogPlotTabs;
 
-// Standalone ULog (.ulg) file viewer - modeled on mavftp_gui.py's "ULog
-// Viewer" window (open_ulog_viewer, its "Message Info"/"Logged Messages"
-// tabs): pick a .ulg file (typically one just fetched via Log
-// Download...) and browse its INFO key/value properties and LOGGING
-// (STATUSTEXT-style) messages. Parsing is done by ulog_parser.h/.cpp, a
-// trimmed port of PlotJuggler's DataLoadULog plugin's ulog_parser.
+// Curve tree that hands out the drag payload the plots accept. Overriding
+// mimeData() is the whole reason for the subclass, so it deliberately has
+// no signals/slots of its own (and therefore needs no Q_OBJECT).
+class ULogCurveTree : public QTreeWidget
+{
+public:
+  explicit ULogCurveTree(QWidget* parent = nullptr);
+
+protected:
+  QMimeData* mimeData(const QList<QTreeWidgetItem*> items) const override;
+  // A right-button drag of exactly two curves builds an XY plot instead of
+  // adding two time curves - PlotJuggler's _newX_modifier path in
+  // curvelist_view.cpp.
+  void mousePressEvent(QMouseEvent* event) override;
+  void startDrag(Qt::DropActions supportedActions) override;
+
+private:
+  mutable bool _xyDrag = false;
+};
+
+// Standalone ULog (.ulg) file viewer.
+//
+// The "Plot" tab is modeled directly on PlotJuggler: a searchable tree of
+// every logged field on the left, a tiled grid of time-synchronized plots
+// on the right, curves added by dragging them onto a plot (or
+// double-clicking to send them to the selected one), and each plot
+// supporting wheel-zoom / drag-pan / rectangle-zoom with a shared time
+// tracker. See ULogPlotWidget and ULogPlotGrid.
+//
+// The "Info" and "Message Logs" tabs show the file's INFO key/value
+// properties and its LOGGING (STATUSTEXT-style) messages, as in
+// mavftp_gui.py's ULog Viewer.
 class ULogViewerWindow : public QWidget
 {
   Q_OBJECT
@@ -26,15 +57,33 @@ public:
 private slots:
   void onOpenFileClicked();
   void onLogSearchChanged(const QString& text);
+  void onCurveSearchChanged(const QString& text);
+  void onCurveActivated(QTreeWidgetItem* item, int column);
+  void onSaveLayoutClicked();
+  void onLoadLayoutClicked();
 
 private:
   void loadFile(const QString& path);
+  void populateCurveTree();
   void populateInfo();
   void populateLogs();
   void applyLogFilter(const QString& text);
+  void addCurvesToPlot(ULogPlotWidget* plot, const QStringList& curveNames);
+  void addXYCurveToPlot(ULogPlotWidget* plot, const QStringList& curveNames);
+  // Pairs two time series into one XY curve by matching each sample of the
+  // Y signal to the nearest-in-time sample of the X signal.
+  std::shared_ptr<const ULogCurveData> buildXYCurve(const QString& xName, const QString& yName);
+
+  // Builds (and caches) the plot-space samples for one "topic/field"
+  // curve. Returns null if the name doesn't resolve.
+  std::shared_ptr<const ULogCurveData> curveData(const QString& curveName);
 
   QPushButton* _openButton;
   QLabel* _fileLabel;
+
+  QLineEdit* _curveSearch;
+  ULogCurveTree* _curveTree;
+  ULogPlotTabs* _plotTabs;
 
   QTableWidget* _infoTable;
 
@@ -43,4 +92,10 @@ private:
 
   std::unique_ptr<ULogParser> _parser;
   std::vector<char> _fileBytes;
+
+  // All topics share this origin so plots of different topics line up on
+  // the common time axis.
+  double _logStartUsec = 0.0;
+
+  QHash<QString, std::shared_ptr<const ULogCurveData>> _curveCache;
 };

@@ -1,7 +1,9 @@
 #include "ulog_parser.h"
 
 #include <cstdio>
+#include <cmath>
 #include <functional>
+#include <limits>
 
 namespace
 {
@@ -33,6 +35,41 @@ enum class MsgType : uint8_t
   LoggingTagged = 'C',
   FlagBits = 'B',
 };
+
+// Ported verbatim in behaviour from PlotJuggler's DataLoadULog
+// ulog_parser.cpp: [w,x,y,z] quaternion -> roll/pitch/yaw in radians.
+struct RPY
+{
+  double roll;
+  double pitch;
+  double yaw;
+};
+
+RPY quaternionToRPY(double w, double x, double y, double z)
+{
+  RPY rpy;
+  const double norm2 = w * w + x * x + y * y + z * z;
+  if (std::abs(norm2 - 1.0) > std::numeric_limits<double>::epsilon() && norm2 > 0.0)
+  {
+    const double mult = 1.0 / std::sqrt(norm2);
+    w *= mult;
+    x *= mult;
+    y *= mult;
+    z *= mult;
+  }
+
+  const double sinr_cosp = 2 * (w * x + y * z);
+  const double cosr_cosp = 1 - 2 * (x * x + y * y);
+  rpy.roll = std::atan2(sinr_cosp, cosr_cosp);
+
+  const double sinp = 2 * (w * y - z * x);
+  rpy.pitch = (std::abs(sinp) >= 1) ? std::copysign(M_PI_2, sinp) : std::asin(sinp);
+
+  const double siny_cosp = 2 * (w * z + x * y);
+  const double cosy_cosp = 1 - 2 * (y * y + z * z);
+  rpy.yaw = std::atan2(siny_cosp, cosy_cosp);
+  return rpy;
+}
 
 bool startsWith(const std::string& s, const char* prefix)
 {
@@ -227,6 +264,36 @@ void ULogParser::parseDataMessage(const Subscription& sub, const char* message)
 
   size_t index = 0;
   parseSimpleDataMessage(it->second, *sub.format, message, &index);
+  addEulerAngleData(it->second);
+}
+
+void ULogParser::addEulerAngleData(Timeseries& ts)
+{
+  if (ts.quatColumn < 0 || ts.eulerColumn < 0)
+  {
+    return;
+  }
+  const size_t q = static_cast<size_t>(ts.quatColumn);
+  const size_t e = static_cast<size_t>(ts.eulerColumn);
+  if (e + 2 >= ts.data.size() || q + 3 >= ts.data.size())
+  {
+    return;
+  }
+  // Every quaternion component must have received this message's sample.
+  for (size_t k = 0; k < 4; ++k)
+  {
+    if (ts.data[q + k].second.empty())
+    {
+      return;
+    }
+  }
+
+  const RPY rpy = quaternionToRPY(ts.data[q + 0].second.back(), ts.data[q + 1].second.back(),
+                                   ts.data[q + 2].second.back(), ts.data[q + 3].second.back());
+  constexpr double kRadToDeg = 57.29577951308232;
+  ts.data[e + 0].second.push_back(kRadToDeg * rpy.roll);
+  ts.data[e + 1].second.push_back(kRadToDeg * rpy.pitch);
+  ts.data[e + 2].second.push_back(kRadToDeg * rpy.yaw);
 }
 
 const char* ULogParser::parseSimpleDataMessage(Timeseries& ts, const Format& format, const char* message,
@@ -407,6 +474,36 @@ ULogParser::Timeseries ULogParser::createTimeseries(const Format& format)
     }
   };
   appendFields(format, {});
+
+  // A `q`/`q_d` quaternion (4 elements) also gets roll/pitch/yaw columns
+  // derived from it, as PlotJuggler's DataLoadULog does - Euler angles are
+  // far more useful to plot than raw quaternion components.
+  size_t flatIndex = 0;
+  for (const Field& field : format.fields)
+  {
+    if (startsWith(field.field_name, "_padding"))
+    {
+      continue;
+    }
+    if ((field.field_name == "q" || field.field_name == "q_d") && field.array_size == 4)
+    {
+      ts.quatColumn = static_cast<int>(flatIndex);
+      ts.eulerColumn = static_cast<int>(ts.data.size());
+      const std::string prefix = "/" + field.field_name + "_euler";
+      ts.data.push_back({ prefix + "/roll_deg", std::vector<double>() });
+      ts.data.push_back({ prefix + "/pitch_deg", std::vector<double>() });
+      ts.data.push_back({ prefix + "/yaw_deg", std::vector<double>() });
+      break;
+    }
+    // OTHER (nested struct) fields expand to a variable number of columns,
+    // so stop counting rather than guess a wrong flat index.
+    if (field.type == OTHER)
+    {
+      break;
+    }
+    flatIndex += static_cast<size_t>(field.array_size);
+  }
+
   return ts;
 }
 

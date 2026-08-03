@@ -96,6 +96,13 @@ public:
   {
     std::vector<uint64_t> timestamps;  // microseconds, absolute (as logged)
     std::vector<std::pair<std::string, std::vector<double>>> data;
+
+    // Set when the topic carries a `q`/`q_d` quaternion (array_size 4), so
+    // roll/pitch/yaw columns can be derived from it - see
+    // addEulerAngleData(), ported from PlotJuggler's DataLoadULog. -1 when
+    // the topic has no quaternion.
+    int quatColumn = -1;   // flat index of the quaternion's first component
+    int eulerColumn = -1;  // flat index of the derived roll column
   };
 
   // parseData=false skips decoding DATA messages into timeseries (the
@@ -117,6 +124,8 @@ private:
   bool readParameter(DataStream& ds, uint16_t msgSize);
 
   void parseDataMessage(const Subscription& sub, const char* message);
+  // Appends roll/pitch/yaw (degrees) derived from the topic's quaternion.
+  void addEulerAngleData(Timeseries& ts);
   const char* parseSimpleDataMessage(Timeseries& ts, const Format& format, const char* message, size_t* index);
   Timeseries createTimeseries(const Format& format);
 

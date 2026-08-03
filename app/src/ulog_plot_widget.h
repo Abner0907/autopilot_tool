@@ -1,0 +1,198 @@
+#pragma once
+
+#include <QWidget>
+#include <QColor>
+#include <QPointF>
+#include <QRectF>
+#include <QVector>
+#include <memory>
+#include <vector>
+
+#include "ulog_transform_spec.h"
+
+// Mime type carrying a newline-separated list of curve names when dragging
+// from the curve tree onto a plot - the same idea as PlotJuggler's
+// "curveslist/add_curve".
+const char* ulogCurveMimeType();
+
+// Mime type for a right-button drag of exactly two curves, which creates
+// an XY plot (first = X axis, second = Y axis) - PlotJuggler's
+// "curveslist/new_XY_axis".
+const char* ulogXYMimeType();
+
+// One curve's sampled data, in plot coordinates (x = seconds since the log
+// started, y = the field value). Held by shared_ptr and copied out of the
+// parser once when a curve is added, rather than pointing into the
+// ULogParser's storage - so loading a different file can't leave plots
+// holding dangling pointers.
+struct ULogCurveData
+{
+  std::vector<double> x;  // strictly non-decreasing (ULog timestamps are)
+  std::vector<double> y;
+  double xMin = 0.0;
+  double xMax = 0.0;
+  double yMin = 0.0;
+  double yMax = 0.0;
+};
+
+// A single plot pane, modeled on PlotJuggler's PlotWidget:
+//  - several curves sharing one X (time) axis
+//  - wheel = zoom about the cursor, left-drag = pan,
+//    ctrl/right-drag = zoom to rectangle, double-click = zoom to fit
+//  - a vertical time tracker showing each curve's value at the cursor
+//  - curves are added by dropping them from the curve tree
+//
+// Rendering uses the same trick that keeps PlotJuggler responsive on large
+// logs: Qwt's FilterPointsAggressive/ClipPolygons, reimplemented here as
+// min/max decimation (see decimate()). Without it, drawing a polyline with
+// one point per sample - hundreds of thousands of them for a real flight
+// log - is what made the previous plot unusably slow.
+class ULogPlotWidget : public QWidget
+{
+  Q_OBJECT
+public:
+  // Same set PlotJuggler offers (PlotWidgetBase::CurveStyle).
+  enum CurveStyle
+  {
+    Lines,
+    Dots,
+    LinesAndDots,
+    Sticks,
+    Steps,
+  };
+
+  explicit ULogPlotWidget(QWidget* parent = nullptr);
+
+  // An XY plot draws one curve's values against another's instead of
+  // against time, so it is excluded from the shared time axis and from the
+  // time tracker.
+  bool isXYPlot() const { return _isXY; }
+  void setXYCurve(const QString& label, const std::shared_ptr<const ULogCurveData>& xyData);
+
+  void setCurveStyle(CurveStyle style);
+  CurveStyle curveStyle() const { return _style; }
+
+  // Replaces a curve's displayed samples with a filtered version, keeping
+  // the original around so a different filter (or None) can be applied
+  // later without reloading. No-op if the curve isn't on this plot.
+  void setCurveTransform(const QString& name, const ULogTransformSpec& spec);
+  ULogTransformSpec curveTransform(const QString& name) const;
+
+  void addCurve(const QString& name, const std::shared_ptr<const ULogCurveData>& data);
+  void removeCurve(const QString& name);
+  void clearCurves();
+  bool hasCurve(const QString& name) const;
+  int curveCount() const { return _curves.size(); }
+  QStringList curveNames() const;
+
+  // Full data extent across every curve on this plot.
+  QRectF dataBounds() const;
+
+  // X range currently displayed. Setting it is how the owning grid keeps
+  // every plot's time axis in sync.
+  double viewXMin() const { return _xMin; }
+  double viewXMax() const { return _xMax; }
+  void setViewXRange(double xMin, double xMax);
+
+  void zoomToFit();
+
+  // Vertical time cursor, shared across plots by the owning grid.
+  void setTrackerTime(double t, bool visible);
+
+  void setSelected(bool selected);
+
+signals:
+  // Emitted only for user-driven changes (zoom/pan), not for
+  // setViewXRange(), so the grid can broadcast without feedback loops.
+  void viewXRangeChangedByUser(double xMin, double xMax);
+  void trackerMovedByUser(double t);
+  void splitRequested(Qt::Orientation orientation);
+  void closeRequested();
+  void selected();
+  // The window owns the parsed data, so it resolves these names to curve
+  // data and calls addCurve().
+  void curvesDropped(const QStringList& curveNames);
+  // Right-drag of two curves: names are [xAxisCurve, yAxisCurve].
+  void xyCurveDropped(const QStringList& curveNames);
+
+protected:
+  void paintEvent(QPaintEvent* event) override;
+  void wheelEvent(QWheelEvent* event) override;
+  void mousePressEvent(QMouseEvent* event) override;
+  void mouseMoveEvent(QMouseEvent* event) override;
+  void mouseReleaseEvent(QMouseEvent* event) override;
+  void mouseDoubleClickEvent(QMouseEvent* event) override;
+  void contextMenuEvent(QContextMenuEvent* event) override;
+  void dragEnterEvent(QDragEnterEvent* event) override;
+  void dropEvent(QDropEvent* event) override;
+
+private:
+  struct Curve
+  {
+    QString name;
+    QColor color;
+    // `data` is what gets drawn; `sourceData` is the unfiltered original,
+    // kept so a filter can be changed or removed later.
+    std::shared_ptr<const ULogCurveData> data;
+    std::shared_ptr<const ULogCurveData> sourceData;
+    ULogTransformSpec transform;  // type == None when unfiltered
+
+    // Decimation result for the current view, reused across repaints.
+    // Moving the time tracker repaints every plot on every mouse move, so
+    // without this the (O(samples)) decimation pass would rerun constantly
+    // for data that hasn't changed.
+    QPolygonF cachedPoly;
+    bool cacheValid = false;
+    bool cacheDecimated = false;
+  };
+
+  // Drops every curve's cached polyline - called whenever the view window
+  // or the canvas size changes.
+  void invalidateCurveCache();
+
+  QRectF canvasRect() const;
+  void recomputeYRange();
+  double xToPixel(double x, const QRectF& canvas) const;
+  double yToPixel(double y, const QRectF& canvas) const;
+  double pixelToX(double px, const QRectF& canvas) const;
+  double pixelToY(double py, const QRectF& canvas) const;
+
+  // Reduces a curve to at most ~2 points per horizontal pixel by keeping
+  // only the min and max value within each pixel column - visually
+  // identical to drawing every sample, but bounded by plot width instead
+  // of by sample count.
+  // Returns true if decimation actually kicked in (i.e. the curve was
+  // denser than the canvas), which the painter uses to decide whether
+  // antialiasing is worth its cost.
+  bool decimate(const ULogCurveData& data, const QRectF& canvas, QPolygonF& out) const;
+
+  static QColor colorForIndex(int index);
+  static void niceTicks(double lo, double hi, int maxTicks, QVector<double>& ticks);
+
+  QVector<Curve> _curves;
+
+  double _xMin = 0.0;
+  double _xMax = 1.0;
+  double _yMin = 0.0;
+  double _yMax = 1.0;
+  bool _autoY = true;
+
+  bool _panning = false;
+  bool _rubberBand = false;
+  QPoint _dragStart;
+  QPoint _dragCurrent;
+
+  double _trackerTime = 0.0;
+  bool _trackerVisible = false;
+
+  bool _selected = false;
+  CurveStyle _style = Lines;
+  bool _isXY = false;
+
+  // View/canvas the cached polylines were built for.
+  double _cacheXMin = 0.0;
+  double _cacheXMax = 0.0;
+  double _cacheYMin = 0.0;
+  double _cacheYMax = 0.0;
+  QRectF _cacheCanvas;
+};

@@ -1,0 +1,430 @@
+#include "ulog_plot_grid.h"
+#include "ulog_plot_widget.h"
+
+#include "ulog_transform_spec.h"
+
+#include <QSplitter>
+#include <QVBoxLayout>
+#include <QJsonArray>
+
+ULogPlotGrid::ULogPlotGrid(QWidget* parent) : QWidget(parent)
+{
+  auto* layout = new QVBoxLayout(this);
+  layout->setContentsMargins(0, 0, 0, 0);
+
+  ULogPlotWidget* first = createPlot();
+  _root = first;
+  layout->addWidget(_root);
+  setActivePlot(first);
+}
+
+ULogPlotWidget* ULogPlotGrid::createPlot()
+{
+  auto* plot = new ULogPlotWidget(this);
+  registerPlot(plot);
+  return plot;
+}
+
+void ULogPlotGrid::registerPlot(ULogPlotWidget* plot)
+{
+  _plots.append(plot);
+
+  connect(plot, &ULogPlotWidget::viewXRangeChangedByUser, this,
+          [this, plot](double xMin, double xMax) { broadcastXRange(plot, xMin, xMax); });
+  connect(plot, &ULogPlotWidget::trackerMovedByUser, this,
+          [this, plot](double t) { broadcastTracker(plot, t); });
+  connect(plot, &ULogPlotWidget::splitRequested, this,
+          [this, plot](Qt::Orientation o) { splitPlot(plot, o); });
+  connect(plot, &ULogPlotWidget::closeRequested, this, [this, plot]() { closePlot(plot); });
+  connect(plot, &ULogPlotWidget::selected, this, [this, plot]() { setActivePlot(plot); });
+  connect(plot, &ULogPlotWidget::curvesDropped, this,
+          [this, plot](const QStringList& names) { emit curvesDropped(plot, names); });
+  connect(plot, &ULogPlotWidget::xyCurveDropped, this,
+          [this, plot](const QStringList& names) { emit xyCurveDropped(plot, names); });
+}
+
+void ULogPlotGrid::setActivePlot(ULogPlotWidget* plot)
+{
+  if (_activePlot == plot)
+  {
+    return;
+  }
+  if (_activePlot)
+  {
+    _activePlot->setSelected(false);
+  }
+  _activePlot = plot;
+  if (_activePlot)
+  {
+    _activePlot->setSelected(true);
+  }
+}
+
+void ULogPlotGrid::broadcastXRange(ULogPlotWidget* source, double xMin, double xMax)
+{
+  if (_syncing)
+  {
+    return;
+  }
+  _syncing = true;
+  for (ULogPlotWidget* p : _plots)
+  {
+    // An XY plot's X axis is a signal value, not time - syncing it to the
+    // time window would be meaningless.
+    if (p != source && !p->isXYPlot())
+    {
+      p->setViewXRange(xMin, xMax);
+    }
+  }
+  _syncing = false;
+}
+
+void ULogPlotGrid::broadcastTracker(ULogPlotWidget* source, double t)
+{
+  if (_syncing)
+  {
+    return;
+  }
+  _syncing = true;
+  for (ULogPlotWidget* p : _plots)
+  {
+    if (p != source && !p->isXYPlot())
+    {
+      p->setTrackerTime(t, true);
+    }
+  }
+  _syncing = false;
+}
+
+void ULogPlotGrid::splitPlot(ULogPlotWidget* plot, Qt::Orientation orientation)
+{
+  auto* newPlot = createPlot();
+  // The new pane starts on the same time window, so a split doesn't
+  // momentarily desynchronize the shared X axis.
+  newPlot->setViewXRange(plot->viewXMin(), plot->viewXMax());
+
+  auto* splitter = new QSplitter(orientation, this);
+  splitter->setChildrenCollapsible(false);
+
+  if (_root == plot)
+  {
+    // Splitting the only/topmost plot: the splitter becomes the new root.
+    layout()->removeWidget(plot);
+    splitter->addWidget(plot);
+    splitter->addWidget(newPlot);
+    _root = splitter;
+    layout()->addWidget(splitter);
+  }
+  else
+  {
+    // Otherwise the plot sits inside some splitter - swap it in place for
+    // a new splitter holding it plus the new plot.
+    auto* parentSplitter = qobject_cast<QSplitter*>(plot->parentWidget());
+    if (!parentSplitter)
+    {
+      delete splitter;
+      closePlot(newPlot);
+      return;
+    }
+    const int index = parentSplitter->indexOf(plot);
+    const QList<int> sizes = parentSplitter->sizes();
+
+    splitter->addWidget(plot);  // reparents out of parentSplitter
+    splitter->addWidget(newPlot);
+    parentSplitter->insertWidget(index, splitter);
+    parentSplitter->setSizes(sizes);
+  }
+
+  // Even halves.
+  const int total = (orientation == Qt::Horizontal) ? splitter->width() : splitter->height();
+  splitter->setSizes({ total / 2, total / 2 });
+
+  setActivePlot(newPlot);
+}
+
+void ULogPlotGrid::closePlot(ULogPlotWidget* plot)
+{
+  // Always keep at least one plot; closing the last one just empties it.
+  if (_plots.size() <= 1)
+  {
+    plot->clearCurves();
+    return;
+  }
+
+  auto* parentSplitter = qobject_cast<QSplitter*>(plot->parentWidget());
+  _plots.removeAll(plot);
+  if (_activePlot == plot)
+  {
+    _activePlot = nullptr;
+  }
+
+  if (!parentSplitter)
+  {
+    plot->deleteLater();
+  }
+  else
+  {
+    plot->setParent(nullptr);
+    plot->deleteLater();
+
+    // A splitter left holding a single widget is redundant - promote that
+    // widget into the splitter's place, so repeated split/close cycles
+    // don't pile up degenerate one-child splitters.
+    if (parentSplitter->count() == 1)
+    {
+      QWidget* survivor = parentSplitter->widget(0);
+      if (_root == parentSplitter)
+      {
+        layout()->removeWidget(parentSplitter);
+        survivor->setParent(this);
+        _root = survivor;
+        layout()->addWidget(survivor);
+      }
+      else if (auto* grandparent = qobject_cast<QSplitter*>(parentSplitter->parentWidget()))
+      {
+        const int index = grandparent->indexOf(parentSplitter);
+        const QList<int> sizes = grandparent->sizes();
+        grandparent->insertWidget(index, survivor);  // reparents survivor
+        grandparent->setSizes(sizes);
+      }
+      parentSplitter->setParent(nullptr);
+      parentSplitter->deleteLater();
+    }
+  }
+
+  if (!_activePlot && !_plots.isEmpty())
+  {
+    setActivePlot(_plots.first());
+  }
+}
+
+void ULogPlotGrid::clearAllCurves()
+{
+  for (ULogPlotWidget* p : _plots)
+  {
+    p->clearCurves();
+  }
+}
+
+void ULogPlotGrid::zoomAllToFit()
+{
+  for (ULogPlotWidget* p : _plots)
+  {
+    p->zoomToFit();
+  }
+  // Re-sync afterwards so every plot ends on the same window rather than
+  // each on its own curves' extent.
+  if (_activePlot)
+  {
+    broadcastXRange(_activePlot, _activePlot->viewXMin(), _activePlot->viewXMax());
+  }
+}
+
+void ULogPlotGrid::resetToSinglePlot()
+{
+  // Tear the whole tree down and start over - simplest way to guarantee no
+  // plot survives holding curves from a previously loaded file.
+  for (ULogPlotWidget* p : _plots)
+  {
+    p->clearCurves();
+  }
+  _plots.clear();
+  _activePlot = nullptr;
+
+  if (_root)
+  {
+    layout()->removeWidget(_root);
+    _root->setParent(nullptr);
+    _root->deleteLater();
+    _root = nullptr;
+  }
+
+  ULogPlotWidget* first = createPlot();
+  _root = first;
+  layout()->addWidget(first);
+  setActivePlot(first);
+}
+
+// ---------------------------------------------------------------------
+// Layout persistence
+// ---------------------------------------------------------------------
+
+QJsonObject ULogPlotGrid::nodeToJson(QWidget* node) const
+{
+  QJsonObject obj;
+  if (auto* plot = qobject_cast<ULogPlotWidget*>(node))
+  {
+    obj["type"] = "plot";
+    obj["style"] = static_cast<int>(plot->curveStyle());
+    obj["xmin"] = plot->viewXMin();
+    obj["xmax"] = plot->viewXMax();
+    obj["xy"] = plot->isXYPlot();
+
+    QJsonArray curves;
+    for (const QString& name : plot->curveNames())
+    {
+      QJsonObject c;
+      c["name"] = name;
+      const ULogTransformSpec spec = plot->curveTransform(name);
+      if (spec.type != ULogTransformSpec::None)
+      {
+        c["filter"] = static_cast<int>(spec.type);
+        c["dt"] = spec.dt;
+        c["samples"] = spec.samples;
+        c["timeOffset"] = spec.timeOffset;
+        c["scale"] = spec.scale;
+        c["valueOffset"] = spec.valueOffset;
+        c["timeShift"] = spec.timeShift;
+        c["threshold"] = spec.threshold;
+      }
+      curves.append(c);
+    }
+    obj["curves"] = curves;
+    return obj;
+  }
+
+  if (auto* splitter = qobject_cast<QSplitter*>(node))
+  {
+    obj["type"] = "splitter";
+    obj["orientation"] = (splitter->orientation() == Qt::Horizontal) ? "horizontal" : "vertical";
+    QJsonArray sizes;
+    for (int sz : splitter->sizes())
+    {
+      sizes.append(sz);
+    }
+    obj["sizes"] = sizes;
+    QJsonArray children;
+    for (int i = 0; i < splitter->count(); ++i)
+    {
+      children.append(nodeToJson(splitter->widget(i)));
+    }
+    obj["children"] = children;
+  }
+  return obj;
+}
+
+QJsonObject ULogPlotGrid::saveLayout() const
+{
+  QJsonObject obj;
+  if (_root)
+  {
+    obj["root"] = nodeToJson(_root);
+  }
+  return obj;
+}
+
+QWidget* ULogPlotGrid::nodeFromJson(const QJsonObject& obj, const CurveResolver& resolver)
+{
+  const QString type = obj["type"].toString();
+
+  if (type == "splitter")
+  {
+    const Qt::Orientation orientation =
+        (obj["orientation"].toString() == "vertical") ? Qt::Vertical : Qt::Horizontal;
+    auto* splitter = new QSplitter(orientation, this);
+    splitter->setChildrenCollapsible(false);
+
+    for (const QJsonValue& child : obj["children"].toArray())
+    {
+      if (QWidget* w = nodeFromJson(child.toObject(), resolver))
+      {
+        splitter->addWidget(w);
+      }
+    }
+
+    QList<int> sizes;
+    for (const QJsonValue& v : obj["sizes"].toArray())
+    {
+      sizes.append(v.toInt());
+    }
+    if (sizes.size() == splitter->count())
+    {
+      splitter->setSizes(sizes);
+    }
+    return splitter;
+  }
+
+  // Default (and "plot") case.
+  ULogPlotWidget* plot = createPlot();
+  plot->setCurveStyle(static_cast<ULogPlotWidget::CurveStyle>(obj["style"].toInt()));
+
+  const QJsonArray curves = obj["curves"].toArray();
+  const bool wasXY = obj["xy"].toBool();
+
+  if (wasXY)
+  {
+    // Rebuilding an XY curve needs both source signals combined, which
+    // only the window can do - ask it via the same path a right-drag uses.
+    QStringList names;
+    for (const QJsonValue& v : curves)
+    {
+      names.append(v.toObject()["name"].toString());
+    }
+    if (names.size() == 2)
+    {
+      emit xyCurveDropped(plot, names);
+    }
+  }
+  else
+  {
+    for (const QJsonValue& v : curves)
+    {
+      const QJsonObject c = v.toObject();
+      const QString name = c["name"].toString();
+      if (auto data = resolver(name))
+      {
+        plot->addCurve(name, data);
+        if (c.contains("filter"))
+        {
+          ULogTransformSpec spec;
+          spec.type = static_cast<ULogTransformSpec::Type>(c["filter"].toInt());
+          spec.dt = c["dt"].toDouble();
+          spec.samples = c["samples"].toInt(10);
+          spec.timeOffset = c["timeOffset"].toBool();
+          spec.scale = c["scale"].toDouble(1.0);
+          spec.valueOffset = c["valueOffset"].toDouble();
+          spec.timeShift = c["timeShift"].toDouble();
+          spec.threshold = c["threshold"].toDouble(3.0);
+          plot->setCurveTransform(name, spec);
+        }
+      }
+    }
+  }
+
+  const double xMin = obj["xmin"].toDouble();
+  const double xMax = obj["xmax"].toDouble();
+  if (xMax > xMin)
+  {
+    plot->setViewXRange(xMin, xMax);
+  }
+  return plot;
+}
+
+void ULogPlotGrid::restoreLayout(const QJsonObject& obj, const CurveResolver& resolver)
+{
+  if (!obj.contains("root"))
+  {
+    return;
+  }
+
+  // Tear the current tree down first (resetToSinglePlot leaves exactly one
+  // plot, which is then replaced by the restored tree).
+  resetToSinglePlot();
+  QWidget* old = _root;
+  _plots.clear();
+  _activePlot = nullptr;
+  if (old)
+  {
+    layout()->removeWidget(old);
+    old->setParent(nullptr);
+    old->deleteLater();
+  }
+
+  _root = nodeFromJson(obj["root"].toObject(), resolver);
+  layout()->addWidget(_root);
+
+  if (!_plots.isEmpty())
+  {
+    setActivePlot(_plots.first());
+  }
+}

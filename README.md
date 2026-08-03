@@ -318,34 +318,78 @@ as "N% - X.X KB/s", the speed averaged over a ~500ms window (matching
 
 The "ULog Viewer..." button opens a window for browsing and plotting a
 `.ulg` file already on disk (typically one just fetched via Log
-Download...) - modeled on `mavftp_gui.py`'s ULog Viewer window
-(`open_ulog_viewer`) and on PlotJuggler's `DataLoadULog` plugin, whose
-`ulog_parser.h`/`.cpp` was ported into this project's own
-`app/src/ulog_parser.{h,cpp}` (trimmed to just what's needed here:
-FORMAT/ADD_LOGGED_MSG/DATA/PARAMETER/INFO/LOGGING messages, skipping only
-appended-data/hardfault handling).
+Download...). Parsing is done by `app/src/ulog_parser.{h,cpp}`, a port of
+PlotJuggler's `DataLoadULog` plugin
+(FORMAT/ADD_LOGGED_MSG/DATA/PARAMETER/INFO/LOGGING messages).
 
-**Open .ulg File...** picks a file and parses it fully into memory (a
-full flight log is typically tens of MB, small enough to hold outright
-rather than stream). The window has three tabs:
+**Open .ulg File...** parses the file fully into memory. Three tabs:
 
-- **Plot**: the left pane lists every logged topic as a tree, with each
-  of its numeric fields underneath (multi-instance topics like
-  dual-battery logs get a `.00`/`.01` suffix, matching the vehicle's own
-  multi-id scheme); a search box above it filters the tree by topic or
-  field name (matching either hides the topic entirely, matching a field
-  keeps just that field visible). Check a field to plot it. The right
-  pane is a static plot (the whole log is already loaded, so unlike the
-  live Inspector's rolling-window view, the x-axis just spans the full
-  flight - seconds since the topic's first sample) with every checked
-  field overlaid as its own colored curve.
-- **Info**: the file's `INFO` key/value properties (build tag, hardware
-  and firmware version, vehicle UUID, etc.), same data mavftp_gui.py's
-  "Message Info" tabs show.
-- **Message Logs**: the `LOGGING` messages recorded during the flight
-  (timestamp, syslog level, text - the same messages that show up as
-  `STATUSTEXT` live), with a search box to filter by level or message
-  text, matching mavftp_gui.py's "Logged Messages" tab.
+- **Plot** - modeled on PlotJuggler:
+  - A searchable tree of every logged field on the left (filter by topic
+    or field name; multi-instance topics keep their `.00`/`.01` suffix).
+    Topics carrying a `q`/`q_d` quaternion also expose derived
+    `q_euler/roll_deg`, `pitch_deg` and `yaw_deg` curves - the same
+    convenience `addEulerAngleData()` provides in PlotJuggler's
+    `DataLoadULog`, since Euler angles are far more readable than raw
+    quaternion components.
+  - **Drag** curves onto any plot, or **double-click** to send them to
+    the highlighted plot.
+  - **Tiled plots**: split any plot horizontally or vertically (toolbar
+    or right-click) and close them again, building an arbitrary layout of
+    nested panes.
+  - **Shared time axis**: zooming or panning any plot moves every plot,
+    so all panes always show the same time window.
+  - **Shared time tracker**: hovering shows a cursor line plus each
+    curve's value at that instant, on every plot at once.
+  - Mouse: wheel = zoom about the cursor, drag = pan, Ctrl+drag = zoom to
+    a rectangle, double-click = zoom to fit. Y auto-scales to whatever is
+    inside the visible time window.
+  - **Multiple plot tabs** (PlotJuggler's `TabbedPlotWidget`): "+" adds a
+    tab, each tab holds its own independently-tiled grid, tabs can be
+    closed, reordered, and renamed by double-clicking them.
+  - **XY plots**: select exactly two curves and drag them with the
+    **right** mouse button to plot one against the other (first = X axis,
+    second = Y axis) - PlotJuggler's `new_XY_axis` gesture. The two
+    signals are paired by nearest timestamp, since they are usually
+    logged at different rates. XY plots are excluded from the shared time
+    axis and tracker, whose X axis is a value rather than a time.
+  - **Line style** (right-click → Line Style): Lines, Dots, Lines and
+    Dots, Sticks, Steps - the same set as `PlotWidgetBase::CurveStyle`.
+    On a decimated curve the dot overlay is skipped, since at that
+    density it would be a solid smear.
+  - **Apply filter to data...** (right-click): First Derivative, Integral,
+    Moving Average/RMS/Variance, Scale/Offset, Absolute Value and Outlier
+    Removal, ported from `plotjuggler_app/transforms/`. The unfiltered
+    data is retained, so a filter can be changed or reset to None.
+  - **Save/Load Layout**: writes the tabs, tiling, curves, line styles,
+    filters and view ranges to a JSON file and restores them
+    (PlotJuggler's `buttonSaveLayout`/`buttonLoadLayout`, which use XML -
+    JSON here avoids a dependency on the Qt XML module). Curve names are
+    resolved against whatever log is currently open, so a layout can be
+    reused across flights; names absent from the new log are skipped.
+- **Info** - the file's `INFO` key/value properties (build tag, hardware
+  and firmware version, vehicle UUID, ...).
+- **Message Logs** - the `LOGGING` messages recorded during the flight
+  (timestamp, syslog level, text), with a search box.
+
+### Plot performance
+
+Real flight logs contain hundreds of thousands of samples per topic, and
+drawing one polyline point per sample is what made an earlier version of
+this view unusably slow. `ULogPlotWidget` uses the same approach that
+keeps PlotJuggler responsive - Qwt's `FilterPointsAggressive`, here
+reimplemented directly as **min/max decimation**: for each horizontal
+pixel column only the minimum and maximum value are drawn, bounding the
+work by plot width rather than sample count. Because both extremes are
+kept, even a single-sample spike among hundreds of thousands of points
+still shows up (unlike naive subsampling).
+
+Two further details matter as much as the decimation itself: the
+decimated polylines are **cached** and only rebuilt when the view or
+canvas actually changes (moving the time tracker repaints every plot on
+every mouse move), and dense curves are drawn with a **1px cosmetic pen**
+and antialiasing off, which keeps Qt on its fast raster path. Together
+these took a 6-curve / 700k-sample view from ~46 ms to ~1.4 ms per frame.
 
 ## CI
 
