@@ -1,5 +1,16 @@
 cmake_minimum_required(VERSION 3.16)
-project(autopilot_tools LANGUAGES CXX)
+# VERSION is not cosmetic: it populates PROJECT_VERSION, which fills
+# CFBundleVersion/CFBundleShortVersionString in the macOS bundle's
+# Info.plist. Leaving it unset makes those empty strings, which macOS
+# treats as a malformed bundle.
+project(autopilot_tools VERSION 1.0.0 LANGUAGES CXX)
+
+# Must be set before the first target is defined to take effect. Also
+# becomes LSMinimumSystemVersion in the bundle's Info.plist. 11.0 is the
+# floor for Apple Silicon.
+if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version" FORCE)
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -77,10 +88,59 @@ if(WIN32)
 endif()
 
 if(APPLE)
-    # Without this, add_executable() produces a plain Unix binary on macOS,
-    # not a .app bundle - macdeployqt (and codesigning/notarization, which
-    # both operate on bundles) need MACOSX_BUNDLE to have anything to work on.
-    set_target_properties(Autopilot_Tools PROPERTIES MACOSX_BUNDLE TRUE)
+    # The .icns is generated from resources/icon_codev.png at configure time
+    # (see below) and must be listed as a source with MACOSX_PACKAGE_LOCATION
+    # so CMake copies it into Contents/Resources/ inside the bundle.
+    set(MACOSX_ICON_NAME "Autopilot_Tools.icns")
+    set(MACOSX_ICON_PATH "${CMAKE_CURRENT_BINARY_DIR}/${MACOSX_ICON_NAME}")
+
+    # sips/iconutil ship with macOS, so this needs no extra dependency.
+    # An .iconset directory with the conventional size/scale filenames is
+    # what iconutil consumes.
+    set(ICONSET_DIR "${CMAKE_CURRENT_BINARY_DIR}/Autopilot_Tools.iconset")
+    file(MAKE_DIRECTORY "${ICONSET_DIR}")
+    add_custom_command(
+        OUTPUT "${MACOSX_ICON_PATH}"
+        COMMAND sips -z 16 16   "${CMAKE_SOURCE_DIR}/resources/icon_codev.png" --out "${ICONSET_DIR}/icon_16x16.png"
+        COMMAND sips -z 32 32   "${CMAKE_SOURCE_DIR}/resources/icon_codev.png" --out "${ICONSET_DIR}/icon_16x16@2x.png"
+        COMMAND sips -z 32 32   "${CMAKE_SOURCE_DIR}/resources/icon_codev.png" --out "${ICONSET_DIR}/icon_32x32.png"
+        COMMAND sips -z 64 64   "${CMAKE_SOURCE_DIR}/resources/icon_codev.png" --out "${ICONSET_DIR}/icon_32x32@2x.png"
+        COMMAND sips -z 128 128 "${CMAKE_SOURCE_DIR}/resources/icon_codev.png" --out "${ICONSET_DIR}/icon_128x128.png"
+        COMMAND sips -z 256 256 "${CMAKE_SOURCE_DIR}/resources/icon_codev.png" --out "${ICONSET_DIR}/icon_128x128@2x.png"
+        COMMAND sips -z 256 256 "${CMAKE_SOURCE_DIR}/resources/icon_codev.png" --out "${ICONSET_DIR}/icon_256x256.png"
+        COMMAND sips -z 512 512 "${CMAKE_SOURCE_DIR}/resources/icon_codev.png" --out "${ICONSET_DIR}/icon_256x256@2x.png"
+        COMMAND sips -z 512 512 "${CMAKE_SOURCE_DIR}/resources/icon_codev.png" --out "${ICONSET_DIR}/icon_512x512.png"
+        COMMAND iconutil -c icns "${ICONSET_DIR}" -o "${MACOSX_ICON_PATH}"
+        DEPENDS "${CMAKE_SOURCE_DIR}/resources/icon_codev.png"
+        COMMENT "Generating ${MACOSX_ICON_NAME} from resources/icon_codev.png"
+        VERBATIM
+    )
+    target_sources(Autopilot_Tools PRIVATE "${MACOSX_ICON_PATH}")
+    set_source_files_properties("${MACOSX_ICON_PATH}" PROPERTIES
+        MACOSX_PACKAGE_LOCATION "Resources"
+        GENERATED TRUE
+    )
+
+    # Without MACOSX_BUNDLE, add_executable() produces a plain Unix binary on
+    # macOS, not a .app bundle - macdeployqt needs a bundle to work on.
+    #
+    # The rest of these properties fill in the Info.plist template. CMake's
+    # built-in default template leaves CFBundleIdentifier/CFBundleName/
+    # CFBundleVersion as *empty strings* when these aren't set, which is what
+    # the previously shipped builds contained - an empty CFBundleIdentifier
+    # breaks Launch Services registration and codesign validation, and is a
+    # known cause of "the application is damaged and can't be opened".
+    set_target_properties(Autopilot_Tools PROPERTIES
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/resources/MacOSXBundleInfo.plist.in"
+        MACOSX_BUNDLE_BUNDLE_NAME "Autopilot_Tools"
+        MACOSX_BUNDLE_EXECUTABLE_NAME "Autopilot_Tools"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "com.codev.autopilot_tools"
+        MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_ICON_FILE "${MACOSX_ICON_NAME}"
+        MACOSX_BUNDLE_COPYRIGHT "Copyright © 2026 CoDev. All rights reserved."
+    )
 endif()
 
 target_include_directories(Autopilot_Tools PRIVATE

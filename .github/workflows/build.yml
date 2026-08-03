@@ -72,127 +72,48 @@ jobs:
       - name: Build
         run: cmake --build build --config Release -j$(sysctl -n hw.ncpu)
 
-      # Codesigning/notarizing require an Apple Developer ID certificate and
-      # notarization credentials, which only the repo owner can provide - as
-      # repository secrets (Settings -> Secrets and variables -> Actions):
-      #   MACOS_CERTIFICATE_P12       base64 of the exported .p12 certificate
-      #                               (`base64 -i DeveloperIDApplication.p12 | pbcopy`)
-      #   MACOS_CERTIFICATE_PASSWORD  password the .p12 was exported with
-      #   MACOS_SIGNING_IDENTITY      exact cert common name, e.g.
-      #                               "Developer ID Application: Your Name (TEAMID)"
-      #   APPLE_ID                   Apple ID email used for notarization
-      #   APPLE_APP_SPECIFIC_PASSWORD  app-specific password for that Apple ID
-      #                               (generate at appleid.apple.com, not the
-      #                               account password itself)
-      #   APPLE_TEAM_ID               10-character Developer Team ID
-      # Until these are configured, the steps below are skipped and the
-      # artifact is an unsigned .app (fine for local testing, but macOS
-      # Gatekeeper will block it for other users without these steps).
-      #
-      # GitHub Actions doesn't allow referencing the `secrets` context
-      # directly inside an `if:` condition (fails with "Unrecognized
-      # named-value: 'secrets'") - secrets are only usable inside `env:`/
-      # `with:` mappings. So whether signing is configured is computed once
-      # here as a step output, and every conditional step below gates on
-      # `steps.signing.outputs.enabled` instead.
-      - name: Check for signing secrets
-        id: signing
-        env:
-          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
-        run: |
-          if [ -n "$MACOS_CERTIFICATE_P12" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      # This must run before macdeployqt (next step) so the certificate is
-      # already in the keychain for macdeployqt's own -codesign pass.
-      - name: Import signing certificate
-        if: steps.signing.outputs.enabled == 'true'
-        uses: apple-actions/import-codesign-certs@v3
-        with:
-          p12-file-base64: ${{ secrets.MACOS_CERTIFICATE_P12 }}
-          p12-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-
-      # Bundles Qt frameworks into the .app (CMakeLists.txt now sets
-      # MACOSX_BUNDLE so this actually produces a bundle to deploy into,
-      # rather than a bare Unix binary) - without this, the app only runs on
-      # a machine that already has this exact Qt5 installed via Homebrew.
-      #
-      # When signing secrets are present, macdeployqt's own -codesign flag
-      # signs each embedded framework/plugin individually, in the correct
-      # inside-out order and with the hardened runtime applied to each one.
-      # Apple explicitly warns against `codesign --deep` for exactly this
-      # kind of bundle (many nested Mach-O frameworks/plugins) - it doesn't
-      # reliably apply hardened-runtime/entitlements to nested items, which
-      # is a well-known cause of notarization rejecting individual bundled
-      # Qt frameworks/plugins. Letting macdeployqt sign them itself avoids
-      # that, so the codesign step below only needs to sign the outer bundle.
+      # Copies the Qt frameworks/plugins the app links against into the
+      # bundle and rewrites the binary's load paths to point at them.
+      # Without this the .app only runs on a machine that already has this
+      # exact Homebrew Qt installed.
       - name: Bundle Qt frameworks with macdeployqt
-        env:
-          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
-        run: |
-          if [ -n "$MACOS_SIGNING_IDENTITY" ]; then
-            $(brew --prefix qt@5)/bin/macdeployqt build/Autopilot_Tools.app \
-              -codesign="$MACOS_SIGNING_IDENTITY"
-          else
-            $(brew --prefix qt@5)/bin/macdeployqt build/Autopilot_Tools.app
-          fi
+        run: $(brew --prefix qt@5)/bin/macdeployqt build/Autopilot_Tools.app -verbose=1
 
-      # Signs just the outer bundle/executable (no --deep - the embedded
-      # frameworks/plugins were already correctly signed above).
-      - name: Codesign app bundle
-        if: steps.signing.outputs.enabled == 'true'
-        env:
-          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
-        run: |
-          codesign --force --options runtime --timestamp \
-            --sign "$MACOS_SIGNING_IDENTITY" build/Autopilot_Tools.app
-          codesign --verify --deep --strict --verbose=2 build/Autopilot_Tools.app
-
-      - name: Notarize app bundle
-        if: steps.signing.outputs.enabled == 'true'
-        env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          ditto -c -k --keepParent build/Autopilot_Tools.app notarize-submission.zip
-          xcrun notarytool submit notarize-submission.zip \
-            --apple-id "$APPLE_ID" \
-            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
-            --team-id "$APPLE_TEAM_ID" \
-            --wait
-
-      - name: Staple notarization ticket
-        if: steps.signing.outputs.enabled == 'true'
-        run: |
-          xcrun stapler staple build/Autopilot_Tools.app
-          # Extra assurance beyond "notarization submitted successfully":
-          # this is the same check Gatekeeper itself performs on a user's
-          # machine, so it catches a stapled-but-still-broken bundle here in
-          # CI rather than only after a user downloads it.
-          spctl --assess --type execute --verbose=2 build/Autopilot_Tools.app
-
-      # When no paid Developer ID cert is configured, deliberately don't run
-      # any extra codesign pass here (matching PyInstaller's
-      # codesign_identity=None in the mavftp reference build) - the Xcode
-      # toolchain already ad-hoc-signs each individual binary as it links
-      # them (required for arm64 to execute at all), and macdeployqt's own
-      # unsigned pass leaves that alone. A blanket `codesign --deep` re-sign
-      # on top of that, across a bundle full of nested Qt frameworks, is
-      # exactly what our own signed path above avoids doing for a reason -
-      # it doesn't reliably apply to nested items and is a known way to
-      # produce a bundle that fails to launch. Simplest and safest is to not
-      # touch it.
+      # Ad-hoc signature (`-s -`), no Apple account required - mirroring the
+      # mavftp reference build's codesign_identity=None, which likewise
+      # ships without a Developer ID.
       #
-      # This has no effect on Gatekeeper's quarantine check either way -
-      # whoever downloads Autopilot_Tools.app (from the .zip or .dmg below)
-      # still needs to run `xattr -cr Autopilot_Tools.app` once, or use
-      # System Settings -> Privacy & Security -> "Open Anyway", before first
-      # launch. There's no way around that one-time step without paid
-      # notarization (the signed path above).
+      # macdeployqt rewrites load commands in every binary it copies, which
+      # invalidates whatever ad-hoc signature the linker originally applied.
+      # On Apple Silicon an arm64 binary with a *broken* signature is
+      # refused by the kernel outright - worse than having none - so the
+      # bundle has to be re-signed after macdeployqt runs, not before.
+      #
+      # Signed inside-out (nested frameworks/plugins first, bundle last)
+      # rather than with `--deep`, which is unreliable for nested Mach-O
+      # content and is what Apple's own docs steer away from.
+      - name: Ad-hoc codesign bundle
+        run: |
+          set -euo pipefail
+          APP="build/Autopilot_Tools.app"
+
+          # Nested Mach-O first: plugins (.dylib) and frameworks.
+          find "$APP/Contents/PlugIns" -name "*.dylib" -type f 2>/dev/null | while read -r f; do
+            codesign --force --timestamp=none --sign - "$f"
+          done
+          find "$APP/Contents/Frameworks" -name "*.dylib" -type f 2>/dev/null | while read -r f; do
+            codesign --force --timestamp=none --sign - "$f"
+          done
+          find "$APP/Contents/Frameworks" -name "*.framework" -maxdepth 1 -type d 2>/dev/null | while read -r f; do
+            codesign --force --timestamp=none --sign - "$f"
+          done
+
+          # Outer bundle last, so it seals over the now-signed contents.
+          codesign --force --timestamp=none --sign - "$APP"
+
+          # Fails the build if the bundle is internally inconsistent -
+          # catches a broken bundle here rather than on a user's Mac.
+          codesign --verify --deep --strict --verbose=2 "$APP"
 
       - name: Zip app bundle for distribution
         run: ditto -c -k --keepParent build/Autopilot_Tools.app Autopilot_Tools-macos.zip
@@ -203,26 +124,35 @@ jobs:
           name: Autopilot_Tools-macos
           path: Autopilot_Tools-macos.zip
 
-      # A DMG is the more familiar/expected distribution format on macOS
-      # (drag-to-Applications) - `|| true` because create-dmg's use of
-      # Finder/AppleScript to lay out the window is occasionally flaky on
-      # GitHub's macOS runners; the .zip above is the reliable fallback
-      # asset either way.
+      # Built with hdiutil rather than create-dmg: create-dmg drives Finder
+      # over AppleScript to lay the window out, which is unreliable on a
+      # headless CI runner and previously produced DMGs that failed to open.
+      # hdiutil is a plain command-line image builder with no such
+      # dependency. No `|| true` here either - a DMG that fails to build
+      # should fail the job loudly rather than silently upload a broken file.
       - name: Create DMG
         run: |
-          brew install create-dmg
-          create-dmg \
-            --volname "Autopilot Tools" \
-            --app-drop-link 450 185 \
-            "Autopilot_Tools-macos.dmg" \
-            "build/Autopilot_Tools.app" || true
+          set -euo pipefail
+          STAGING="dmg-staging"
+          mkdir -p "$STAGING"
+          cp -R build/Autopilot_Tools.app "$STAGING/"
+          ln -s /Applications "$STAGING/Applications"
+
+          hdiutil create \
+            -volname "Autopilot Tools" \
+            -srcfolder "$STAGING" \
+            -ov -format UDZO \
+            Autopilot_Tools-macos.dmg
+
+          # Verifies the image's checksums - catches a truncated/corrupt DMG
+          # in CI instead of leaving the user with "image not recognized".
+          hdiutil verify Autopilot_Tools-macos.dmg
 
       - name: Upload DMG
         uses: actions/upload-artifact@v4
         with:
           name: Autopilot_Tools-macos-dmg
           path: Autopilot_Tools-macos.dmg
-        continue-on-error: true
 
   windows:
     runs-on: windows-latest
