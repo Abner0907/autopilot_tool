@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QWidget>
+#include <QTableWidget>
 #include <QMap>
 #include <QVector>
 
@@ -9,8 +10,19 @@
 
 class QListWidget;
 class QListWidgetItem;
-class QTableWidget;
 class QTableWidgetItem;
+class QMimeData;
+
+// Field table that hands out the drag payload the plots accept. Overriding
+// mimeData() is the only reason for the subclass, so it needs no Q_OBJECT.
+class InspectorFieldTable : public QTableWidget
+{
+public:
+  explicit InspectorFieldTable(int rows, int columns, QWidget* parent = nullptr);
+
+protected:
+  QMimeData* mimeData(const QList<QTableWidgetItem*> items) const override;
+};
 class QLabel;
 class QComboBox;
 class QVBoxLayout;
@@ -52,27 +64,31 @@ private:
   QString selectedLabel() const;
   QString seriesDisplayName(quint32 msgid, const QString& fieldName) const;
   void removePlot(int plotIndex);
-  void refreshPlotCombos();
+  // Handles fields dropped onto a plot: each payload entry is
+  // "<msgid>\t<fieldName>".
+  void onCurvesDropped(int plotIndex, const QStringList& payload);
+  void onCurveRemoved(int plotIndex, const QString& seriesName);
 
   MavlinkInspector* _inspector;
 
   QListWidget* _messageList;
-  QTableWidget* _fieldTable;
+  InspectorFieldTable* _fieldTable;
   QLabel* _rateLabel;
 
   QVBoxLayout* _plotsColumn;
   QVector<PlotWidget*> _plots;
   QVector<QWidget*> _plotContainers;
 
-  // key: "msgid|fieldname" -> which plot it's currently routed to.
-  QMap<QString, PlottedField> _plottedFields;
+  // Every field currently being sampled into a plot. A field can be
+  // dropped onto several plots at once, so this is a flat list rather than
+  // a name->plot map (which is what the removed "Target Plot" combo
+  // implied - one destination per field).
+  QVector<PlottedField> _plottedFields;
 
   // msgid the field table was last populated for. Row count alone isn't a
   // reliable signal that the table needs rebuilding (two different
-  // messages can happen to have the same field count), which previously
-  // let a row's combo box/connection survive a message switch still bound
-  // to the old message's field - so track this explicitly and force a
-  // full rebuild whenever it changes.
+  // messages can happen to have the same field count), so track this
+  // explicitly and force a full rebuild whenever it changes.
   quint32 _fieldTableMsgid = 0;
   bool _hasFieldTableMsgid = false;
 };

@@ -47,6 +47,7 @@ add_executable(Autopilot_Tools
     app/src/mavlink_inspector.h
     app/src/plot_widget.cpp
     app/src/plot_widget.h
+    app/src/plot_render.h
     app/src/inspector_window.cpp
     app/src/inspector_window.h
     app/src/param_metadata.cpp

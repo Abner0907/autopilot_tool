@@ -1,5 +1,6 @@
 #include "ulog_plot_widget.h"
 #include "ulog_transform.h"
+#include "plot_render.h"
 
 #include <QPainter>
 #include <QMouseEvent>
@@ -373,125 +374,15 @@ void ULogPlotWidget::invalidateCurveCache()
 
 bool ULogPlotWidget::decimate(const ULogCurveData& d, const QRectF& canvas, QPolygonF& poly) const
 {
-  poly.clear();
-  if (d.x.empty())
-  {
-    return false;
-  }
-
-  // Only the samples inside the view (plus one on each side so the curve
-  // is drawn entering and leaving the canvas) are considered at all -
-  // binary search, since ULog timestamps are non-decreasing.
-  auto it0 = std::lower_bound(d.x.begin(), d.x.end(), _xMin);
-  auto it1 = std::upper_bound(d.x.begin(), d.x.end(), _xMax);
-  size_t i0 = static_cast<size_t>(it0 - d.x.begin());
-  size_t i1 = static_cast<size_t>(it1 - d.x.begin());
-  if (i0 > 0)
-  {
-    --i0;
-  }
-  if (i1 < d.x.size())
-  {
-    ++i1;
-  }
-  if (i1 <= i0)
-  {
-    return false;
-  }
-
-  const size_t count = i1 - i0;
-  const int pixels = std::max(1, static_cast<int>(canvas.width()));
-
-  // Few enough points to draw directly.
-  if (count <= static_cast<size_t>(pixels) * 2)
-  {
-    poly.reserve(static_cast<int>(count) * (_style == Steps ? 2 : 1));
-    for (size_t i = i0; i < i1; ++i)
-    {
-      const QPointF pt(xToPixel(d.x[i], canvas), yToPixel(d.y[i], canvas));
-      // Steps holds the previous value until the new sample's time, so
-      // each sample contributes a horizontal then a vertical segment.
-      if (_style == Steps && !poly.isEmpty())
-      {
-        poly.append(QPointF(pt.x(), poly.last().y()));
-      }
-      poly.append(pt);
-    }
-    return false;
-  }
-
-  // Otherwise keep only the min and max of each pixel column. This is the
-  // equivalent of Qwt's FilterPointsAggressive, and is what bounds the
-  // cost of drawing a multi-hundred-thousand-sample curve.
-  poly.reserve(pixels * 2 + 2);
-  const double xSpan = _xMax - _xMin;
-  size_t i = i0;
-  for (int px = 0; px < pixels && i < i1; ++px)
-  {
-    const double colEnd = _xMin + (px + 1) * xSpan / pixels;
-
-    double lo = std::numeric_limits<double>::max();
-    double hi = std::numeric_limits<double>::lowest();
-    bool any = false;
-    size_t firstInCol = i;
-
-    while (i < i1 && d.x[i] <= colEnd)
-    {
-      const double v = d.y[i];
-      if (std::isfinite(v))
-      {
-        lo = std::min(lo, v);
-        hi = std::max(hi, v);
-        any = true;
-      }
-      ++i;
-    }
-
-    if (!any)
-    {
-      continue;
-    }
-
-    const double xPix = xToPixel(d.x[firstInCol], canvas);
-    // Emitting min then max (a vertical segment) preserves the visual
-    // envelope of fast-changing signals instead of aliasing them away.
-    poly.append(QPointF(xPix, yToPixel(lo, canvas)));
-    if (hi != lo)
-    {
-      poly.append(QPointF(xPix, yToPixel(hi, canvas)));
-    }
-  }
-  return true;
+  return plotDecimateMinMax(
+      d.x.size(), [&](size_t i) { return d.x[i]; }, [&](size_t i) { return d.y[i]; }, _xMin, _xMax,
+      [&](double x) { return xToPixel(x, canvas); }, [&](double y) { return yToPixel(y, canvas); },
+      static_cast<int>(canvas.width()), _style == Steps, poly);
 }
 
 void ULogPlotWidget::niceTicks(double lo, double hi, int maxTicks, QVector<double>& ticks)
 {
-  ticks.clear();
-  if (!(hi > lo) || maxTicks < 2)
-  {
-    return;
-  }
-  const double raw = (hi - lo) / maxTicks;
-  const double mag = std::pow(10.0, std::floor(std::log10(raw)));
-  const double norm = raw / mag;
-  double step = mag;
-  if (norm > 5.0)
-  {
-    step = 10.0 * mag;
-  }
-  else if (norm > 2.0)
-  {
-    step = 5.0 * mag;
-  }
-  else if (norm > 1.0)
-  {
-    step = 2.0 * mag;
-  }
-  const double first = std::ceil(lo / step) * step;
-  for (double v = first; v <= hi + step * 1e-6; v += step)
-  {
-    ticks.append(v);
-  }
+  plotNiceTicks(lo, hi, maxTicks, ticks);
 }
 
 void ULogPlotWidget::paintEvent(QPaintEvent*)

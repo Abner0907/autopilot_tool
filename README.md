@@ -212,6 +212,22 @@ messages, not vehicle output).
 
 ## MAVLink Inspector
 
+The plot panes render through the same path as the ULog viewer's plots
+(`app/src/plot_render.h`), so both behave like PlotJuggler: min/max
+decimation rather than one polyline point per sample, a width-1 cosmetic
+pen and no antialiasing on dense curves (both of which keep Qt on its
+fast raster path), and "nice" 1/2/5 axis ticks. Right-clicking a plot
+offers the same **Line Style** set as PlotJuggler
+(`PlotWidgetBase::CurveStyle`) - Lines, Dots, Lines and Dots, Sticks,
+Steps - plus the rolling **Time Window** length.
+
+Curves are assigned to plots by **dragging fields from the table onto the
+plot you want them on**, the way PlotJuggler does it, rather than by a
+per-row "target plot" selector. Select one or more numeric fields, drag
+them onto any plot pane, and they start graphing there; the same field
+can be dropped onto several plots at once. Curves come off again through
+the plot's right-click menu (**Remove Curve** / **Remove All Curves**).
+
 The "MAVLink Inspector..." button in the top row opens a separate window
 for browsing *any* MAVLink message type and plotting its numeric fields
 live, modeled on `MAVLinkInspectorController`/`QGCMAVLinkMessage` in

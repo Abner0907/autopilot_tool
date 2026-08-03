@@ -1,6 +1,7 @@
 #include "inspector_window.h"
 
-#include <QComboBox>
+#include <QMimeData>
+#include <QDrag>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -16,11 +17,39 @@ namespace
 {
 constexpr int kSampleIntervalMs = 200;
 
-QString fieldKey(quint32 msgid, const QString& fieldName)
-{
-  return QString("%1|%2").arg(msgid).arg(fieldName);
-}
 }  // namespace
+
+InspectorFieldTable::InspectorFieldTable(int rows, int columns, QWidget* parent)
+  : QTableWidget(rows, columns, parent)
+{
+}
+
+QMimeData* InspectorFieldTable::mimeData(const QList<QTableWidgetItem*> items) const
+{
+  // Each plottable row carries "<msgid>\t<fieldName>" in Qt::UserRole;
+  // rows for non-numeric fields carry nothing and are skipped.
+  QStringList payload;
+  for (QTableWidgetItem* item : items)
+  {
+    if (item->column() != 0)
+    {
+      continue;  // a row selection yields one item per column
+    }
+    const QString entry = item->data(Qt::UserRole).toString();
+    if (!entry.isEmpty() && !payload.contains(entry))
+    {
+      payload.append(entry);
+    }
+  }
+  if (payload.isEmpty())
+  {
+    return nullptr;
+  }
+
+  auto* mime = new QMimeData;
+  mime->setData(inspectorCurveMimeType(), payload.join('\n').toUtf8());
+  return mime;
+}
 
 InspectorWindow::InspectorWindow(MavlinkInspector* inspector, QWidget* parent)
   : QWidget(parent), _inspector(inspector)
@@ -50,16 +79,23 @@ InspectorWindow::InspectorWindow(MavlinkInspector* inspector, QWidget* parent)
   auto* middlePane = new QWidget(splitter);
   auto* middleColumn = new QVBoxLayout(middlePane);
   middleColumn->addWidget(new QLabel("Fields (check to plot):", middlePane));
-  _fieldTable = new QTableWidget(0, 3, middlePane);
-  _fieldTable->setHorizontalHeaderLabels({ "Field", "Value", "Target Plot" });
-  _fieldTable->horizontalHeader()->setStretchLastSection(false);
+  _fieldTable = new InspectorFieldTable(0, 2, middlePane);
+  _fieldTable->setHorizontalHeaderLabels({ "Field", "Value" });
+  _fieldTable->horizontalHeader()->setStretchLastSection(true);
   _fieldTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-  _fieldTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Fixed);
-  _fieldTable->horizontalHeader()->resizeSection(2, 110);
+  // Drag-to-plot replaces the old per-row "Target Plot" combo: which plot
+  // a field goes to is decided by where it is dropped, as in PlotJuggler.
+  _fieldTable->setDragEnabled(true);
+  _fieldTable->setDragDropMode(QAbstractItemView::DragOnly);
+  _fieldTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+  _fieldTable->setSelectionMode(QAbstractItemView::ExtendedSelection);
   _fieldTable->verticalHeader()->setVisible(false);
   _fieldTable->verticalHeader()->setDefaultSectionSize(30);
   _fieldTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
   middleColumn->addWidget(_fieldTable);
+  middleColumn->addWidget(new QLabel("Drag fields onto a plot to graph them.\n"
+                                      "Right-click a plot to remove curves.",
+                                      middlePane));
   splitter->addWidget(middlePane);
 
   // Right pane: a stack of independent plot panels, each with its own
@@ -125,8 +161,12 @@ void InspectorWindow::addPlot()
   connect(removeButton, &QPushButton::clicked, this, [this, container]() {
     removePlot(_plotContainers.indexOf(container));
   });
-
-  refreshPlotCombos();
+  connect(plot, &PlotWidget::curvesDropped, this, [this, plot](const QStringList& payload) {
+    onCurvesDropped(_plots.indexOf(plot), payload);
+  });
+  connect(plot, &PlotWidget::curveRemovedByUser, this, [this, plot](const QString& name) {
+    onCurveRemoved(_plots.indexOf(plot), name);
+  });
 }
 
 void InspectorWindow::removePlot(int plotIndex)
@@ -167,26 +207,64 @@ void InspectorWindow::removePlot(int plotIndex)
   }
 
   refreshFieldTable();
-  refreshPlotCombos();
 }
 
-void InspectorWindow::refreshPlotCombos()
+void InspectorWindow::onCurvesDropped(int plotIndex, const QStringList& payload)
 {
-  for (int row = 0; row < _fieldTable->rowCount(); ++row)
+  if (plotIndex < 0 || plotIndex >= _plots.size())
   {
-    auto* combo = qobject_cast<QComboBox*>(_fieldTable->cellWidget(row, 2));
-    if (!combo)
+    return;
+  }
+
+  for (const QString& entry : payload)
+  {
+    const int tab = entry.indexOf('\t');
+    if (tab <= 0)
     {
       continue;
     }
-    const int previousIndex = combo->currentIndex();
-    const QSignalBlocker blocker(combo);
-    combo->clear();
-    for (int i = 0; i < _plots.size(); ++i)
+    bool ok = false;
+    const quint32 msgid = entry.left(tab).toUInt(&ok);
+    if (!ok)
     {
-      combo->addItem(QString("Plot %1").arg(i + 1));
+      continue;
     }
-    combo->setCurrentIndex(qBound(0, previousIndex, _plots.size() - 1));
+    const QString fieldName = entry.mid(tab + 1);
+    const QString series = seriesDisplayName(msgid, fieldName);
+
+    // Already on this plot? Dropping again is a no-op rather than a
+    // duplicate series.
+    bool exists = false;
+    for (const PlottedField& p : _plottedFields)
+    {
+      if (p.plotIndex == plotIndex && p.msgid == msgid && p.fieldName == fieldName)
+      {
+        exists = true;
+        break;
+      }
+    }
+    if (exists)
+    {
+      continue;
+    }
+
+    _plots[plotIndex]->addSeries(series);
+    _plottedFields.append(PlottedField{ msgid, fieldName, plotIndex });
+  }
+}
+
+void InspectorWindow::onCurveRemoved(int plotIndex, const QString& seriesName)
+{
+  for (auto it = _plottedFields.begin(); it != _plottedFields.end();)
+  {
+    if (it->plotIndex == plotIndex && seriesDisplayName(it->msgid, it->fieldName) == seriesName)
+    {
+      it = _plottedFields.erase(it);
+    }
+    else
+    {
+      ++it;
+    }
   }
 }
 
@@ -241,44 +319,6 @@ void InspectorWindow::onMessageSelectionChanged()
 {
   refreshFieldTable();
   refreshRatesDisplay();
-
-  // Rebind the checkbox/combo handlers for the newly-selected message's
-  // msgid. Only done on selection change (not on every periodic
-  // refreshFieldTable() tick) since it's the same handler logic each time,
-  // just closing over a different msgid.
-  const quint32 msgid = _inspector->msgidForLabel(selectedLabel());
-  disconnect(_fieldTable, &QTableWidget::itemChanged, this, nullptr);
-  connect(_fieldTable, &QTableWidget::itemChanged, this, [this, msgid](QTableWidgetItem* item) {
-    if (item->column() != 0 || !(item->flags() & Qt::ItemIsUserCheckable))
-    {
-      return;
-    }
-    const QString name = item->text();
-    const QString key = fieldKey(msgid, name);
-    auto* combo = qobject_cast<QComboBox*>(_fieldTable->cellWidget(item->row(), 2));
-    const int plotIndex = combo ? combo->currentIndex() : 0;
-
-    if (item->checkState() == Qt::Checked)
-    {
-      _plottedFields.insert(key, PlottedField{ msgid, name, plotIndex });
-      if (plotIndex >= 0 && plotIndex < _plots.size())
-      {
-        _plots[plotIndex]->addSeries(seriesDisplayName(msgid, name));
-      }
-    }
-    else
-    {
-      auto it = _plottedFields.find(key);
-      if (it != _plottedFields.end())
-      {
-        if (it->plotIndex >= 0 && it->plotIndex < _plots.size())
-        {
-          _plots[it->plotIndex]->removeSeries(seriesDisplayName(msgid, name));
-        }
-        _plottedFields.erase(it);
-      }
-    }
-  });
 }
 
 void InspectorWindow::refreshFieldTable()
@@ -299,10 +339,8 @@ void InspectorWindow::refreshFieldTable()
   if (messageChanged)
   {
     // A different message than last time: row 0 (say) previously held some
-    // other message's field, complete with a combo box whose click handler
-    // closure still captures that old field's name/msgid. Reusing it here
-    // would silently do nothing sensible when the user tries to retarget
-    // it, so wipe the table and rebuild every row/widget from scratch.
+    // other message's field, so wipe the table rather than reuse rows that
+    // still carry the old message's drag payload.
     _fieldTable->setRowCount(0);
     _fieldTableMsgid = msgid;
     _hasFieldTableMsgid = true;
@@ -316,19 +354,28 @@ void InspectorWindow::refreshFieldTable()
   for (int row = 0; row < fields.size(); ++row)
   {
     const MavlinkInspector::Field& field = fields.at(row);
-    const QString key = fieldKey(msgid, field.name);
 
     auto* nameItem = _fieldTable->item(row, 0);
     if (!nameItem)
     {
       nameItem = new QTableWidgetItem();
-      if (field.isNumeric)
-      {
-        nameItem->setFlags(nameItem->flags() | Qt::ItemIsUserCheckable);
-      }
+      nameItem->setFlags(nameItem->flags() & ~Qt::ItemIsEditable);
       _fieldTable->setItem(row, 0, nameItem);
     }
     nameItem->setText(field.name);
+
+    // Only numeric fields can be plotted, so only they are draggable; the
+    // payload the plots receive is carried on the row itself.
+    if (field.isNumeric)
+    {
+      nameItem->setFlags(nameItem->flags() | Qt::ItemIsDragEnabled);
+      nameItem->setData(Qt::UserRole, QString("%1\t%2").arg(msgid).arg(field.name));
+    }
+    else
+    {
+      nameItem->setFlags(nameItem->flags() & ~Qt::ItemIsDragEnabled);
+      nameItem->setData(Qt::UserRole, QVariant());
+    }
 
     auto* valueItem = _fieldTable->item(row, 1);
     if (!valueItem)
@@ -338,59 +385,13 @@ void InspectorWindow::refreshFieldTable()
       _fieldTable->setItem(row, 1, valueItem);
     }
     valueItem->setText(field.displayValue);
-
-    if (field.isNumeric)
-    {
-      auto it = _plottedFields.constFind(key);
-      const bool checked = it != _plottedFields.constEnd();
-      nameItem->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
-
-      auto* combo = qobject_cast<QComboBox*>(_fieldTable->cellWidget(row, 2));
-      if (!combo)
-      {
-        combo = new QComboBox(_fieldTable);
-        // A plain combo blends into the table and is easy to miss - give
-        // it a visible border/background so it reads as an interactive
-        // control at a glance.
-        combo->setStyleSheet(
-            "QComboBox { border: 1px solid #1565c0; border-radius: 3px; padding: 2px 4px; background: #e3f2fd; }");
-        for (int i = 0; i < _plots.size(); ++i)
-        {
-          combo->addItem(QString("Plot %1").arg(i + 1));
-        }
-        _fieldTable->setCellWidget(row, 2, combo);
-        connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, msgid, field](int newIndex) {
-          const QString k = fieldKey(msgid, field.name);
-          auto plottedIt = _plottedFields.find(k);
-          if (plottedIt == _plottedFields.end())
-          {
-            return;  // not currently checked - combo choice takes effect next time it's checked
-          }
-          const int oldIndex = plottedIt->plotIndex;
-          if (oldIndex == newIndex || oldIndex < 0 || oldIndex >= _plots.size())
-          {
-            plottedIt->plotIndex = newIndex;
-            return;
-          }
-          _plots[oldIndex]->removeSeries(seriesDisplayName(msgid, field.name));
-          plottedIt->plotIndex = newIndex;
-          if (newIndex >= 0 && newIndex < _plots.size())
-          {
-            _plots[newIndex]->addSeries(seriesDisplayName(msgid, field.name));
-          }
-        });
-      }
-      const QSignalBlocker comboBlocker(combo);
-      combo->setCurrentIndex(checked ? qBound(0, it->plotIndex, _plots.size() - 1) : combo->currentIndex());
-    }
   }
 }
 
 void InspectorWindow::sampleCheckedFields()
 {
-  for (auto it = _plottedFields.constBegin(); it != _plottedFields.constEnd(); ++it)
+  for (const PlottedField& plotted : _plottedFields)
   {
-    const PlottedField& plotted = it.value();
     if (plotted.plotIndex < 0 || plotted.plotIndex >= _plots.size())
     {
       continue;
