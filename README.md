@@ -50,7 +50,7 @@ reading.
 
 ## Build
 
-Builds on Ubuntu/Linux, Windows, and macOS.
+Builds on Ubuntu/Linux, Windows, macOS, and Android (Qt 6).
 
 ### Ubuntu
 
@@ -77,6 +77,21 @@ Qt-enabled command prompt:
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ```
+
+### Android
+
+Use Qt 6.6.1 for Android (`android_arm64_v8a`), Android SDK platform 34, and
+Android NDK r25b (`25.2.9519653`). Configure with the Android Qt kit's
+`qt-cmake` wrapper, then build its `apk` target:
+
+```sh
+<Qt>/6.6.1/android_arm64_v8a/bin/qt-cmake -S . -B build-android -G Ninja -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-android --target apk --parallel
+```
+
+The resulting debug APK is under `build-android/android-build/`. It supports
+the UDP connection mode; serial-port availability depends on the Android
+device and its USB permissions.
 
 ## Run
 
@@ -431,8 +446,8 @@ these took a 6-curve / 700k-sample view from ~46 ms to ~1.4 ms per frame.
 
 ## CI
 
-GitHub Actions (`.github/workflows/build.yml`) builds Ubuntu, Windows, and
-macOS binaries on every push/PR.
+GitHub Actions (`.github/workflows/build.yml`) builds Ubuntu, Windows, macOS,
+and an Android arm64-v8a debug APK on every push/PR.
 
 ## Third-party
 

@@ -213,12 +213,70 @@ jobs:
           name: Autopilot_Tools-windows-${{ matrix.label }}
           path: Autopilot_Tools-windows-${{ matrix.label }}.zip
 
+  android:
+    # Qt 6.6 was built with Android NDK r25b.  Keeping that NDK version
+    # avoids ABI/symbol mismatches when linking against Qt's prebuilt Android
+    # libraries.  arm64-v8a covers current 64-bit Android devices.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK and NDK components
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;25.2.9519653"
+
+      # install-qt-action installs the matching desktop Qt host tools along
+      # with this Android target kit, and sets QT_HOST_PATH accordingly.
+      - name: Install Qt for Android
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.6.1"
+          host: linux
+          target: android
+          arch: android_arm64_v8a
+          modules: qtserialport
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_TOOLCHAIN_FILE="$QT_ROOT_DIR/lib/cmake/Qt6/qt.toolchain.cmake" \
+            -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
+            -DCMAKE_ANDROID_NDK="$ANDROID_SDK_ROOT/ndk/25.2.9519653"
+
+      # The Qt 6 Android target provides `apk`, which invokes
+      # androiddeployqt/Gradle and creates an installable debug APK.
+      - name: Build APK
+        run: cmake --build build --target apk --parallel
+
+      - name: Collect APK
+        run: |
+          apk_path=$(find build -type f -name "*.apk" | head -n 1)
+          test -n "$apk_path"
+          cp "$apk_path" Autopilot_Tools-android-arm64-v8a-debug.apk
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Autopilot_Tools-android-arm64-v8a
+          path: Autopilot_Tools-android-arm64-v8a-debug.apk
+
   # Publishes a proper GitHub Release (Releases page, not just a CI-run
   # artifact that requires being logged in to download) whenever a version
   # tag (v1.0.0, v2.3.1, ...) is pushed - `git tag v1.0.0 && git push origin
   # v1.0.0` is what triggers this.
   release:
-    needs: [ubuntu, macos, windows]
+    needs: [ubuntu, macos, windows, android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     # Needed to create the release itself - many repos/orgs now default
@@ -244,5 +302,6 @@ jobs:
             artifacts/Autopilot_Tools-macos-dmg/*
             artifacts/Autopilot_Tools-windows-qt5/*
             artifacts/Autopilot_Tools-windows-qt6/*
+            artifacts/Autopilot_Tools-android-arm64-v8a/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -25,7 +25,7 @@ endif()
 find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets Network SerialPort)
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets Network SerialPort)
 
-add_executable(Autopilot_Tools
+set(AUTOPILOT_TOOLS_SOURCES
     app/src/main.cpp
     app/src/mainwindow.cpp
     app/src/mainwindow.h
@@ -94,6 +94,24 @@ add_executable(Autopilot_Tools
     app/src/mavlink_receiver.h
     resources/resources.qrc
 )
+
+# qt_add_executable() creates the Android module library and deployment
+# metadata needed to produce an APK. Qt 5 does not provide that helper, so
+# retain add_executable() for the existing Qt 5 desktop builds.
+if(QT_VERSION_MAJOR GREATER_EQUAL 6)
+    qt_add_executable(Autopilot_Tools ${AUTOPILOT_TOOLS_SOURCES})
+else()
+    add_executable(Autopilot_Tools ${AUTOPILOT_TOOLS_SOURCES})
+endif()
+
+if(ANDROID)
+    # These properties are supported by Qt 6.6 and are consumed by
+    # androiddeployqt when it produces the APK.
+    set_target_properties(Autopilot_Tools PROPERTIES
+        QT_ANDROID_VERSION_CODE 1
+        QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
+    )
+endif()
 
 if(WIN32)
     target_sources(Autopilot_Tools PRIVATE resources/win_icon.rc)
