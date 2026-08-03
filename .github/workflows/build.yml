@@ -239,7 +239,11 @@ jobs:
             "platform-tools" \
             "ndk;25.2.9519653"
 
-          rm -rf "$ANDROID_SDK_ROOT/platforms/android-36-ext19"
+          # Keep only android-34; androiddeployqt picks the highest available
+          # API level, and the runner ships newer platforms whose android.jar
+          # files are incompatible with AGP 7.4.1.
+          find "$ANDROID_SDK_ROOT/platforms" -maxdepth 1 -mindepth 1 \
+            ! -name "android-34" -exec rm -rf {} +
 
           echo "Installed Android platforms:"
           ls -1 "$ANDROID_SDK_ROOT/platforms"
