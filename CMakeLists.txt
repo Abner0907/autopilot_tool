@@ -156,6 +156,7 @@ if(APPLE)
 endif()
 
 target_include_directories(Autopilot_Tools PRIVATE
+    ${CMAKE_SOURCE_DIR}/app/include
     ${CMAKE_SOURCE_DIR}/third_party/mavlink
     ${CMAKE_SOURCE_DIR}/third_party/mavlink/common
     ${CMAKE_SOURCE_DIR}/app/src

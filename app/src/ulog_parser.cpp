@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cmath>
+#include "math_constants.h"
 #include <functional>
 #include <limits>
 
@@ -63,7 +64,7 @@ RPY quaternionToRPY(double w, double x, double y, double z)
   rpy.roll = std::atan2(sinr_cosp, cosr_cosp);
 
   const double sinp = 2 * (w * y - z * x);
-  rpy.pitch = (std::abs(sinp) >= 1) ? std::copysign(M_PI_2, sinp) : std::asin(sinp);
+  rpy.pitch = (std::abs(sinp) >= 1) ? std::copysign(HALF_PI, sinp) : std::asin(sinp);
 
   const double siny_cosp = 2 * (w * z + x * y);
   const double cosy_cosp = 1 - 2 * (y * y + z * z);

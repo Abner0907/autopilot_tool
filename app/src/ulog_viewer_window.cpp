@@ -2,6 +2,7 @@
 #include "ulog_plot_grid.h"
 #include "ulog_plot_tabs.h"
 #include "ulog_map_widget.h"
+#include "math_constants.h"
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -908,9 +909,9 @@ void ULogViewerWindow::populateTrajectory()
   for (int i = 1; i < track.size(); ++i)
   {
     // Equirectangular approximation - plenty for a flight-sized path.
-    const double meanLat = (track[i].lat + track[i - 1].lat) / 2.0 * M_PI / 180.0;
-    const double dLat = (track[i].lat - track[i - 1].lat) * M_PI / 180.0;
-    const double dLon = (track[i].lon - track[i - 1].lon) * M_PI / 180.0 * std::cos(meanLat);
+    const double meanLat = (track[i].lat + track[i - 1].lat) / 2.0 * PI / 180.0;
+    const double dLat = (track[i].lat - track[i - 1].lat) * PI / 180.0;
+    const double dLon = (track[i].lon - track[i - 1].lon) * PI / 180.0 * std::cos(meanLat);
     distanceKm += 6371.0 * std::sqrt(dLat * dLat + dLon * dLon);
     altMin = std::min(altMin, track[i].altMeters);
     altMax = std::max(altMax, track[i].altMeters);
