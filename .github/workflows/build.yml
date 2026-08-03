@@ -3,6 +3,7 @@ name: Build
 on:
   push:
     branches: [master]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -174,6 +175,25 @@ jobs:
           # CI rather than only after a user downloads it.
           spctl --assess --type execute --verbose=2 build/Autopilot_Tools.app
 
+      # When no paid Developer ID cert is configured, deliberately don't run
+      # any extra codesign pass here (matching PyInstaller's
+      # codesign_identity=None in the mavftp reference build) - the Xcode
+      # toolchain already ad-hoc-signs each individual binary as it links
+      # them (required for arm64 to execute at all), and macdeployqt's own
+      # unsigned pass leaves that alone. A blanket `codesign --deep` re-sign
+      # on top of that, across a bundle full of nested Qt frameworks, is
+      # exactly what our own signed path above avoids doing for a reason -
+      # it doesn't reliably apply to nested items and is a known way to
+      # produce a bundle that fails to launch. Simplest and safest is to not
+      # touch it.
+      #
+      # This has no effect on Gatekeeper's quarantine check either way -
+      # whoever downloads Autopilot_Tools.app (from the .zip or .dmg below)
+      # still needs to run `xattr -cr Autopilot_Tools.app` once, or use
+      # System Settings -> Privacy & Security -> "Open Anyway", before first
+      # launch. There's no way around that one-time step without paid
+      # notarization (the signed path above).
+
       - name: Zip app bundle for distribution
         run: ditto -c -k --keepParent build/Autopilot_Tools.app Autopilot_Tools-macos.zip
 
@@ -182,6 +202,27 @@ jobs:
         with:
           name: Autopilot_Tools-macos
           path: Autopilot_Tools-macos.zip
+
+      # A DMG is the more familiar/expected distribution format on macOS
+      # (drag-to-Applications) - `|| true` because create-dmg's use of
+      # Finder/AppleScript to lay out the window is occasionally flaky on
+      # GitHub's macOS runners; the .zip above is the reliable fallback
+      # asset either way.
+      - name: Create DMG
+        run: |
+          brew install create-dmg
+          create-dmg \
+            --volname "Autopilot Tools" \
+            --app-drop-link 450 185 \
+            "Autopilot_Tools-macos.dmg" \
+            "build/Autopilot_Tools.app" || true
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: Autopilot_Tools-macos-dmg
+          path: Autopilot_Tools-macos.dmg
+        continue-on-error: true
 
   windows:
     runs-on: windows-latest
@@ -230,8 +271,48 @@ jobs:
       - name: Deploy Qt runtime
         run: windeployqt --release --compiler-runtime build\Release\Autopilot_Tools.exe
 
+      # A single zip (rather than the raw build\Release\ folder) so it's a
+      # proper one-file downloadable asset for both the workflow artifact
+      # and, on a tagged push, the GitHub Release.
+      - name: Zip build for distribution
+        run: Compress-Archive -Path build\Release\* -DestinationPath Autopilot_Tools-windows-${{ matrix.label }}.zip
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: Autopilot_Tools-windows-${{ matrix.label }}
-          path: build\
+          path: Autopilot_Tools-windows-${{ matrix.label }}.zip
+
+  # Publishes a proper GitHub Release (Releases page, not just a CI-run
+  # artifact that requires being logged in to download) whenever a version
+  # tag (v1.0.0, v2.3.1, ...) is pushed - `git tag v1.0.0 && git push origin
+  # v1.0.0` is what triggers this.
+  release:
+    needs: [ubuntu, macos, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    # Needed to create the release itself - many repos/orgs now default
+    # GITHUB_TOKEN to read-only, which would otherwise fail this with 403.
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Create release
+        uses: softprops/action-gh-release@v1
+        with:
+          # The DMG is best-effort (see the macOS job's "Create DMG" step) -
+          # don't fail the whole release if that glob ends up matching
+          # nothing.
+          fail_on_unmatched_files: false
+          files: |
+            artifacts/Autopilot_Tools-ubuntu/*
+            artifacts/Autopilot_Tools-macos/*
+            artifacts/Autopilot_Tools-macos-dmg/*
+            artifacts/Autopilot_Tools-windows-qt5/*
+            artifacts/Autopilot_Tools-windows-qt6/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
