@@ -24,7 +24,11 @@ InspectorFieldTable::InspectorFieldTable(int rows, int columns, QWidget* parent)
 {
 }
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+QMimeData* InspectorFieldTable::mimeData(const QList<QTableWidgetItem*>& items) const
+#else
 QMimeData* InspectorFieldTable::mimeData(const QList<QTableWidgetItem*> items) const
+#endif
 {
   // Each plottable row carries "<msgid>\t<fieldName>" in Qt::UserRole;
   // rows for non-numeric fields carry nothing and are skipped.

@@ -27,7 +27,11 @@ public:
   explicit ULogCurveTree(QWidget* parent = nullptr);
 
 protected:
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+  QMimeData* mimeData(const QList<QTreeWidgetItem*>& items) const override;
+#else
   QMimeData* mimeData(const QList<QTreeWidgetItem*> items) const override;
+#endif
   // A right-button drag of exactly two curves builds an XY plot instead of
   // adding two time curves - PlotJuggler's _newX_modifier path in
   // curvelist_view.cpp.

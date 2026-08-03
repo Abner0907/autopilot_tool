@@ -144,7 +144,11 @@ void ULogCurveTree::startDrag(Qt::DropActions supportedActions)
   drag->exec(Qt::CopyAction);
 }
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+QMimeData* ULogCurveTree::mimeData(const QList<QTreeWidgetItem*>& items) const
+#else
 QMimeData* ULogCurveTree::mimeData(const QList<QTreeWidgetItem*> items) const
+#endif
 {
   QStringList names;
   for (QTreeWidgetItem* item : items)

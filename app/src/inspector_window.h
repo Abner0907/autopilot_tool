@@ -21,7 +21,11 @@ public:
   explicit InspectorFieldTable(int rows, int columns, QWidget* parent = nullptr);
 
 protected:
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+  QMimeData* mimeData(const QList<QTableWidgetItem*>& items) const override;
+#else
   QMimeData* mimeData(const QList<QTableWidgetItem*> items) const override;
+#endif
 };
 class QLabel;
 class QComboBox;
