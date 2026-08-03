@@ -8,6 +8,7 @@
 
 #include "ulog_parser.h"
 #include "ulog_plot_widget.h"
+#include "ulog_map_widget.h"
 
 class QTableWidget;
 class QLabel;
@@ -15,6 +16,7 @@ class QLineEdit;
 class QPushButton;
 class ULogPlotGrid;
 class ULogPlotTabs;
+class QComboBox;
 
 // Curve tree that hands out the drag payload the plots accept. Overriding
 // mimeData() is the whole reason for the subclass, so it deliberately has
@@ -61,12 +63,16 @@ private slots:
   void onCurveActivated(QTreeWidgetItem* item, int column);
   void onSaveLayoutClicked();
   void onLoadLayoutClicked();
+  void onMapSourceChanged(int index);
 
 private:
   void loadFile(const QString& path);
   void populateCurveTree();
   void populateInfo();
   void populateLogs();
+  // Builds the flight path from vehicle_gps_position, keeping only fixes
+  // with fix_type >= 3 (3D fix) - anything less has no usable position.
+  void populateTrajectory();
   void applyLogFilter(const QString& text);
   void addCurvesToPlot(ULogPlotWidget* plot, const QStringList& curveNames);
   void addXYCurveToPlot(ULogPlotWidget* plot, const QStringList& curveNames);
@@ -89,6 +95,10 @@ private:
 
   QLineEdit* _logSearch;
   QTableWidget* _logTable;
+
+  ULogMapWidget* _map;
+  QComboBox* _mapSourceCombo;
+  QLabel* _trackInfoLabel;
 
   std::unique_ptr<ULogParser> _parser;
   std::vector<char> _fileBytes;

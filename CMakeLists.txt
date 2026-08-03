@@ -69,6 +69,8 @@ add_executable(Autopilot_Tools
     app/src/ulog_transform_spec.h
     app/src/ulog_plot_tabs.cpp
     app/src/ulog_plot_tabs.h
+    app/src/ulog_map_widget.cpp
+    app/src/ulog_map_widget.h
     app/src/firmware_board_info.cpp
     app/src/firmware_board_info.h
     app/src/firmware_image.cpp

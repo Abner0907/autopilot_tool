@@ -383,6 +383,28 @@ PlotJuggler's `DataLoadULog` plugin
     JSON here avoids a dependency on the Qt XML module). Curve names are
     resolved against whatever log is currently open, so a layout can be
     reused across flights; names absent from the new log are skipped.
+- **Trajectory** - the flight path drawn over a map, built from
+  `vehicle_gps_position`. Only fixes with `fix_type >= 3` (a 3D fix) are
+  used; anything below that has no trustworthy position, and "valid"
+  fixes sitting at exactly 0/0 (an uninitialised receiver) are dropped
+  too. The header shows the kept/rejected counts, ground distance and
+  altitude range; the start and end of the track are marked green and
+  red. Drag to pan, wheel to zoom, **Zoom to Track** to reframe.
+
+  The **Map** selector offers Google (Hybrid/Normal/Satellite) and AMap /
+  Gaode (Hybrid/Normal/Satellite) - the same tile sources
+  `mavftp_gui.py`'s map view uses. Tiles are ordinary XYZ raster requests
+  through `QNetworkAccessManager`, so this needs no QtWebEngine, no map
+  SDK and no API key, and the widget is painted with `QPainter` like the
+  rest of the app. With no network the track still renders over an empty
+  tile grid.
+
+  One correctness detail: Google serves WGS-84 tiles while AMap serves
+  **GCJ-02** ("Mars coordinates"). PX4 logs WGS-84, so the track is run
+  through a WGS-84 → GCJ-02 shift when an AMap source is selected -
+  without it the path sits a few hundred metres off the roads inside
+  China (~556 m in Beijing). Outside China GCJ-02 equals WGS-84 and the
+  conversion is a no-op.
 - **Info** - the file's `INFO` key/value properties (build tag, hardware
   and firmware version, vehicle UUID, ...).
 - **Message Logs** - the `LOGGING` messages recorded during the flight

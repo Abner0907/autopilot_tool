@@ -1,6 +1,7 @@
 #include "ulog_viewer_window.h"
 #include "ulog_plot_grid.h"
 #include "ulog_plot_tabs.h"
+#include "ulog_map_widget.h"
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -20,6 +21,7 @@
 #include <QSignalBlocker>
 #include <QApplication>
 #include <QMouseEvent>
+#include <QComboBox>
 #include <QDrag>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -282,6 +284,33 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
 
   tabs->addTab(plotTab, "Plot");
 
+  // --- Trajectory tab -----------------------------------------------
+  auto* mapTab = new QWidget(tabs);
+  auto* mapLayout = new QVBoxLayout(mapTab);
+
+  auto* mapToolbar = new QHBoxLayout;
+  mapToolbar->addWidget(new QLabel("Map:", mapTab));
+  _mapSourceCombo = new QComboBox(mapTab);
+  for (int i = ULogMapWidget::GoogleHybrid; i <= ULogMapWidget::AMapSatellite; ++i)
+  {
+    _mapSourceCombo->addItem(ULogMapWidget::mapSourceName(static_cast<ULogMapWidget::MapSource>(i)), i);
+  }
+  connect(_mapSourceCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+          &ULogViewerWindow::onMapSourceChanged);
+  mapToolbar->addWidget(_mapSourceCombo);
+
+  auto* fitTrackButton = new QPushButton("Zoom to Track", mapTab);
+  connect(fitTrackButton, &QPushButton::clicked, this, [this]() { _map->zoomToTrack(); });
+  mapToolbar->addWidget(fitTrackButton);
+
+  _trackInfoLabel = new QLabel("No GPS track loaded.", mapTab);
+  mapToolbar->addWidget(_trackInfoLabel, /*stretch=*/1);
+  mapLayout->addLayout(mapToolbar);
+
+  _map = new ULogMapWidget(mapTab);
+  mapLayout->addWidget(_map, /*stretch=*/1);
+  tabs->addTab(mapTab, "Trajectory");
+
   // --- Info tab -----------------------------------------------------
   auto* infoTab = new QWidget(tabs);
   auto* infoTabLayout = new QVBoxLayout(infoTab);
@@ -346,6 +375,8 @@ void ULogViewerWindow::loadFile(const QString& path)
   _curveTree->clear();
   _infoTable->setRowCount(0);
   _logTable->setRowCount(0);
+  _map->clearTrack();
+  _trackInfoLabel->setText("No GPS track loaded.");
 
   try
   {
@@ -387,6 +418,7 @@ void ULogViewerWindow::loadFile(const QString& path)
   populateCurveTree();
   populateInfo();
   populateLogs();
+  populateTrajectory();
 
   QApplication::restoreOverrideCursor();
 }
@@ -790,6 +822,107 @@ void ULogViewerWindow::populateLogs()
     messageItem->setFlags(messageItem->flags() & ~Qt::ItemIsEditable);
     _logTable->setItem(row, kLogColumnMessage, messageItem);
   }
+}
+
+void ULogViewerWindow::onMapSourceChanged(int index)
+{
+  if (index < 0)
+  {
+    return;
+  }
+  _map->setMapSource(static_cast<ULogMapWidget::MapSource>(_mapSourceCombo->itemData(index).toInt()));
+}
+
+void ULogViewerWindow::populateTrajectory()
+{
+  if (!_parser)
+  {
+    return;
+  }
+
+  const auto tsIt = _parser->timeseries().find("vehicle_gps_position");
+  if (tsIt == _parser->timeseries().end())
+  {
+    _trackInfoLabel->setText("This log has no vehicle_gps_position topic.");
+    return;
+  }
+  const ULogParser::Timeseries& ts = tsIt->second;
+
+  const std::vector<double>* lat = nullptr;
+  const std::vector<double>* lon = nullptr;
+  const std::vector<double>* alt = nullptr;
+  const std::vector<double>* fix = nullptr;
+  for (const auto& column : ts.data)
+  {
+    if (column.first == "/lat") lat = &column.second;
+    else if (column.first == "/lon") lon = &column.second;
+    else if (column.first == "/alt") alt = &column.second;
+    else if (column.first == "/fix_type") fix = &column.second;
+  }
+  if (!lat || !lon || !fix)
+  {
+    _trackInfoLabel->setText("vehicle_gps_position is missing lat/lon/fix_type.");
+    return;
+  }
+
+  QVector<ULogGpsFix> track;
+  size_t count = std::min({ lat->size(), lon->size(), fix->size(), ts.timestamps.size() });
+  track.reserve(static_cast<int>(count));
+
+  int rejected = 0;
+  for (size_t i = 0; i < count; ++i)
+  {
+    // fix_type >= 3 is a 3D fix; 0-2 (no fix / dead reckoning / 2D) have
+    // no trustworthy position to draw.
+    if ((*fix)[i] < 3.0)
+    {
+      ++rejected;
+      continue;
+    }
+    ULogGpsFix f;
+    // PX4 logs lat/lon as int32 in 1e-7 degrees and alt as int32 mm.
+    f.lat = (*lat)[i] * 1e-7;
+    f.lon = (*lon)[i] * 1e-7;
+    f.altMeters = (alt && i < alt->size()) ? (*alt)[i] * 1e-3 : 0.0;
+    f.timeSec = (static_cast<double>(ts.timestamps[i]) - _logStartUsec) / 1e6;
+
+    // A "valid" fix at exactly 0/0 is the null island artefact of an
+    // uninitialised receiver, not a real position.
+    if (std::abs(f.lat) < 1e-9 && std::abs(f.lon) < 1e-9)
+    {
+      ++rejected;
+      continue;
+    }
+    track.append(f);
+  }
+
+  if (track.isEmpty())
+  {
+    _trackInfoLabel->setText(QString("No 3D fixes in this log (%1 samples, all below fix_type 3).").arg(count));
+    return;
+  }
+
+  double distanceKm = 0.0;
+  double altMin = track.first().altMeters;
+  double altMax = altMin;
+  for (int i = 1; i < track.size(); ++i)
+  {
+    // Equirectangular approximation - plenty for a flight-sized path.
+    const double meanLat = (track[i].lat + track[i - 1].lat) / 2.0 * M_PI / 180.0;
+    const double dLat = (track[i].lat - track[i - 1].lat) * M_PI / 180.0;
+    const double dLon = (track[i].lon - track[i - 1].lon) * M_PI / 180.0 * std::cos(meanLat);
+    distanceKm += 6371.0 * std::sqrt(dLat * dLat + dLon * dLon);
+    altMin = std::min(altMin, track[i].altMeters);
+    altMax = std::max(altMax, track[i].altMeters);
+  }
+
+  _map->setTrack(track);
+  _trackInfoLabel->setText(QString("%1 fixes (%2 rejected) | %3 km | alt %4-%5 m")
+                                .arg(track.size())
+                                .arg(rejected)
+                                .arg(distanceKm, 0, 'f', 2)
+                                .arg(altMin, 0, 'f', 1)
+                                .arg(altMax, 0, 'f', 1));
 }
 
 void ULogViewerWindow::onLogSearchChanged(const QString& text)
