@@ -25,6 +25,7 @@ public:
 private slots:
   void onBrowseClicked();
   void onUploadClicked();
+  void onRemoveClicked();
   void onVehicleDiscovered();
   void onUploaderStatusMessage(const QString& message);
   void onUploaderProgress(int completedBlocks, int totalBlocks);
@@ -41,6 +42,7 @@ private:
   QLineEdit* _remoteFilenameEdit;
   QPushButton* _browseButton;
   QPushButton* _uploadButton;
+  QPushButton* _removeButton;
   QProgressBar* _progressBar;
   QLabel* _statusLabel;
 

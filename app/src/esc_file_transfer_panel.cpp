@@ -36,6 +36,11 @@ EscFileTransferPanel::EscFileTransferPanel(MavlinkReceiver* receiver, QWidget* p
   connect(_uploadButton, &QPushButton::clicked, this, &EscFileTransferPanel::onUploadClicked);
   layout->addWidget(_uploadButton, 1, 2);
 
+  _removeButton = new QPushButton("Remove File", this);
+  _removeButton->setEnabled(_receiver->hasVehicle());
+  connect(_removeButton, &QPushButton::clicked, this, &EscFileTransferPanel::onRemoveClicked);
+  layout->addWidget(_removeButton, 1, 3);
+
   _progressBar = new QProgressBar(this);
   _progressBar->setRange(0, 100);
   _progressBar->setValue(0);
@@ -83,7 +88,22 @@ void EscFileTransferPanel::onUploadClicked()
   _uploader->uploadFile(localFile, QString(kRemotePath) + remoteFilename);
 }
 
-void EscFileTransferPanel::onVehicleDiscovered() { _uploadButton->setEnabled(true); }
+void EscFileTransferPanel::onRemoveClicked()
+{
+  const QString remoteFilename = _remoteFilenameEdit->text().trimmed();
+  if (remoteFilename.isEmpty())
+  {
+    onUploaderError("Please enter a remote filename to remove");
+    return;
+  }
+
+  _receiver->sendConsoleCommand("rm " + QString(kRemotePath) + "dp1000_ESC_GD.bin" + "\n");
+}
+
+void EscFileTransferPanel::onVehicleDiscovered() {
+  _uploadButton->setEnabled(true);
+  _removeButton->setEnabled(true);
+}
 
 void EscFileTransferPanel::onUploaderStatusMessage(const QString& message) { _statusLabel->setText(message); }
 
@@ -112,6 +132,7 @@ void EscFileTransferPanel::setUploadInProgress(bool inProgress)
 {
   _uploadButton->setEnabled(!inProgress && _receiver->hasVehicle());
   _browseButton->setEnabled(!inProgress);
+  _removeButton->setEnabled(!inProgress && _receiver->hasVehicle());
   if (inProgress)
   {
     _progressBar->setValue(0);
