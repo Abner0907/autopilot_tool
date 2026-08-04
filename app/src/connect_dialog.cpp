@@ -14,6 +14,7 @@
 
 #include "serial_link.h"
 #include "udp_link.h"
+#include <QLineEdit>
 
 ConnectDialog::ConnectDialog(QWidget* parent) : QDialog(parent)
 {
@@ -52,11 +53,15 @@ ConnectDialog::ConnectDialog(QWidget* parent) : QDialog(parent)
   auto* udpPage = new QWidget(this);
   auto* udpForm = new QFormLayout(udpPage);
   _udpPortSpin = new QSpinBox(udpPage);
+  _udpAddressEdit = new QLineEdit(udpPage);
+  _udpAddressEdit->setPlaceholderText("192.168.2.110");
+  _udpAddressEdit->setText("192.168.2.110");
   _udpPortSpin->setRange(1, 65535);
-  _udpPortSpin->setValue(14550);
-  udpForm->addRow("Listen port:", _udpPortSpin);
-  udpForm->addRow(new QLabel("Listens for incoming MAVLink UDP packets\n"
-                              "(e.g. from mavlink-router or SITL).",
+  _udpPortSpin->setValue(14520);
+  udpForm->addRow("Target Address:", _udpAddressEdit);
+  udpForm->addRow("Target Port:", _udpPortSpin);
+  udpForm->addRow(new QLabel("Sends MAVLink UDP packets to the specified\n"
+                              "target address and port.",
                               udpPage));
 
   _stack->addWidget(udpPage);
@@ -107,7 +112,8 @@ void ConnectDialog::onConnectClicked()
   }
   else
   {
-    link = std::make_unique<UdpLink>(static_cast<quint16>(_udpPortSpin->value()));
+    QHostAddress address(_udpAddressEdit->text().trimmed());
+    link = std::make_unique<UdpLink>(address, static_cast<quint16>(_udpPortSpin->value()));
   }
 
   MavlinkLink* linkPtr = link.get();

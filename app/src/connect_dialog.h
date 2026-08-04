@@ -35,6 +35,7 @@ private:
 
   // UDP page
   QSpinBox* _udpPortSpin;
+  QLineEdit* _udpAddressEdit;
 
   std::unique_ptr<MavlinkLink> _link;
 };

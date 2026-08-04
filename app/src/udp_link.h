@@ -5,12 +5,12 @@
 #include <QHostAddress>
 #include <memory>
 
-// Listens for MAVLink UDP packets on a local port (e.g. from mavlink-router / SITL).
+// Sends MAVLink UDP packets to a fixed target address/port and receives replies.
 class UdpLink : public MavlinkLink
 {
   Q_OBJECT
 public:
-  UdpLink(quint16 listenPort, QObject* parent = nullptr);
+  UdpLink(QHostAddress targetAddress, quint16 targetPort, QObject* parent = nullptr);
 
   bool open() override;
   void close() override;
@@ -20,11 +20,7 @@ private slots:
   void onReadyRead();
 
 private:
-  quint16 _listenPort;
+  QHostAddress _targetAddress;
+  quint16 _targetPort;
   std::unique_ptr<QUdpSocket> _socket;
-
-  // Address/port of the last sender, used as the reply destination.
-  QHostAddress _peerAddress;
-  quint16 _peerPort = 0;
-  bool _hasPeer = false;
 };
