@@ -1,4 +1,6 @@
 #include "parameter_viewer_window.h"
+
+#include "screen_scaling.h"
 #include "param_metadata.h"
 
 #include <QVBoxLayout>
@@ -29,7 +31,9 @@ ParameterViewerWindow::ParameterViewerWindow(MavlinkReceiver* receiver, QWidget*
 
   setWindowTitle("Parameter Viewer");
   setWindowFlag(Qt::Window);
-  resize(900, 600);
+  // Desktop size, clamped to the screen if it does not fit (and kept
+  // as-is if the screen cannot be measured) - see screen_scaling.h.
+  ScreenScaling::applyPreferredSize(this, 900, 600);
 
   auto* layout = new QVBoxLayout(this);
 

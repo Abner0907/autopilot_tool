@@ -79,12 +79,13 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   auto* central = new QWidget(this);
   auto* layout = new QVBoxLayout(central);
 
-  // On a screen too narrow for the desktop layout, every row that is
-  // side-by-side on the desktop stacks vertically instead: width is the
-  // binding constraint on a phone, and the window scrolls vertically
-  // anyway (see the QScrollArea at the end of this constructor).
+  // On a phone in portrait, every row that is side-by-side on the desktop
+  // stacks vertically instead: width is the binding constraint there, and
+  // the window scrolls vertically anyway (see the QScrollArea at the end of
+  // this constructor). A compact landscape screen keeps its columns - there
+  // height is what is scarce.
   const QBoxLayout::Direction rowDirection =
-      ScreenScaling::isCompact() ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
+      ScreenScaling::preferVerticalStacking() ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
 
   // --- Top row: vehicle info | tool windows | attitude, each its own
   // outlined module so the info labels, the window-opening buttons, and the
@@ -141,7 +142,7 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
 
   _attitudeIndicator = new AttitudeIndicator(_receiver, central);
   topRow->addWidget(outline(_attitudeIndicator, central));
-  if (!ScreenScaling::isCompact())
+  if (rowDirection == QBoxLayout::LeftToRight)
   {
     // Only useful while the row runs horizontally - stacked, this would
     // just be dead vertical space above the panels.

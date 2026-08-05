@@ -1,4 +1,6 @@
 #include "ulog_viewer_window.h"
+
+#include "screen_scaling.h"
 #include "ulog_plot_grid.h"
 #include "ulog_plot_tabs.h"
 #include "ulog_map_widget.h"
@@ -177,7 +179,9 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
 {
   setWindowTitle("ULog Viewer");
   setWindowFlag(Qt::Window);
-  resize(1280, 760);
+  // Desktop size, clamped to the screen if it does not fit (and kept
+  // as-is if the screen cannot be measured) - see screen_scaling.h.
+  ScreenScaling::applyPreferredSize(this, 1280, 760);
 
   auto* outerLayout = new QVBoxLayout(this);
 

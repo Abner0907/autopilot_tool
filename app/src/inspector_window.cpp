@@ -1,5 +1,7 @@
 #include "inspector_window.h"
 
+#include "screen_scaling.h"
+
 #include <QMimeData>
 #include <QDrag>
 #include <QHBoxLayout>
@@ -60,7 +62,9 @@ InspectorWindow::InspectorWindow(MavlinkInspector* inspector, QWidget* parent)
 {
   setWindowTitle("MAVLink Inspector");
   setWindowFlag(Qt::Window);
-  resize(1100, 650);
+  // Desktop size, clamped to the screen if it does not fit (and kept
+  // as-is if the screen cannot be measured) - see screen_scaling.h.
+  ScreenScaling::applyPreferredSize(this, 1100, 650);
 
   auto* mainLayout = new QHBoxLayout(this);
   mainLayout->setContentsMargins(0, 0, 0, 0);

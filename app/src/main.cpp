@@ -11,6 +11,11 @@ int main(int argc, char* argv[])
   QApplication::setApplicationName("autopilot_tools");
   QApplication::setWindowIcon(QIcon(":/icon_codev.ico"));
 
+  // Must happen before any widget is constructed: widgets cache metrics
+  // from the application font when they are created. A no-op on a normal
+  // desktop screen, and on a screen it can't measure.
+  ScreenScaling::applyApplicationScaling(app);
+
   ConnectDialog dialog;
   if (dialog.exec() != QDialog::Accepted)
   {

@@ -1,5 +1,7 @@
 #include "log_download_window.h"
 
+#include "screen_scaling.h"
+
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QTableWidget>
@@ -30,7 +32,9 @@ LogDownloadWindow::LogDownloadWindow(MavlinkReceiver* receiver, QWidget* parent)
 {
   setWindowTitle("PX4 Log Download");
   setWindowFlag(Qt::Window);
-  resize(800, 550);
+  // Desktop size, clamped to the screen if it does not fit (and kept
+  // as-is if the screen cannot be measured) - see screen_scaling.h.
+  ScreenScaling::applyPreferredSize(this, 800, 550);
 
   auto* layout = new QVBoxLayout(this);
   layout->addWidget(new QLabel("Download binary log files (.ulg) from the vehicle's onboard storage.", this));
