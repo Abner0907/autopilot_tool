@@ -20,4 +20,8 @@ private slots:
 
 private:
   MavlinkReceiver* _receiver;
+  // Diameter of the horizon circle and height of the heading text strip
+  // below it, both scaled for the screen (see screen_scaling.h).
+  int _size;
+  int _headingTextHeight;
 };

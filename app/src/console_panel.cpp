@@ -1,5 +1,7 @@
 #include "console_panel.h"
 
+#include "screen_scaling.h"
+
 #include <QEvent>
 #include <QFont>
 #include <QGridLayout>
@@ -30,7 +32,7 @@ ConsolePanel::ConsolePanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget
   _output->setReadOnly(true);
   _output->setMaximumBlockCount(2000);
   _output->setPlaceholderText("MAVLink shell console (SERIAL_CONTROL)...");
-  _output->setMinimumHeight(150);
+  _output->setMinimumHeight(ScreenScaling::scaled(150));
   QFont mono("monospace");
   mono.setStyleHint(QFont::TypeWriter);
   _output->setFont(mono);

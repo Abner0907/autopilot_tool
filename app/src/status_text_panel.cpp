@@ -1,5 +1,7 @@
 #include "status_text_panel.h"
 
+#include "screen_scaling.h"
+
 #include <QDateTime>
 #include <QPlainTextEdit>
 #include <QVBoxLayout>
@@ -13,7 +15,7 @@ StatusTextPanel::StatusTextPanel(MavlinkReceiver* receiver, QWidget* parent) : Q
   _log->setReadOnly(true);
   _log->setMaximumBlockCount(1000);
   _log->setPlaceholderText("STATUSTEXT messages will appear here...");
-  _log->setMinimumHeight(150);
+  _log->setMinimumHeight(ScreenScaling::scaled(150));
   layout->addWidget(_log);
 
   connect(receiver, &MavlinkReceiver::statusTextReceived, this, &StatusTextPanel::onStatusTextReceived);

@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 
 #include "connect_dialog.h"
+#include "screen_scaling.h"
 
 #include <QFrame>
 #include <QHBoxLayout>
@@ -30,9 +31,35 @@ QFrame* outline(QWidget* content, QWidget* parent)
   frame->setObjectName("moduleOutline");
   frame->setStyleSheet("QFrame#moduleOutline { border: 1px solid #444444; border-radius: 3px; }");
   auto* frameLayout = new QVBoxLayout(frame);
-  frameLayout->setContentsMargins(4, 4, 4, 4);
+  const int margin = ScreenScaling::scaled(4);
+  frameLayout->setContentsMargins(margin, margin, margin, margin);
+  frameLayout->setSpacing(ScreenScaling::scaled(6));
   frameLayout->addWidget(content);
   return frame;
+}
+
+// The label font sizes/paddings below are in screen pixels rather than
+// points, so they have to be scaled for small screens explicitly - see
+// screen_scaling.h.
+QString headlineStyle()
+{
+  return QString("font-size: %1px; font-weight: bold; color: #2e7dd7; padding: %2px %3px;")
+      .arg(ScreenScaling::scaled(16))
+      .arg(ScreenScaling::scaled(2))
+      .arg(ScreenScaling::scaled(6));
+}
+
+QString linkStatusStyle(const QString& color = QString())
+{
+  QString style = QString("font-size: %1px; padding: %2px %3px;")
+                      .arg(ScreenScaling::scaled(13))
+                      .arg(ScreenScaling::scaled(2))
+                      .arg(ScreenScaling::scaled(6));
+  if (!color.isEmpty())
+  {
+    style += QString(" color: %1;").arg(color);
+  }
+  return style;
 }
 }  // namespace
 
@@ -52,27 +79,32 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   auto* central = new QWidget(this);
   auto* layout = new QVBoxLayout(central);
 
+  // On a screen too narrow for the desktop layout, every row that is
+  // side-by-side on the desktop stacks vertically instead: width is the
+  // binding constraint on a phone, and the window scrolls vertically
+  // anyway (see the QScrollArea at the end of this constructor).
+  const QBoxLayout::Direction rowDirection =
+      ScreenScaling::isCompact() ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
+
   // --- Top row: vehicle info | tool windows | attitude, each its own
   // outlined module so the info labels, the window-opening buttons, and the
   // attitude display don't read as one undifferentiated strip. ---
-  auto* topRow = new QHBoxLayout;
+  auto* topRow = new QBoxLayout(rowDirection);
 
   auto* vehicleInfoWidget = new QWidget(central);
-  auto* vehicleInfoLayout = new QHBoxLayout(vehicleInfoWidget);
+  auto* vehicleInfoLayout = new QBoxLayout(rowDirection, vehicleInfoWidget);
   vehicleInfoLayout->setContentsMargins(0, 0, 0, 0);
 
   _firmwareVersionLabel = new QLabel("Firmware Version: --", vehicleInfoWidget);
-  _firmwareVersionLabel->setStyleSheet(
-      "font-size: 16px; font-weight: bold; color: #2e7dd7; padding: 2px 6px;");
+  _firmwareVersionLabel->setStyleSheet(headlineStyle());
   vehicleInfoLayout->addWidget(_firmwareVersionLabel);
 
   _vehicleModeLabel = new QLabel("Mode: --", vehicleInfoWidget);
-  _vehicleModeLabel->setStyleSheet(
-      "font-size: 16px; font-weight: bold; color: #2e7dd7; padding: 2px 6px;");
+  _vehicleModeLabel->setStyleSheet(headlineStyle());
   vehicleInfoLayout->addWidget(_vehicleModeLabel);
 
   _linkStatusLabel = new QLabel(vehicleInfoWidget);
-  _linkStatusLabel->setStyleSheet("font-size: 13px; padding: 2px 6px;");
+  _linkStatusLabel->setStyleSheet(linkStatusStyle());
   vehicleInfoLayout->addWidget(_linkStatusLabel);
 
   auto* connectButton = new QPushButton("Connect...", vehicleInfoWidget);
@@ -82,7 +114,7 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   topRow->addWidget(outline(vehicleInfoWidget, central));
 
   auto* toolsWidget = new QWidget(central);
-  auto* toolsLayout = new QHBoxLayout(toolsWidget);
+  auto* toolsLayout = new QBoxLayout(rowDirection, toolsWidget);
   toolsLayout->setContentsMargins(0, 0, 0, 0);
 
   auto* openInspectorButton = new QPushButton("MAVLink Inspector...", toolsWidget);
@@ -109,13 +141,18 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
 
   _attitudeIndicator = new AttitudeIndicator(_receiver, central);
   topRow->addWidget(outline(_attitudeIndicator, central));
-  topRow->addStretch();
+  if (!ScreenScaling::isCompact())
+  {
+    // Only useful while the row runs horizontally - stacked, this would
+    // just be dead vertical space above the panels.
+    topRow->addStretch();
+  }
 
   layout->addLayout(topRow);
 
   // --- Middle row: left column (telemetry/params) | right column (ESC
   // transfer/motor test), each panel outlined as its own module. ---
-  auto* middleRow = new QHBoxLayout;
+  auto* middleRow = new QBoxLayout(rowDirection);
 
   auto* leftColumn = new QVBoxLayout;
   _statusPanel = new StatusPanel(_receiver, central);
@@ -134,7 +171,7 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   layout->addLayout(middleRow);
 
   // --- Bottom row: console | status messages, each its own module. ---
-  auto* bottomRow = new QHBoxLayout;
+  auto* bottomRow = new QBoxLayout(rowDirection);
   _consolePanel = new ConsolePanel(_receiver, central);
   bottomRow->addWidget(outline(_consolePanel, central), /*stretch=*/1);
 
@@ -169,7 +206,7 @@ void MainWindow::setLink(std::unique_ptr<MavlinkLink> link)
 
   if (!_link)
   {
-    _linkStatusLabel->setStyleSheet("font-size: 13px; padding: 2px 6px; color: #e6c200;");
+    _linkStatusLabel->setStyleSheet(linkStatusStyle("#e6c200"));
     _linkStatusLabel->setText("Not connected. Select Connect... to refresh ports and connect.");
     return;
   }
@@ -177,7 +214,7 @@ void MainWindow::setLink(std::unique_ptr<MavlinkLink> link)
   connect(_link.get(), &MavlinkLink::bytesReceived, _receiver, &MavlinkReceiver::feed);
   connect(_receiver, &MavlinkReceiver::bytesToSend, _link.get(), &MavlinkLink::write);
   connect(_link.get(), &MavlinkLink::errorOccurred, this, &MainWindow::onLinkErrorOccurred);
-  _linkStatusLabel->setStyleSheet("font-size: 13px; padding: 2px 6px; color: #2eb82e;");
+  _linkStatusLabel->setStyleSheet(linkStatusStyle("#2eb82e"));
   _linkStatusLabel->setText("Connected");
 }
 
@@ -213,7 +250,7 @@ void MainWindow::onLinkErrorOccurred(const QString& message)
   {
     color = "#e6c200";
   }
-  _linkStatusLabel->setStyleSheet(QString("font-size: 13px; padding: 2px 6px; color: %1;").arg(color));
+  _linkStatusLabel->setStyleSheet(linkStatusStyle(color));
   _linkStatusLabel->setText(message);
 }
 

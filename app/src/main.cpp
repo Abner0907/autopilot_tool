@@ -3,6 +3,7 @@
 
 #include "connect_dialog.h"
 #include "mainwindow.h"
+#include "screen_scaling.h"
 
 int main(int argc, char* argv[])
 {
@@ -17,12 +18,11 @@ int main(int argc, char* argv[])
   }
 
   MainWindow window(dialog.takeLink());
-#ifdef Q_OS_ANDROID
-  window.showMaximized();
-#else
-  window.resize(900, 700);
+  // 900x700 is what the layout is designed around; on anything smaller
+  // (Android, small laptops) this opens the window at the screen's size
+  // instead, and the panels scale themselves down to match.
+  ScreenScaling::applyPreferredSize(&window, 900, 700);
   window.show();
-#endif
 
   return app.exec();
 }

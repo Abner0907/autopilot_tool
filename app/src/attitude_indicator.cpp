@@ -1,5 +1,7 @@
 #include "attitude_indicator.h"
 
+#include "screen_scaling.h"
+
 #include <QFont>
 #include <QPainter>
 #include <QtMath>
@@ -12,9 +14,13 @@ constexpr int kHeadingTextHeight = 16;
 constexpr double kPi = 3.14159265358979323846;
 }  // namespace
 
-AttitudeIndicator::AttitudeIndicator(MavlinkReceiver* receiver, QWidget* parent) : QWidget(parent), _receiver(receiver)
+AttitudeIndicator::AttitudeIndicator(MavlinkReceiver* receiver, QWidget* parent)
+    : QWidget(parent), _receiver(receiver), _size(ScreenScaling::scaled(kSize)),
+      _headingTextHeight(ScreenScaling::scaled(kHeadingTextHeight))
 {
-  setFixedSize(kSize, kSize + kHeadingTextHeight);
+  // Fixed, but sized for the screen: the indicator is a fixed-aspect icon,
+  // so it shrinks with the rest of the layout rather than stretching.
+  setFixedSize(_size, _size + _headingTextHeight);
   connect(_receiver, &MavlinkReceiver::attitudeUpdated, this, &AttitudeIndicator::onAttitudeUpdated);
 }
 
@@ -28,10 +34,10 @@ void AttitudeIndicator::paintEvent(QPaintEvent*)
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing);
 
-  const QRectF bounds(1, 1, kSize - 2, kSize - 2);
+  const QRectF bounds(1, 1, _size - 2, _size - 2);
   const QPointF center = bounds.center();
   const double radius = bounds.width() / 2.0;
-  const QRectF headingTextRect(0, kSize, width(), kHeadingTextHeight);
+  const QRectF headingTextRect(0, _size, width(), _headingTextHeight);
 
   if (!_receiver->hasAttitude())
   {

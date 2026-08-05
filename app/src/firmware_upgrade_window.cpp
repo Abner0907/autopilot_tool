@@ -2,17 +2,20 @@
 
 #include "firmware_board_info.h"
 #include "firmware_upgrade_worker.h"
+#include "screen_scaling.h"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSerialPortInfo>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -21,9 +24,13 @@ FirmwareUpgradeWindow::FirmwareUpgradeWindow(QWidget* parent) : QWidget(parent)
 {
   setWindowTitle("Firmware Upgrade");
   setWindowFlag(Qt::Window);
-  resize(700, 600);
+  // Opens at 700x600 on a desktop, and at the screen's size (maximized) on
+  // anything smaller - with the scroll area below, content that still
+  // doesn't fit scrolls instead of being cut off.
+  ScreenScaling::applyPreferredSize(this, 700, 600);
 
-  auto* layout = new QVBoxLayout(this);
+  auto* content = new QWidget(this);
+  auto* layout = new QVBoxLayout(content);
 
   auto* introLabel = new QLabel(
       "Flash firmware onto a Pixhawk board or SiK radio connected over USB.\n"
@@ -38,7 +45,7 @@ FirmwareUpgradeWindow::FirmwareUpgradeWindow(QWidget* parent) : QWidget(parent)
   auto* portRow = new QHBoxLayout;
   portRow->addWidget(new QLabel("Serial port:", this));
   _portCombo = new QComboBox(this);
-  _portCombo->setMinimumWidth(260);
+  _portCombo->setMinimumWidth(ScreenScaling::scaled(260));
   portRow->addWidget(_portCombo, /*stretch=*/1);
   _refreshPortsButton = new QPushButton("Refresh", this);
   connect(_refreshPortsButton, &QPushButton::clicked, this, &FirmwareUpgradeWindow::refreshPorts);
@@ -82,7 +89,19 @@ FirmwareUpgradeWindow::FirmwareUpgradeWindow(QWidget* parent) : QWidget(parent)
   _log = new QPlainTextEdit(this);
   _log->setReadOnly(true);
   _log->setMaximumBlockCount(2000);
+  _log->setMinimumHeight(ScreenScaling::scaled(120));
   layout->addWidget(_log, /*stretch=*/1);
+
+  // On a phone-sized screen the controls above plus the log don't fit at
+  // once; scrolling keeps all of them reachable instead of clipping the
+  // bottom of the window.
+  auto* scrollArea = new QScrollArea(this);
+  scrollArea->setWidget(content);
+  scrollArea->setWidgetResizable(true);
+  scrollArea->setFrameShape(QFrame::NoFrame);
+  auto* outerLayout = new QVBoxLayout(this);
+  outerLayout->setContentsMargins(0, 0, 0, 0);
+  outerLayout->addWidget(scrollArea);
 
   _controller = new FirmwareUpgradeController(this);
   connect(_controller, &FirmwareUpgradeController::foundBoardInfo, this, &FirmwareUpgradeWindow::onFoundBoardInfo);

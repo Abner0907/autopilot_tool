@@ -81,6 +81,8 @@ set(AUTOPILOT_TOOLS_SOURCES
     app/src/firmware_upgrade_worker.h
     app/src/firmware_upgrade_window.cpp
     app/src/firmware_upgrade_window.h
+    app/src/screen_scaling.cpp
+    app/src/screen_scaling.h
     app/src/mavftp_uploader.cpp
     app/src/mavftp_uploader.h
     app/src/esc_file_transfer_panel.cpp
