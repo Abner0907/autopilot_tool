@@ -81,6 +81,73 @@ bool Bootloader::open(const QString& portName)
   return true;
 }
 
+bool Bootloader::sendRebootToBootloader(const QString& portName, qint32 flightStackBaud, QString& errorString)
+{
+  // MAVLINK_MSG_ID_COMMAND_LONG / MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN with
+  // param1=1 (reboot autopilot into bootloader), pre-baked as raw v1 frames
+  // for target system id 1 and 0 - copied byte for byte from px_uploader.py's
+  // MAVLINK_REBOOT_ID1/MAVLINK_REBOOT_ID0 so no MAVLink library is needed
+  // just to reboot a board.
+  static const quint8 kMavlinkRebootId1[] = {0xfe, 0x21, 0x72, 0xff, 0x00, 0x4c, 0x00, 0x00, 0x40, 0x40, 0x00,
+                                             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                             0x00, 0xf6, 0x00, 0x01, 0x00, 0x00, 0x53, 0x6b};
+  static const quint8 kMavlinkRebootId0[] = {0xfe, 0x21, 0x45, 0xff, 0x00, 0x4c, 0x00, 0x00, 0x40, 0x40, 0x00,
+                                             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                                             0x00, 0xf6, 0x00, 0x00, 0x00, 0x00, 0xcc, 0x37};
+  static const char kNshInit[] = "\r\r\r";
+  static const char kNshRebootBl[] = "reboot -b\n";
+  static const char kNshReboot[] = "reboot\n";
+
+  QSerialPort port;
+  port.setPortName(portName);
+  port.setBaudRate(flightStackBaud);
+  port.setDataBits(QSerialPort::Data8);
+  port.setParity(QSerialPort::NoParity);
+  port.setStopBits(QSerialPort::OneStop);
+  port.setFlowControl(QSerialPort::NoFlowControl);
+
+  if (!port.open(QIODevice::ReadWrite))
+  {
+    errorString = tr("Open failed on port %1: %2").arg(portName, port.errorString());
+    return false;
+  }
+
+  port.clear();
+
+  // Each command is sent repeatedly: a board that is busy booting, or is
+  // mid-line on its NSH console, will drop the first ones.
+  const auto send = [&port](const char* data, int size)
+  {
+    port.write(data, size);
+    port.waitForBytesWritten(500);
+    QThread::msleep(50);
+  };
+
+  for (int i = 0; i < 3; i++)
+  {
+    send(reinterpret_cast<const char*>(kMavlinkRebootId1), sizeof(kMavlinkRebootId1));
+    send(reinterpret_cast<const char*>(kMavlinkRebootId0), sizeof(kMavlinkRebootId0));
+  }
+  for (int i = 0; i < 3; i++)
+  {
+    send(kNshInit, int(sizeof(kNshInit)) - 1);
+    send(kNshRebootBl, int(sizeof(kNshRebootBl)) - 1);
+  }
+  for (int i = 0; i < 3; i++)
+  {
+    send(kNshInit, int(sizeof(kNshInit)) - 1);
+    send(kNshReboot, int(sizeof(kNshReboot)) - 1);
+  }
+
+  port.flush();
+  // Let the board act on the last command before the port disappears.
+  QThread::msleep(200);
+  port.close();
+  return true;
+}
+
 QString Bootloader::_getNextLine(int timeoutMs)
 {
   QString line;

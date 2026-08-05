@@ -284,6 +284,12 @@ void MainWindow::onOpenFirmwareUpgradeClicked()
   {
     _firmwareUpgradeWindow = new FirmwareUpgradeWindow(this);
     _firmwareUpgradeWindow->setAttribute(Qt::WA_DeleteOnClose, false);
+    // The flash needs exclusive access to the board's serial port, and
+    // SerialLink would otherwise keep re-opening it from its reconnect
+    // loop, so drop the link entirely for the duration (the user
+    // reconnects with Connect... afterwards).
+    connect(_firmwareUpgradeWindow, &FirmwareUpgradeWindow::disconnectLinkRequested, this,
+            [this]() { setLink(nullptr); });
   }
   _firmwareUpgradeWindow->show();
   _firmwareUpgradeWindow->raise();

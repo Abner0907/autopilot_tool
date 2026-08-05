@@ -1,33 +1,49 @@
 #include "firmware_upgrade_window.h"
 
-#include "firmware_image.h"
+#include "firmware_board_info.h"
 #include "firmware_upgrade_worker.h"
 
+#include <QCheckBox>
+#include <QComboBox>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QSerialPortInfo>
+#include <QTimer>
 #include <QVBoxLayout>
 
 FirmwareUpgradeWindow::FirmwareUpgradeWindow(QWidget* parent) : QWidget(parent)
 {
   setWindowTitle("Firmware Upgrade");
   setWindowFlag(Qt::Window);
-  resize(700, 550);
+  resize(700, 600);
 
   auto* layout = new QVBoxLayout(this);
 
   auto* introLabel = new QLabel(
       "Flash firmware onto a Pixhawk board or SiK radio connected over USB.\n"
-      "All existing MAVLink connections to the vehicle must be disconnected first - "
-      "if the board's serial port is already in use, opening it here will fail with an error below.\n"
-      "If the board is already plugged in, unplug and replug it once this window is open.",
+      "Select the board's serial port and a firmware file, then click Flash - the board is rebooted into its "
+      "bootloader automatically, or you can put it there yourself by holding the boot button while plugging it in.\n"
+      "All existing MAVLink connections to the vehicle must be disconnected first - if the board's serial port is "
+      "already in use, opening it here will fail with an error below.",
       this);
   introLabel->setWordWrap(true);
   layout->addWidget(introLabel);
+
+  auto* portRow = new QHBoxLayout;
+  portRow->addWidget(new QLabel("Serial port:", this));
+  _portCombo = new QComboBox(this);
+  _portCombo->setMinimumWidth(260);
+  portRow->addWidget(_portCombo, /*stretch=*/1);
+  _refreshPortsButton = new QPushButton("Refresh", this);
+  connect(_refreshPortsButton, &QPushButton::clicked, this, &FirmwareUpgradeWindow::refreshPorts);
+  portRow->addWidget(_refreshPortsButton);
+  layout->addLayout(portRow);
 
   auto* fileRow = new QHBoxLayout;
   _selectFileButton = new QPushButton("Select Firmware File...", this);
@@ -38,7 +54,10 @@ FirmwareUpgradeWindow::FirmwareUpgradeWindow(QWidget* parent) : QWidget(parent)
   fileRow->addWidget(_selectedFileLabel, /*stretch=*/1);
   layout->addLayout(fileRow);
 
-  _statusLabel = new QLabel("Searching for a board in bootloader mode...", this);
+  _forceCheckBox = new QCheckBox("Force flash even if the board id does not match the firmware", this);
+  layout->addWidget(_forceCheckBox);
+
+  _statusLabel = new QLabel("Select a serial port and a firmware file.", this);
   layout->addWidget(_statusLabel);
 
   _progressBar = new QProgressBar(this);
@@ -53,6 +72,7 @@ FirmwareUpgradeWindow::FirmwareUpgradeWindow(QWidget* parent) : QWidget(parent)
   buttonRow->addWidget(_flashButton);
 
   _cancelButton = new QPushButton("Cancel", this);
+  _cancelButton->setEnabled(false);
   connect(_cancelButton, &QPushButton::clicked, this, &FirmwareUpgradeWindow::onCancelClicked);
   buttonRow->addWidget(_cancelButton);
 
@@ -65,10 +85,8 @@ FirmwareUpgradeWindow::FirmwareUpgradeWindow(QWidget* parent) : QWidget(parent)
   layout->addWidget(_log, /*stretch=*/1);
 
   _controller = new FirmwareUpgradeController(this);
-  connect(_controller, &FirmwareUpgradeController::foundBoard, this, &FirmwareUpgradeWindow::onFoundBoard);
-  connect(_controller, &FirmwareUpgradeController::noBoardFound, this, &FirmwareUpgradeWindow::onNoBoardFound);
-  connect(_controller, &FirmwareUpgradeController::boardGone, this, &FirmwareUpgradeWindow::onBoardGone);
   connect(_controller, &FirmwareUpgradeController::foundBoardInfo, this, &FirmwareUpgradeWindow::onFoundBoardInfo);
+  connect(_controller, &FirmwareUpgradeController::boardIdMismatch, this, &FirmwareUpgradeWindow::onBoardIdMismatch);
   connect(_controller, &FirmwareUpgradeController::error, this, &FirmwareUpgradeWindow::onControllerError);
   connect(_controller, &FirmwareUpgradeController::status, this, &FirmwareUpgradeWindow::onControllerStatus);
   connect(_controller, &FirmwareUpgradeController::eraseStarted, this, &FirmwareUpgradeWindow::onEraseStarted);
@@ -76,8 +94,66 @@ FirmwareUpgradeWindow::FirmwareUpgradeWindow(QWidget* parent) : QWidget(parent)
   connect(_controller, &FirmwareUpgradeController::flashComplete, this, &FirmwareUpgradeWindow::onFlashComplete);
   connect(_controller, &FirmwareUpgradeController::updateProgress, this, &FirmwareUpgradeWindow::onUpdateProgress);
 
+  // Ports come and go as boards are plugged in and reboot, so keep the
+  // list fresh instead of making the user hit Refresh.
+  _portRefreshTimer = new QTimer(this);
+  _portRefreshTimer->setInterval(2000);
+  connect(_portRefreshTimer, &QTimer::timeout, this, &FirmwareUpgradeWindow::refreshPorts);
+  _portRefreshTimer->start();
+
   appendLog("This tool can flash firmware on Pixhawk boards and SiK radios.");
-  _controller->startFindBoardLoop();
+  refreshPorts();
+}
+
+void FirmwareUpgradeWindow::refreshPorts()
+{
+  if (_flashing)
+  {
+    // The board disappears and re-enumerates during a flash; rewriting the
+    // combo under the user mid-sequence would only be confusing.
+    return;
+  }
+
+  const QString current = _portCombo->currentData().toString();
+
+  QStringList portNames;
+  QStringList labels;
+  for (const QSerialPortInfo& info : QSerialPortInfo::availablePorts())
+  {
+    FirmwareBoardInfo::BoardType boardType;
+    QString boardName;
+    QString label = info.portName();
+    if (FirmwareBoardInfo::getBoardInfo(info, boardType, boardName))
+    {
+      label += QString(" - %1").arg(boardName);
+    }
+    else if (!info.description().isEmpty())
+    {
+      label += QString(" - %1").arg(info.description());
+    }
+    portNames.append(info.portName());
+    labels.append(label);
+  }
+
+  if (portNames == _knownPorts)
+  {
+    return;
+  }
+  _knownPorts = portNames;
+
+  _portCombo->clear();
+  for (int i = 0; i < portNames.size(); i++)
+  {
+    _portCombo->addItem(labels.at(i), portNames.at(i));
+  }
+
+  const int index = _portCombo->findData(current);
+  if (index >= 0)
+  {
+    _portCombo->setCurrentIndex(index);
+  }
+
+  updateControlsEnabled();
 }
 
 void FirmwareUpgradeWindow::appendLog(const QString& text, const QString& color)
@@ -92,20 +168,14 @@ void FirmwareUpgradeWindow::appendLog(const QString& text, const QString& color)
   }
 }
 
-void FirmwareUpgradeWindow::updateFlashButtonEnabled()
+void FirmwareUpgradeWindow::updateControlsEnabled()
 {
-  _flashButton->setEnabled(_haveBoard && !_flashing && !_selectedFirmwareFile.isEmpty());
-}
-
-void FirmwareUpgradeWindow::resetForNextBoard()
-{
-  _haveBoard = false;
-  _boardId = 0;
-  _flashing = false;
-  _progressBar->setValue(0);
-  updateFlashButtonEnabled();
-  _statusLabel->setText("Searching for a board in bootloader mode...");
-  _controller->startFindBoardLoop();
+  _flashButton->setEnabled(!_flashing && !_selectedFirmwareFile.isEmpty() && _portCombo->count() > 0);
+  _cancelButton->setEnabled(_flashing);
+  _selectFileButton->setEnabled(!_flashing);
+  _portCombo->setEnabled(!_flashing);
+  _refreshPortsButton->setEnabled(!_flashing);
+  _forceCheckBox->setEnabled(!_flashing);
 }
 
 void FirmwareUpgradeWindow::onSelectFileClicked()
@@ -120,91 +190,111 @@ void FirmwareUpgradeWindow::onSelectFileClicked()
   _selectedFirmwareFile = filename;
   _selectedFileLabel->setText(QFileInfo(filename).fileName());
   appendLog(QString("Selected firmware file: %1").arg(filename));
-  updateFlashButtonEnabled();
+  updateControlsEnabled();
 }
 
-void FirmwareUpgradeWindow::onFlashClicked()
+void FirmwareUpgradeWindow::onFlashClicked() { startFlash(_forceCheckBox->isChecked()); }
+
+void FirmwareUpgradeWindow::startFlash(bool force)
 {
-  if (_selectedFirmwareFile.isEmpty() || !_haveBoard)
+  if (_selectedFirmwareFile.isEmpty() || _portCombo->count() == 0)
   {
-    return;
-  }
-
-  if (_image)
-  {
-    _image->deleteLater();
-    _image = nullptr;
-  }
-
-  _image = new FirmwareImage(this);
-  connect(_image, &FirmwareImage::statusMessage, this, [this](const QString& msg) { appendLog(msg); });
-
-  if (!_image->load(_selectedFirmwareFile, _boardId))
-  {
-    appendLog("Unable to load firmware file - see messages above.", "#c92b2b");
-    _image->deleteLater();
-    _image = nullptr;
     return;
   }
 
   _flashing = true;
-  _selectFileButton->setEnabled(false);
-  updateFlashButtonEnabled();
+  updateControlsEnabled();
   _progressBar->setValue(0);
 
-  appendLog("Starting flash...");
-  _controller->flash(_image);
+  const QString portName = _portCombo->currentData().toString();
+  appendLog(QString("Starting firmware upload on %1: %2").arg(portName, QFileInfo(_selectedFirmwareFile).fileName()));
+
+  // Drop the app's own MAVLink connection - it holds the very port we are
+  // about to flash - and give the OS a moment to actually release it
+  // before the uploader tries to open it (upload_firmware() does the same
+  // with disconnect() + sleep(0.5) + sleep(1.0)).
+  appendLog("Disconnecting the MAVLink link so the serial port is free...");
+  _statusLabel->setText("Releasing the serial port...");
+  emit disconnectLinkRequested();
+
+  _flashPending = true;
+  QTimer::singleShot(kPortReleaseDelayMs, this,
+                     [this, portName, force]()
+                     {
+                       if (!_flashPending)
+                       {
+                         // Cancelled while we were waiting for the port.
+                         return;
+                       }
+                       _flashPending = false;
+                       _controller->flash(_selectedFirmwareFile, portName, force);
+                     });
+}
+
+void FirmwareUpgradeWindow::flashFinished()
+{
+  _flashing = false;
+  updateControlsEnabled();
+  refreshPorts();
 }
 
 void FirmwareUpgradeWindow::onCancelClicked()
 {
-  appendLog("Cancelling...");
-  _controller->cancel();
-}
-
-void FirmwareUpgradeWindow::onFoundBoard(bool firstAttempt, const QString& portName, const QString& boardName,
-                                          bool isSiKRadio)
-{
-  Q_UNUSED(isSiKRadio)
-
-  if (firstAttempt)
+  if (_flashPending)
   {
-    appendLog(
-        "A flashable board was already plugged in when this window opened. "
-        "Please unplug it and plug it back in to start a clean upgrade.",
-        "#e6c200");
+    // Still waiting out the port-release delay, so the worker hasn't been
+    // handed anything yet and won't report the cancellation back.
+    _flashPending = false;
+    appendLog("Cancelled.");
+    _statusLabel->setText("Cancelled.");
+    flashFinished();
     return;
   }
 
-  _statusLabel->setText(QString("Found device: %1 (%2)").arg(boardName, portName));
-  appendLog(QString("Found device: %1 on %2").arg(boardName, portName));
-}
-
-void FirmwareUpgradeWindow::onNoBoardFound()
-{
-  appendLog("No board detected. Plug in your Pixhawk or SiK radio via USB to begin.");
-}
-
-void FirmwareUpgradeWindow::onBoardGone()
-{
-  appendLog("Device disconnected.", "#e6c200");
-  _statusLabel->setText("Searching for a board in bootloader mode...");
-  _haveBoard = false;
-  _boardId = 0;
-  updateFlashButtonEnabled();
+  appendLog("Cancelling - this takes effect at the end of the current step.");
+  _controller->cancel();
 }
 
 void FirmwareUpgradeWindow::onFoundBoardInfo(quint32 bootloaderVersion, quint32 boardId, quint32 flashSize)
 {
-  _haveBoard = true;
-  _boardId = boardId;
-  updateFlashButtonEnabled();
-
   appendLog(QString("Bootloader version %1, board id %2, flash size %3 bytes")
                 .arg(bootloaderVersion)
                 .arg(boardId)
                 .arg(flashSize));
-  _statusLabel->setText("Board ready. Select a firmware file and click Flash.");
+}
+
+void FirmwareUpgradeWindow::onBoardIdMismatch(quint32 boardId, quint32 firmwareBoardId)
+{
+  appendLog(QString("WARNING: board id mismatch - bootloader reports %1, firmware is built for %2")
+                .arg(boardId)
+                .arg(firmwareBoardId),
+            "#e6c200");
+
+  const auto answer = QMessageBox::question(this, "Board ID Mismatch",
+                                            QString("Board id mismatch detected:\n\n"
+                                                    "Bootloader board id: %1\n"
+                                                    "Firmware board id: %2\n\n"
+                                                    "This firmware may not be suitable for this board.\n"
+                                                    "Do you want to force the flash anyway?")
+                                                .arg(boardId)
+                                                .arg(firmwareBoardId),
+                                            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+
+  if (answer != QMessageBox::Yes)
+  {
+    appendLog("Flash cancelled.");
+    _statusLabel->setText("Cancelled.");
+    flashFinished();
+    return;
+  }
+
+  _forceCheckBox->setChecked(true);
+  appendLog("Forcing flash - restarting the upload.");
+  // The board is still sitting in its bootloader, so the sequence simply
+  // finds it again on the next pass - exactly how upload_firmware()'s
+  // ask_force() re-runs the whole upload with force set.
+  _flashing = false;
+  startFlash(/*force=*/true);
 }
 
 void FirmwareUpgradeWindow::onControllerError(const QString& errorString)
@@ -214,15 +304,8 @@ void FirmwareUpgradeWindow::onControllerError(const QString& errorString)
       "If the upgrade failed, make sure the board is connected directly to a powered USB port "
       "(not through a hub) and is not also powered by battery.",
       "#c92b2b");
-
-  if (_image)
-  {
-    _image->deleteLater();
-    _image = nullptr;
-  }
-
-  _selectFileButton->setEnabled(true);
-  resetForNextBoard();
+  _statusLabel->setText("Failed.");
+  flashFinished();
 }
 
 void FirmwareUpgradeWindow::onControllerStatus(const QString& statusText)
@@ -239,15 +322,8 @@ void FirmwareUpgradeWindow::onFlashComplete()
 {
   appendLog("Flash complete! The board is rebooting into normal mode.", "#2eb82e");
   _statusLabel->setText("Flash complete.");
-
-  if (_image)
-  {
-    _image->deleteLater();
-    _image = nullptr;
-  }
-
-  _selectFileButton->setEnabled(true);
-  resetForNextBoard();
+  _progressBar->setValue(100);
+  flashFinished();
 }
 
 void FirmwareUpgradeWindow::onUpdateProgress(int curr, int total)

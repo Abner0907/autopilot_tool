@@ -23,7 +23,16 @@ public:
   // Emits statusMessage() with progress/diagnostic text while loading.
   //     boardId: board id (from Bootloader::getBoardInfo) the image will be
   //              flashed onto - used to validate .px4/.apj compatibility.
-  bool load(const QString& imageFilename, quint32 boardId);
+  //       force: flash a .px4/.apj whose board id doesn't match anyway,
+  //              logging a warning instead of failing (px_uploader.py's
+  //              --force).
+  bool load(const QString& imageFilename, quint32 boardId, bool force = false);
+
+  // Reads just the board id out of a .px4/.apj file, so the caller can
+  // compare it against the connected board before committing to a flash.
+  // Returns false for formats that carry no board id (.bin/.ihx) or if the
+  // file can't be parsed.
+  static bool peekBoardId(const QString& imageFilename, quint32& firmwareBoardId);
 
   quint32 imageSize() const { return _imageSize; }
   bool imageIsBinFormat() const { return _binFormat; }
@@ -56,6 +65,7 @@ private:
   };
 
   bool _binFormat = false;
+  bool _force = false;
   quint32 _boardId = 0;
   QString _binFilename;
   QList<IntelHexBlock> _ihxBlocks;

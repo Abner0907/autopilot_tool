@@ -24,6 +24,16 @@ public:
   QString errorString() const { return _errorString; }
 
   bool open(const QString& portName);
+
+  // Kicks a *running* flight stack on `portName` into its bootloader, the
+  // way px_uploader.py's uploader.send_reboot() does: open the port at a
+  // flight stack baud rate, spam the MAVLINK reboot-to-bootloader packets
+  // and then the NSH "reboot -b"/"reboot" console commands, and close
+  // again so the board can re-enumerate as a bootloader device. There is
+  // no reply to wait for - the caller re-scans the serial ports afterwards
+  // to find the bootloader. Returns false only if the port couldn't be
+  // opened/written at all (errorString is set in that case).
+  static bool sendRebootToBootloader(const QString& portName, qint32 flightStackBaud, QString& errorString);
   void close() { _port.close(); }
   bool getBoardInfo(quint32& bootloaderVersion, quint32& boardId, quint32& flashSize);
   bool initFlashSequence();

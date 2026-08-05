@@ -10,10 +10,11 @@
 
 FirmwareImage::FirmwareImage(QObject* parent) : QObject(parent) {}
 
-bool FirmwareImage::load(const QString& imageFilename, quint32 boardId)
+bool FirmwareImage::load(const QString& imageFilename, quint32 boardId, bool force)
 {
   _imageSize = 0;
   _boardId = boardId;
+  _force = force;
 
   if (imageFilename.endsWith(".bin", Qt::CaseInsensitive))
   {
@@ -162,6 +163,31 @@ bool FirmwareImage::_ihxLoad(const QString& ihxFilename)
   return true;
 }
 
+bool FirmwareImage::peekBoardId(const QString& imageFilename, quint32& firmwareBoardId)
+{
+  if (!imageFilename.endsWith(".px4", Qt::CaseInsensitive) && !imageFilename.endsWith(".apj", Qt::CaseInsensitive))
+  {
+    // .bin/.ihx images carry no board id, so there is nothing to check them against.
+    return false;
+  }
+
+  QFile px4File(imageFilename);
+  if (!px4File.open(QIODevice::ReadOnly | QIODevice::Text))
+  {
+    return false;
+  }
+  QJsonDocument doc = QJsonDocument::fromJson(px4File.readAll());
+  px4File.close();
+
+  if (doc.isNull() || !doc.isObject() || !doc.object().contains(kJsonBoardIdKey))
+  {
+    return false;
+  }
+
+  firmwareBoardId = static_cast<quint32>(doc.object().value(kJsonBoardIdKey).toInt());
+  return true;
+}
+
 bool FirmwareImage::isCompatible(quint32 boardId, quint32 firmwareId)
 {
   if (boardId == firmwareId)
@@ -214,9 +240,16 @@ bool FirmwareImage::_px4Load(const QString& imageFilename)
   quint32 firmwareBoardId = static_cast<quint32>(px4Json.value(kJsonBoardIdKey).toInt());
   if (!isCompatible(_boardId, firmwareBoardId))
   {
-    emit statusMessage(
-        tr("Firmware board id does not match connected hardware board id: %1 != %2").arg(firmwareBoardId).arg(_boardId));
-    return false;
+    if (!_force)
+    {
+      emit statusMessage(tr("Firmware board id does not match connected hardware board id: %1 != %2")
+                             .arg(firmwareBoardId)
+                             .arg(_boardId));
+      return false;
+    }
+    emit statusMessage(tr("WARNING: forced flash - firmware board id %1 does not match hardware board id %2")
+                           .arg(firmwareBoardId)
+                           .arg(_boardId));
   }
 
   QByteArray decompressedBytes;

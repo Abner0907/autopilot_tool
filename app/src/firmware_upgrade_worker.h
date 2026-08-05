@@ -2,19 +2,31 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
+
+#include <atomic>
 
 class Bootloader;
 class FirmwareImage;
 class QThread;
-class QTimer;
 
-// Runs board search + the actual bootloader flash sequence on a worker
-// QThread, ported from QGroundControl's
-// Vehicle/VehicleSetup/PX4FirmwareUpgradeThread.cc/h. The Bootloader class
-// blocks on serial I/O (waitForReadyRead loops), so this all has to happen
-// off the GUI thread; FirmwareUpgradeWorker is the QObject that actually
-// lives on that thread, FirmwareUpgradeController is the GUI-thread facade
-// that owns the thread and relays its signals.
+// Runs the whole flash sequence on a worker QThread, following the same
+// steps as mavftp's px_uploader-based mavftp_gui.py upload_firmware():
+//
+//   1. read the board id out of the firmware file
+//   2. see if the selected port is already sitting in its bootloader
+//   3. if not, send MAVLink/NSH reboot-to-bootloader commands at each
+//      flight stack baud rate, wait, then re-scan every serial port for a
+//      board that answers the bootloader protocol
+//   4. compare the board id against the firmware's, giving the GUI a
+//      chance to offer a forced flash on mismatch
+//   5. erase / program / verify / reboot
+//
+// The Bootloader class blocks on serial I/O (waitForReadyRead loops) and
+// the sequence sleeps for seconds at a time while the board re-enumerates,
+// so this all has to happen off the GUI thread; FirmwareUpgradeWorker is
+// the QObject that lives on that thread, FirmwareUpgradeController is the
+// GUI-thread facade that owns the thread and relays its signals.
 class FirmwareUpgradeController;
 
 class FirmwareUpgradeWorker : public QObject
@@ -23,14 +35,18 @@ class FirmwareUpgradeWorker : public QObject
 public:
   explicit FirmwareUpgradeWorker(FirmwareUpgradeController* controller, QObject* parent = nullptr);
 
+  // Callable from the GUI thread while the worker is busy - a queued slot
+  // would not be delivered until the (long, blocking) flash sequence
+  // returned. Takes effect at the next phase/sleep boundary.
+  void requestCancel() { _cancelRequested = true; }
+
 signals:
   void updateProgress(int curr, int total);
-  // firstAttempt: true if this board was already plugged in when the search loop started
-  // (the caller should ask the user to unplug/replug rather than flash it immediately).
-  void foundBoard(bool firstAttempt, const QString& portName, const QString& boardName, bool isSiKRadio);
-  void noBoardFound();
-  void boardGone();
   void foundBoardInfo(quint32 bootloaderVersion, quint32 boardId, quint32 flashSize);
+  // The connected board's id doesn't match the firmware file's. The flash
+  // is aborted; the GUI can ask the user and call flash() again with force
+  // set, as upload_firmware()'s ask_force() does.
+  void boardIdMismatch(quint32 boardId, quint32 firmwareBoardId);
   void error(const QString& errorString);
   void status(const QString& statusText);
   void eraseStarted();
@@ -38,32 +54,53 @@ signals:
   void flashComplete();
 
 public slots:
-  void startFindBoardLoop();
-  void reboot();
-  // Fetches the image to flash from _controller->image() - see the comment
-  // on FirmwareUpgradeController::flash() for why it isn't passed as a
-  // signal argument.
+  // Fetches the firmware file / port / force flag to use from the
+  // controller - see the comment on FirmwareUpgradeController::flash() for
+  // why they aren't passed as signal arguments.
   void flash();
-  void cancel();
   // Connected to QThread::started() so it runs on the worker thread; must
   // be a public slot rather than private since the connection is made from
   // FirmwareUpgradeController, which has no access to this class's private
   // members.
   void init();
 
-private slots:
-  void _findBoardOnce();
-
 private:
-  bool _findBoardFromPorts(QString& portName, QString& boardName, bool& isSiKRadio);
+  // Opens `portName` and reads its board info, i.e. answers "is there a
+  // bootloader on this port?". On success _bootloader is left open and
+  // owned by this object; on failure nothing is left open.
+  bool _openBootloader(const QString& portName, quint32& bootloaderVersion, quint32& boardId, quint32& flashSize);
+  void _closeBootloader();
+  // Reboots the board into its bootloader and scans the serial ports until
+  // one answers. Returns the port it found the bootloader on, or an empty
+  // string.
+  QString _rebootAndFindBootloader(const QString& selectedPort, quint32& bootloaderVersion, quint32& boardId,
+                                   quint32& flashSize);
+  // Ports to probe for a bootloader, known flashable boards first.
+  static QStringList _candidatePorts();
+  static bool _isSiKRadioPort(const QString& portName);
   bool _erase();
+  // Interruptible sleep; returns false if a cancel came in.
+  bool _sleep(int ms);
+  // true if a cancel came in; emits the "cancelled" error and tears the
+  // bootloader connection down when it has.
+  bool _cancelled();
 
   FirmwareUpgradeController* _controller;
   Bootloader* _bootloader = nullptr;
-  QTimer* _findBoardTimer = nullptr;
-  bool _foundBoard = false;
-  bool _findBoardFirstAttempt = true;
-  QString _foundBoardPortName;
+  // Why the last _openBootloader()/reboot attempt failed - kept around
+  // because the Bootloader object itself is destroyed on failure, and
+  // "port is busy" is the one failure worth telling the user about
+  // verbatim.
+  QString _lastOpenError;
+  QString _lastRebootError;
+  std::atomic<bool> _cancelRequested{false};
+
+  // Baud rates a running flight stack may be listening on, tried in turn
+  // when sending the reboot command (px_uploader.py's --baud-flightstack).
+  static const int kFlightStackBauds[2];
+  static const int kRebootSettleMs = 5000;
+  static const int kScanAttempts = 15;
+  static const int kScanIntervalMs = 1500;
 };
 
 // GUI-thread facade: owns the worker thread, forwards commands to it and
@@ -76,26 +113,27 @@ public:
   explicit FirmwareUpgradeController(QObject* parent = nullptr);
   ~FirmwareUpgradeController() override;
 
-  void startFindBoardLoop();
+  // Runs the full detect + flash sequence. `portName` is where the board
+  // is expected to be right now (either already in its bootloader or
+  // running the flight stack); after a reboot into the bootloader it may
+  // well re-enumerate on a different port, which the worker handles.
+  //     force: flash even if the board id doesn't match the firmware's.
+  //
+  // The arguments are stashed in members rather than passed as signal
+  // arguments, mirroring QGroundControl's
+  // PX4FirmwareUpgradeThreadController::flash(); reading them back after
+  // the (argument-less) _flashOnThread() signal is delivered is race-free
+  // because Qt's queued signal delivery is itself a happens-before edge.
+  void flash(const QString& firmwareFile, const QString& portName, bool force);
   void cancel();
-  void reboot();
 
-  // Caller must keep `image` alive until flashComplete()/error() fires.
-  // The pointer is stashed in _image rather than passed as a signal
-  // argument, since queued cross-thread signal args need to be registered
-  // with qRegisterMetaType; storing it as a plain member and reading it
-  // back after the (argument-less) _flashOnThread() signal is delivered is
-  // race-free because Qt's queued signal delivery is itself a
-  // happens-before edge, exactly as QGroundControl's
-  // PX4FirmwareUpgradeThreadController::flash() does.
-  void flash(const FirmwareImage* image);
-  const FirmwareImage* image() const { return _image; }
+  QString firmwareFile() const { return _firmwareFile; }
+  QString portName() const { return _portName; }
+  bool force() const { return _force; }
 
 signals:
-  void foundBoard(bool firstAttempt, const QString& portName, const QString& boardName, bool isSiKRadio);
-  void noBoardFound();
-  void boardGone();
   void foundBoardInfo(quint32 bootloaderVersion, quint32 boardId, quint32 flashSize);
+  void boardIdMismatch(quint32 boardId, quint32 firmwareBoardId);
   void error(const QString& errorString);
   void status(const QString& statusText);
   void eraseStarted();
@@ -103,14 +141,13 @@ signals:
   void flashComplete();
   void updateProgress(int curr, int total);
 
-  // Internal signals used to invoke the worker on its own thread
-  void _startFindBoardLoopOnThread();
-  void _rebootOnThread();
+  // Internal signal used to invoke the worker on its own thread
   void _flashOnThread();
-  void _cancelOnThread();
 
 private:
   FirmwareUpgradeWorker* _worker = nullptr;
   QThread* _workerThread = nullptr;
-  const FirmwareImage* _image = nullptr;
+  QString _firmwareFile;
+  QString _portName;
+  bool _force = false;
 };
