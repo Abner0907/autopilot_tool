@@ -20,6 +20,29 @@
 #include <QTimer>
 #include <QVBoxLayout>
 
+namespace
+{
+// Element-wise instead of QStringList::operator==: on Qt 5.15 that operator
+// instantiates QList<QString>::op_eq_impl, which calls
+// stdext::make_checked_array_iterator - removed from recent MSVC toolchains,
+// so the Qt 5 Windows build fails to compile it (error C2653: 'stdext').
+bool samePortList(const QStringList& lhs, const QStringList& rhs)
+{
+  if (lhs.size() != rhs.size())
+  {
+    return false;
+  }
+  for (int i = 0; i < lhs.size(); i++)
+  {
+    if (lhs.at(i) != rhs.at(i))
+    {
+      return false;
+    }
+  }
+  return true;
+}
+}  // namespace
+
 FirmwareUpgradeWindow::FirmwareUpgradeWindow(QWidget* parent) : QWidget(parent)
 {
   setWindowTitle("Firmware Upgrade");
@@ -154,7 +177,7 @@ void FirmwareUpgradeWindow::refreshPorts()
     labels.append(label);
   }
 
-  if (portNames == _knownPorts)
+  if (samePortList(portNames, _knownPorts))
   {
     return;
   }
