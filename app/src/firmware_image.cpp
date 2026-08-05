@@ -266,26 +266,26 @@ bool FirmwareImage::_px4Load(const QString& imageFilename)
 
   // Store decompressed image file next to the original firmware file
   QDir imageDir = QFileInfo(imageFilename).dir();
-  QString decompressFilename = imageDir.filePath(QFileInfo(imageFilename).completeBaseName() + ".flash.bin");
+  // QString decompressFilename = imageDir.filePath(QFileInfo(imageFilename).completeBaseName() + ".flash.bin");
 
-  QFile decompressFile(decompressFilename);
-  if (!decompressFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
-  {
-    emit statusMessage(
-        tr("Unable to open decompressed file %1 for writing, error: %2").arg(decompressFilename, decompressFile.errorString()));
-    return false;
-  }
+  // QFile decompressFile(decompressFilename);
+  // if (!decompressFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
+  // {
+  //   emit statusMessage(
+  //       tr("Unable to open decompressed file %1 for writing, error: %2").arg(decompressFilename, decompressFile.errorString()));
+  //   return false;
+  // }
 
-  qint64 bytesWritten = decompressFile.write(decompressedBytes);
-  if (bytesWritten != decompressedBytes.length())
-  {
-    emit statusMessage(tr("Write failed for decompressed image file, error: %1").arg(decompressFile.errorString()));
-    return false;
-  }
-  decompressFile.close();
+  // qint64 bytesWritten = decompressFile.write(decompressedBytes);
+  // if (bytesWritten != decompressedBytes.length())
+  // {
+  //   emit statusMessage(tr("Write failed for decompressed image file, error: %1").arg(decompressFile.errorString()));
+  //   return false;
+  // }
+  // decompressFile.close();
 
-  _imageSize = static_cast<quint32>(decompressedBytes.length());
-  _binFilename = decompressFilename;
+  // _imageSize = static_cast<quint32>(decompressedBytes.length());
+  _binFilename = imageDir.filePath(QFileInfo(imageFilename).completeBaseName() + ".px4");;
 
   return true;
 }

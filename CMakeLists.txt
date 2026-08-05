@@ -184,6 +184,15 @@ target_include_directories(Autopilot_Tools PRIVATE
 
 target_compile_definitions(Autopilot_Tools PRIVATE MAVLINK_USE_MESSAGE_INFO)
 
+if(MSVC AND QT_VERSION_MAJOR EQUAL 5)
+    # Qt 5.15.x qlist.h uses stdext::make_checked_array_iterator on any MSVC >= VS2015.
+    # VS 2022+ only defines the stdext namespace when _ITERATOR_DEBUG_LEVEL > 0, but
+    # Release builds default to 0. Level 1 restores stdext with bounds-checking only.
+    target_compile_definitions(Autopilot_Tools PRIVATE
+        $<$<NOT:$<CONFIG:Debug>>:_ITERATOR_DEBUG_LEVEL=1>
+    )
+endif()
+
 target_link_libraries(Autopilot_Tools PRIVATE
     Qt${QT_VERSION_MAJOR}::Widgets
     Qt${QT_VERSION_MAJOR}::Network
