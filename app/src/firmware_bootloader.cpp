@@ -6,6 +6,8 @@
 #include <QFile>
 #include <QThread>
 
+#include <cstring>
+
 namespace
 {
 // Non-inverted zlib-polynomial CRC32, ported from QGroundControl's
@@ -473,13 +475,16 @@ Error:
 
 bool Bootloader::_binProgram(const FirmwareImage* image)
 {
-  QFile firmwareFile(image->binFilename());
-  if (!firmwareFile.open(QIODevice::ReadOnly))
+  // Programmed straight from the image FirmwareImage holds in memory - for
+  // a .px4/.apj that is its decompressed payload, with no intermediate file
+  // on disk.
+  const QByteArray& imageBytes = image->imageBytes();
+  const quint32 imageSize = static_cast<quint32>(imageBytes.size());
+  if (imageSize == 0)
   {
-    _errorString = tr("Unable to open firmware file %1: %2").arg(image->binFilename(), firmwareFile.errorString());
+    _errorString = tr("Firmware image is empty");
     return false;
   }
-  quint32 imageSize = static_cast<quint32>(firmwareFile.size());
 
   quint8 imageBuf[kProgMultiMax];
   quint32 bytesSent = 0;
@@ -493,12 +498,7 @@ bool Bootloader::_binProgram(const FirmwareImage* image)
       bytesToSend = static_cast<int>(sizeof(imageBuf));
     }
 
-    int bytesRead = firmwareFile.read(reinterpret_cast<char*>(imageBuf), bytesToSend);
-    if (bytesRead == -1 || bytesRead != bytesToSend)
-    {
-      _errorString = tr("Firmware file read failed: %1").arg(firmwareFile.errorString());
-      return false;
-    }
+    memcpy(imageBuf, imageBytes.constData() + bytesSent, static_cast<size_t>(bytesToSend));
 
     bool failed = true;
     if (_write(kProtoProgMulti) && _write(static_cast<quint8>(bytesToSend)) && _write(imageBuf, bytesToSend) &&
@@ -522,7 +522,6 @@ bool Bootloader::_binProgram(const FirmwareImage* image)
 
     emit updateProgress(bytesSent, imageSize);
   }
-  firmwareFile.close();
 
   // The board computes its CRC over the entire flash size, remainder filled with 0xFF.
   while (bytesSent < _boardFlashSize)
@@ -638,13 +637,8 @@ bool Bootloader::_verifyBytes(const FirmwareImage* image)
 
 bool Bootloader::_binVerifyBytes(const FirmwareImage* image)
 {
-  QFile firmwareFile(image->binFilename());
-  if (!firmwareFile.open(QIODevice::ReadOnly))
-  {
-    _errorString = tr("Unable to open firmware file %1: %2").arg(image->binFilename(), firmwareFile.errorString());
-    return false;
-  }
-  quint32 imageSize = static_cast<quint32>(firmwareFile.size());
+  const QByteArray& imageBytes = image->imageBytes();
+  const quint32 imageSize = static_cast<quint32>(imageBytes.size());
 
   if (!_sendCommand(kProtoChipVerify))
   {
@@ -663,12 +657,7 @@ bool Bootloader::_binVerifyBytes(const FirmwareImage* image)
       bytesToRead = static_cast<int>(sizeof(readBuf));
     }
 
-    int bytesRead = firmwareFile.read(reinterpret_cast<char*>(fileBuf), bytesToRead);
-    if (bytesRead == -1 || bytesRead != bytesToRead)
-    {
-      _errorString = tr("Firmware file read failed: %1").arg(firmwareFile.errorString());
-      return false;
-    }
+    memcpy(fileBuf, imageBytes.constData() + bytesVerified, static_cast<size_t>(bytesToRead));
 
     bool failed = true;
     if (_write(kProtoReadMulti) && _write(static_cast<quint8>(bytesToRead)) && _write(kProtoEoc))
@@ -704,8 +693,6 @@ bool Bootloader::_binVerifyBytes(const FirmwareImage* image)
 
     emit updateProgress(bytesVerified, imageSize);
   }
-
-  firmwareFile.close();
 
   return true;
 }

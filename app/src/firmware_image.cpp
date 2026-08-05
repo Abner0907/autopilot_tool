@@ -2,7 +2,6 @@
 
 #include "firmware_bootloader.h"
 
-#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -264,28 +263,17 @@ bool FirmwareImage::_px4Load(const QString& imageFilename)
     decompressedBytes.append(static_cast<char>(static_cast<unsigned char>(0xFF)));
   }
 
-  // Store decompressed image file next to the original firmware file
-  QDir imageDir = QFileInfo(imageFilename).dir();
-  // QString decompressFilename = imageDir.filePath(QFileInfo(imageFilename).completeBaseName() + ".flash.bin");
+  // The image stays in memory and is programmed straight out of the .px4 -
+  // no .flash.bin is written beside the firmware file. QGC's original wrote
+  // one, but that fails outright wherever the chosen file's directory isn't
+  // writable (Android content locations, a read-only share), and it left
+  // stray files behind. px_uploader.py keeps the image in memory the same
+  // way.
+  _imageBytes = decompressedBytes;
+  _imageSize = static_cast<quint32>(_imageBytes.size());
+  _imageFilename = imageFilename;
 
-  // QFile decompressFile(decompressFilename);
-  // if (!decompressFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
-  // {
-  //   emit statusMessage(
-  //       tr("Unable to open decompressed file %1 for writing, error: %2").arg(decompressFilename, decompressFile.errorString()));
-  //   return false;
-  // }
-
-  // qint64 bytesWritten = decompressFile.write(decompressedBytes);
-  // if (bytesWritten != decompressedBytes.length())
-  // {
-  //   emit statusMessage(tr("Write failed for decompressed image file, error: %1").arg(decompressFile.errorString()));
-  //   return false;
-  // }
-  // decompressFile.close();
-
-  // _imageSize = static_cast<quint32>(decompressedBytes.length());
-  _binFilename = imageDir.filePath(QFileInfo(imageFilename).completeBaseName() + ".px4");;
+  emit statusMessage(tr("Firmware image: %1 bytes (from %2)").arg(_imageSize).arg(QFileInfo(imageFilename).fileName()));
 
   return true;
 }
@@ -374,10 +362,18 @@ bool FirmwareImage::_binLoad(const QString& imageFilename)
     return false;
   }
 
-  _imageSize = static_cast<quint32>(binFile.size());
+  _imageBytes = binFile.readAll();
   binFile.close();
 
-  _binFilename = imageFilename;
+  // Pad to a 4-byte boundary, as the .px4 path does - PROG_MULTI writes
+  // whole words.
+  while ((_imageBytes.size() % 4) != 0)
+  {
+    _imageBytes.append(static_cast<char>(static_cast<unsigned char>(0xFF)));
+  }
+
+  _imageSize = static_cast<quint32>(_imageBytes.size());
+  _imageFilename = imageFilename;
 
   return true;
 }

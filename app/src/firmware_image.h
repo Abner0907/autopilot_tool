@@ -35,8 +35,16 @@ public:
   static bool peekBoardId(const QString& imageFilename, quint32& firmwareBoardId);
 
   quint32 imageSize() const { return _imageSize; }
+  // true: the image is a flat block of flash bytes (.bin, and .px4/.apj
+  // once its payload is decompressed), programmed with PROG_MULTI from
+  // imageBytes(). false: Intel HEX (.ihx), programmed block by block from
+  // ihxGetBlock().
   bool imageIsBinFormat() const { return _binFormat; }
-  QString binFilename() const { return _binFilename; }
+  // The bytes to program, held in memory - nothing is written to disk
+  // between loading the firmware file and flashing it.
+  const QByteArray& imageBytes() const { return _imageBytes; }
+  // The firmware file these bytes came from, for messages.
+  QString imageFilename() const { return _imageFilename; }
 
   quint16 ihxBlockCount() const;
   bool ihxGetBlock(quint16 index, quint16& address, QByteArray& bytes) const;
@@ -67,7 +75,8 @@ private:
   bool _binFormat = false;
   bool _force = false;
   quint32 _boardId = 0;
-  QString _binFilename;
+  QByteArray _imageBytes;
+  QString _imageFilename;
   QList<IntelHexBlock> _ihxBlocks;
   quint32 _imageSize = 0;
 
