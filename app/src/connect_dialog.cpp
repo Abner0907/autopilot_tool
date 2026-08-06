@@ -13,6 +13,7 @@
 #include <QWidget>
 
 #include "serial_link.h"
+#include "screen_scaling.h"
 #include "udp_link.h"
 #include <QLineEdit>
 
@@ -80,6 +81,11 @@ ConnectDialog::ConnectDialog(QWidget* parent) : QDialog(parent)
   mainLayout->addWidget(buttons);
 
   refreshSerialPorts();
+
+  // The dialog is laid out at desktop metrics like every other window, so on
+  // a phone it needs the same treatment: scaled onto the screen rather than
+  // opened wider than it. 480x400 is roughly what the form asks for.
+  ScreenScaling::applyPreferredSize(this, 480, 400);
 }
 
 void ConnectDialog::refreshSerialPorts()

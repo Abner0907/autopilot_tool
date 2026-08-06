@@ -1,12 +1,21 @@
 #include "screen_scaling.h"
 
 #include <QApplication>
+#include <QEvent>
 #include <QFont>
+#include <QGraphicsProxyWidget>
+#include <QGraphicsScene>
+#include <QGraphicsView>
 #include <QGuiApplication>
+#include <QMainWindow>
+#include <QPainter>
 #include <QRect>
 #include <QScreen>
+#include <QScrollArea>
 #include <QSize>
+#include <QVBoxLayout>
 #include <QWidget>
+#include <QtMath>
 
 namespace
 {
@@ -27,6 +36,245 @@ constexpr int kMinPlausibleScreenEdge = 240;
 // regardless of how little room there is.
 constexpr qreal kMinFontScale = 0.7;
 constexpr qreal kMinFontPointSize = 6.0;
+
+// Smallest usable minimum size for a window's content. minimumSizeHint() can
+// legitimately be 0 for a widget that is happy to be squashed; scaling
+// against 0 would divide by zero below.
+constexpr int kMinContentEdge = 1;
+
+// The logical size the content has to be laid out at for nothing to be
+// clipped or scrolled. Anything smaller than the design size is rounded up
+// to it, so the phone shows the same proportions the desktop does rather
+// than a cramped variant of the layout.
+QSize contentNaturalSize(QWidget* content, const QSize& designSize)
+{
+  // sizeHint, not minimumSizeHint: the minimum is the size at which Qt
+  // stops shrinking a widget, which for scrollable content is well below
+  // the size at which all of it is visible.
+  QSize natural = content->sizeHint().expandedTo(content->minimumSizeHint()).expandedTo(content->minimumSize());
+
+  // A QScrollArea reports its own small hint - scrolling is exactly what it
+  // exists to do - so asking it would defeat the purpose. What matters is
+  // the size its contents need in order not to scroll, and that is the size
+  // a resizable scroll area lays its inner widget out at.
+  if (auto* area = qobject_cast<QScrollArea*>(content))
+  {
+    if (QWidget* inner = area->widget())
+    {
+      const int frame = 2 * area->frameWidth();
+      const QSize innerNatural =
+          inner->sizeHint().expandedTo(inner->minimumSizeHint()).expandedTo(inner->minimumSize());
+      natural = natural.expandedTo(innerNatural + QSize(frame, frame));
+    }
+  }
+
+  return natural.expandedTo(designSize).expandedTo(QSize(kMinContentEdge, kMinContentEdge));
+}
+
+// Hosts the desktop layout at its natural (desktop) logical size and draws
+// it through a uniform scale transform, so a phone screen shows the same UI
+// the desktop does, just smaller - every font, box and gap shrunk by the
+// same factor.
+//
+// This exists because shrinking fonts and paddings (see
+// applyApplicationScaling) cannot actually guarantee a fit: a large part of
+// every widget's minimum size comes from its content (text lengths, table
+// columns, explicit minimum heights), which does not shrink proportionally
+// with the font. Past a certain point the layout stops getting smaller and
+// the leftovers have to scroll - which is precisely what a phone user ends
+// up doing. A geometric transform has no such floor: the content is laid
+// out at a size that is known to fit it, and the transform maps that
+// rectangle onto whatever the screen happens to be.
+class ProportionalFitView : public QGraphicsView
+{
+public:
+  ProportionalFitView(QWidget* content, const QSize& designSize, QWidget* parent)
+    : QGraphicsView(parent), _content(content), _designSize(designSize)
+  {
+    setFrameShape(QFrame::NoFrame);
+    // The content is always scaled to fit, so scrollbars would never have
+    // anything to scroll - and their width would eat into the fit.
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    // Without smoothing, downscaled text and the attitude indicator's arcs
+    // alias badly - this is the difference between "small" and "unreadable".
+    setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing | QPainter::SmoothPixmapTransform);
+    // The scene rect is kept exactly equal to the content rect in refit(),
+    // so the view must anchor to it rather than centering leftover space.
+    setAlignment(Qt::AlignLeft | Qt::AlignTop);
+    setTransformationAnchor(QGraphicsView::NoAnchor);
+    setViewportUpdateMode(QGraphicsView::FullViewportUpdate);
+
+    auto* scene = new QGraphicsScene(this);
+    setScene(scene);
+    // addWidget() requires an unparented widget; both installers hand over
+    // ownership of `content` before constructing this view.
+    _proxy = scene->addWidget(content);
+  }
+
+protected:
+  void resizeEvent(QResizeEvent* event) override
+  {
+    QGraphicsView::resizeEvent(event);
+    refit();
+  }
+
+  void showEvent(QShowEvent* event) override
+  {
+    QGraphicsView::showEvent(event);
+    // The first resize can arrive before the content has been polished, so
+    // its minimum size hint is only trustworthy from here on.
+    refit();
+  }
+
+private:
+  void refit()
+  {
+    const QSize viewSize = viewport()->size();
+    if (viewSize.isEmpty())
+    {
+      return;
+    }
+
+    const QSize minimum = contentNaturalSize(_content, _designSize);
+    const qreal factor = qMin(qMin(qreal(viewSize.width()) / minimum.width(), qreal(viewSize.height()) / minimum.height()),
+                              qreal(1.0));
+
+    setTransform(QTransform::fromScale(factor, factor));
+
+    // Laying the content out at exactly the viewport's size in scene
+    // coordinates (rather than at `minimum`) means it fills the screen
+    // edge to edge instead of sitting letterboxed inside it: the axis that
+    // isn't the binding one hands its slack to the stretchy panels, exactly
+    // as maximizing the window on the desktop does. It is never smaller
+    // than `minimum`, since `factor` was derived from it.
+    const QSize logical(qMax(minimum.width(), qFloor(viewSize.width() / factor)),
+                        qMax(minimum.height(), qFloor(viewSize.height() / factor)));
+    _proxy->resize(logical);
+    scene()->setSceneRect(QRectF(QPointF(0, 0), QSizeF(logical)));
+  }
+
+  QWidget* _content;
+  QSize _designSize;
+  QGraphicsProxyWidget* _proxy = nullptr;
+};
+
+// Takes the scroll containers back out of a window's contents. They exist
+// only to work around the desktop problem of a window whose combined
+// minimum size exceeds the screen; inside the fit view that problem cannot
+// arise - the content is laid out in a scene at whatever size it needs, and
+// the transform is what makes it land on screen - so leaving them in would
+// only reintroduce the scrolling this mode exists to eliminate.
+//
+// Only QScrollArea is unwrapped. Widgets that scroll because scrolling is
+// their job (the console's QTextEdit, the parameter table) are
+// QAbstractScrollAreas, not QScrollAreas, and are deliberately left alone.
+QWidget* removeScrollContainers(QWidget* content)
+{
+  // The content itself may be the scroll area (a QMainWindow whose central
+  // widget is one), in which case its inner widget becomes the content.
+  if (auto* area = qobject_cast<QScrollArea*>(content))
+  {
+    if (area->widgetResizable() && area->widget())
+    {
+      // takeWidget() hands back an unparented widget - exactly what the
+      // scene needs.
+      content = area->takeWidget();
+      delete area;
+    }
+  }
+
+  // Nested ones (a window that scrolls one panel of its layout) get spliced
+  // out of the layout they sit in. replaceWidget() searches recursively.
+  if (QLayout* layout = content->layout())
+  {
+    const auto areas = content->findChildren<QScrollArea*>();
+    for (auto* area : areas)
+    {
+      if (!area->widgetResizable() || !area->widget())
+      {
+        continue;
+      }
+      QWidget* inner = area->takeWidget();
+      QLayoutItem* replaced = layout->replaceWidget(area, inner);
+      if (!replaced)
+      {
+        // Not in this layout after all - put it back rather than dropping
+        // the panel on the floor.
+        area->setWidget(inner);
+        continue;
+      }
+      delete replaced;
+      delete area;
+    }
+  }
+
+  return content;
+}
+
+// Moves a window's existing contents inside a ProportionalFitView. Called
+// once, on the window's first show: the windows that ask for this do so from
+// their constructor, before they have built their layout.
+void installProportionalFit(QWidget* window, const QSize& designSize)
+{
+  if (auto* mainWindow = qobject_cast<QMainWindow*>(window))
+  {
+    // takeCentralWidget() hands back an unparented widget, which is what
+    // the scene needs.
+    QWidget* content = mainWindow->takeCentralWidget();
+    if (!content)
+    {
+      return;
+    }
+    content = removeScrollContainers(content);
+    mainWindow->setCentralWidget(new ProportionalFitView(content, designSize, mainWindow));
+    return;
+  }
+
+  QLayout* existingLayout = window->layout();
+  if (!existingLayout)
+  {
+    return;
+  }
+
+  // Handing an already-installed layout to another widget is supported:
+  // QWidget::setLayout() detaches it from its previous widget and reparents
+  // every widget it manages to the new one. That leaves `window` free to
+  // take the layout holding the view.
+  auto* content = new QWidget;
+  content->setLayout(existingLayout);
+  content = removeScrollContainers(content);
+
+  auto* outerLayout = new QVBoxLayout(window);
+  outerLayout->setContentsMargins(0, 0, 0, 0);
+  outerLayout->addWidget(new ProportionalFitView(content, designSize, window));
+}
+
+// Defers installProportionalFit() to the window's first show, then gets out
+// of the way.
+class ProportionalFitInstaller : public QObject
+{
+public:
+  ProportionalFitInstaller(QWidget* window, const QSize& designSize) : QObject(window), _designSize(designSize)
+  {
+    window->installEventFilter(this);
+  }
+
+protected:
+  bool eventFilter(QObject* watched, QEvent* event) override
+  {
+    if (event->type() == QEvent::Show && watched == parent())
+    {
+      watched->removeEventFilter(this);
+      installProportionalFit(qobject_cast<QWidget*>(watched), _designSize);
+      deleteLater();
+    }
+    return QObject::eventFilter(watched, event);
+  }
+
+private:
+  QSize _designSize;
+};
 }  // namespace
 
 bool ScreenScaling::availableScreenSize(QSize& size)
@@ -54,8 +302,51 @@ bool ScreenScaling::availableScreenSize(QSize& size)
   return true;
 }
 
+bool ScreenScaling::usesProportionalFit()
+{
+  static const bool enabled = []()
+  {
+    // The manual override is the escape hatch for exercising the old
+    // shrink-the-font path on a desktop, so it turns this off.
+    if (!qEnvironmentVariableIsEmpty("AUTOPILOT_TOOLS_UI_SCALE"))
+    {
+      return false;
+    }
+    if (qEnvironmentVariableIntValue("AUTOPILOT_TOOLS_NO_FIT") != 0)
+    {
+      return false;
+    }
+    // Escape hatch for checking the phone layout on a desktop:
+    // AUTOPILOT_TOOLS_FORCE_FIT=1 ./Autopilot_Tools, then resize the window
+    // to a phone-shaped rectangle.
+    if (qEnvironmentVariableIntValue("AUTOPILOT_TOOLS_FORCE_FIT") != 0)
+    {
+      return true;
+    }
+
+    QSize available;
+    if (!availableScreenSize(available))
+    {
+      return false;
+    }
+    return available.width() < kDesignWidth || available.height() < kDesignHeight;
+  }();
+  return enabled;
+}
+
 qreal ScreenScaling::scale()
 {
+  // In proportional-fit mode the view transform does all the shrinking, and
+  // it can only reproduce the desktop's proportions if the widgets are laid
+  // out at their desktop sizes. So every other adaptation here - smaller
+  // fonts, trimmed padding, stacked rows - switches off: scale() is 1.0,
+  // which makes isCompact() false and turns scaled() into the identity.
+  if (usesProportionalFit())
+  {
+    return qreal(1.0);
+  }
+
+
   // Screens don't change size while the app runs, and every widget asks for
   // this during construction, so compute it once. The primary screen is
   // used rather than a per-widget one: on Android there is only one, and on
@@ -97,6 +388,16 @@ bool ScreenScaling::isCompact()
 
 bool ScreenScaling::preferVerticalStacking()
 {
+  // Never in proportional-fit mode. Re-arranging the panels into a single
+  // column would buy scale on a portrait screen (~43% instead of ~23%), but
+  // it is no longer the desktop's layout - and showing the desktop layout,
+  // just smaller, is the whole point of that mode. Only the legacy
+  // shrink-the-font path, which cannot scale the layout down on its own,
+  // trades the arrangement away for room.
+  if (usesProportionalFit())
+  {
+    return false;
+  }
   if (!isCompact())
   {
     return false;
@@ -150,6 +451,22 @@ void ScreenScaling::applyApplicationScaling(QApplication& app)
 
 void ScreenScaling::applyPreferredSize(QWidget* window, int preferredWidth, int preferredHeight)
 {
+  if (usesProportionalFit())
+  {
+    // The window takes the whole screen and its contents are scaled onto
+    // it, so the preferred size becomes the layout's design size rather
+    // than a window size.
+    new ProportionalFitInstaller(window, QSize(preferredWidth, preferredHeight));
+
+    QSize screen;
+    if (availableScreenSize(screen))
+    {
+      window->resize(screen);
+      window->setWindowState(window->windowState() | Qt::WindowMaximized);
+    }
+    return;
+  }
+
   QSize available;
   if (!availableScreenSize(available))
   {

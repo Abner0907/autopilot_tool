@@ -85,11 +85,12 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   auto* central = new QWidget(this);
   auto* layout = new QVBoxLayout(central);
 
-  // On a phone in portrait, every row that is side-by-side on the desktop
-  // stacks vertically instead: width is the binding constraint there, and
-  // the window scrolls vertically anyway (see the QScrollArea at the end of
-  // this constructor). A compact landscape screen keeps its columns - there
-  // height is what is scarce.
+  // Only the legacy small-screen path re-arranges anything: there a phone in
+  // portrait stacks the rows that sit side by side on the desktop, because
+  // shrinking fonts alone cannot make the desktop arrangement fit. In
+  // proportional-fit mode - what a phone actually runs - this is always
+  // LeftToRight: the desktop layout is kept exactly as it is and scaled
+  // down. See screen_scaling.h.
   const QBoxLayout::Direction rowDirection =
       ScreenScaling::preferVerticalStacking() ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
 
@@ -195,6 +196,11 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   // size" from "content's natural size": the window can be resized/maximized
   // freely, and content that doesn't fit simply scrolls instead of forcing
   // the window open.
+  //
+  // This is the desktop arrangement only. On a small screen the app runs in
+  // proportional-fit mode, where this scroll area is taken back out and the
+  // whole layout is scaled to fit instead - nothing scrolls there, by
+  // design. See screen_scaling.h.
   auto* scrollArea = new QScrollArea(this);
   scrollArea->setWidget(central);
   scrollArea->setWidgetResizable(true);

@@ -48,8 +48,9 @@ FirmwareUpgradeWindow::FirmwareUpgradeWindow(QWidget* parent) : QWidget(parent)
   setWindowTitle("Firmware Upgrade");
   setWindowFlag(Qt::Window);
   // Opens at 700x600 on a desktop, and at the screen's size (maximized) on
-  // anything smaller - with the scroll area below, content that still
-  // doesn't fit scrolls instead of being cut off.
+  // anything smaller. On a desktop the scroll area below catches content
+  // that still doesn't fit; on a small screen the window is scaled to fit
+  // instead and that scroll area is removed. See screen_scaling.h.
   ScreenScaling::applyPreferredSize(this, 700, 600);
 
   auto* content = new QWidget(this);

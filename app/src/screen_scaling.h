@@ -25,6 +25,18 @@ namespace ScreenScaling
 // screen, which is the signal for callers to keep their configured size.
 bool availableScreenSize(QSize& size);
 
+// true when the screen is too small for the desktop layout and the app
+// therefore lays its windows out at their desktop size and scales that
+// rectangle geometrically onto the screen (see applyPreferredSize), rather
+// than shrinking fonts and paddings and letting the remainder scroll.
+//
+// This is the mode a phone runs in: it is the only one that can guarantee
+// the whole UI is on screen at once, because a widget's minimum size is
+// mostly driven by its content rather than by its font. In this mode
+// scale() is 1.0 - the transform, not the individual size constants, does
+// the shrinking - so isCompact() is false and scaled() is the identity.
+bool usesProportionalFit();
+
 // Factor to apply to sizes chosen for the desktop layout: 1.0 on a normal
 // desktop screen (and whenever availableScreenSize() fails), shrinking
 // towards kMinScale as the screen gets smaller than the design size.
