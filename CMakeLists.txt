@@ -12,6 +12,29 @@ if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version" FORCE)
 endif()
 
+# The version shown in the window title. Resolved from the git tag so a
+# tagged build identifies itself without anyone editing a version string by
+# hand. CI passes -DAUTOPILOT_TOOLS_VERSION explicitly (a tag push there is
+# the authoritative version); locally we fall back to `git describe`, and to
+# PROJECT_VERSION when there is no tag or no git at all (e.g. a source
+# tarball).
+if(NOT AUTOPILOT_TOOLS_VERSION)
+    find_package(Git QUIET)
+    if(GIT_FOUND)
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" describe --tags --always
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            OUTPUT_VARIABLE AUTOPILOT_TOOLS_VERSION
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+        )
+    endif()
+endif()
+if(NOT AUTOPILOT_TOOLS_VERSION)
+    set(AUTOPILOT_TOOLS_VERSION "v${PROJECT_VERSION}")
+endif()
+message(STATUS "Autopilot Tools version: ${AUTOPILOT_TOOLS_VERSION}")
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -182,7 +205,10 @@ target_include_directories(Autopilot_Tools PRIVATE
     ${CMAKE_SOURCE_DIR}/app/src
 )
 
-target_compile_definitions(Autopilot_Tools PRIVATE MAVLINK_USE_MESSAGE_INFO)
+target_compile_definitions(Autopilot_Tools PRIVATE
+    MAVLINK_USE_MESSAGE_INFO
+    AUTOPILOT_TOOLS_VERSION="${AUTOPILOT_TOOLS_VERSION}"
+)
 
 if(MSVC AND QT_VERSION_MAJOR EQUAL 5)
     # Qt 5.15.x qlist.h uses stdext::make_checked_array_iterator on any MSVC >= VS2015.

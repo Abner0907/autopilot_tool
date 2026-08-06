@@ -66,7 +66,13 @@ QString linkStatusStyle(const QString& color = QString())
 MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   : QMainWindow(parent)
 {
+  // AUTOPILOT_TOOLS_VERSION is the git tag, injected by CMake - guarded so
+  // the file still compiles if it's built outside that build system.
+#ifdef AUTOPILOT_TOOLS_VERSION
+  setWindowTitle(QString("Autopilot Tools (%1)").arg(AUTOPILOT_TOOLS_VERSION));
+#else
   setWindowTitle("Autopilot Tools");
+#endif
 
   _receiver = new MavlinkReceiver(this);
   connect(_receiver, &MavlinkReceiver::firmwareVersionReceived, this, &MainWindow::onFirmwareVersionReceived);

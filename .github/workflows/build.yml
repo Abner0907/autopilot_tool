@@ -8,7 +8,33 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Single source of truth for the version stamped into the binaries and the
+  # artifact names. On a tag push that is the tag itself; otherwise `git
+  # describe` gives the nearest tag plus the commit distance, so an untagged
+  # CI build is still identifiable.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      # fetch-depth: 0 - the default shallow checkout has no tags, so
+      # `git describe` would fail.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: resolve
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            v="${{ github.ref_name }}"
+          else
+            v="$(git describe --tags --always)"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "Version: $v"
+
   ubuntu:
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,7 +45,7 @@ jobs:
           sudo apt-get install -y qtbase5-dev qtbase5-dev-tools libqt5serialport5-dev
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DAUTOPILOT_TOOLS_VERSION=${{ needs.version.outputs.version }}
 
       - name: Build
         run: cmake --build build --config Release -j$(nproc)
@@ -55,10 +81,11 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Autopilot_Tools-ubuntu
+          name: Autopilot_Tools-ubuntu_${{ needs.version.outputs.version }}
           path: "*.AppImage"
 
   macos:
+    needs: version
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,7 +94,7 @@ jobs:
         run: brew install qt@5
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt@5)"
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt@5)" -DAUTOPILOT_TOOLS_VERSION=${{ needs.version.outputs.version }}
 
       - name: Build
         run: cmake --build build --config Release -j$(sysctl -n hw.ncpu)
@@ -121,7 +148,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Autopilot_Tools-macos
+          name: Autopilot_Tools-macos_${{ needs.version.outputs.version }}
           path: Autopilot_Tools-macos.zip
 
       # Built with hdiutil rather than create-dmg: create-dmg drives Finder
@@ -151,10 +178,11 @@ jobs:
       - name: Upload DMG
         uses: actions/upload-artifact@v4
         with:
-          name: Autopilot_Tools-macos-dmg
+          name: Autopilot_Tools-macos-dmg_${{ needs.version.outputs.version }}
           path: Autopilot_Tools-macos.dmg
 
   windows:
+    needs: version
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -188,7 +216,7 @@ jobs:
           modules: ${{ matrix.qt_modules }}
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DAUTOPILOT_TOOLS_VERSION=${{ needs.version.outputs.version }}
 
       - name: Build
         run: cmake --build build --config Release
@@ -210,13 +238,14 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Autopilot_Tools-windows-${{ matrix.label }}
+          name: Autopilot_Tools-windows-${{ matrix.label }}_${{ needs.version.outputs.version }}
           path: Autopilot_Tools-windows-${{ matrix.label }}.zip
 
   android:
     # Qt 6.6 was built with Android NDK r25b.  Keeping that NDK version
     # avoids ABI/symbol mismatches when linking against Qt's prebuilt Android
     # libraries.  arm64-v8a covers current 64-bit Android devices.
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -266,6 +295,7 @@ jobs:
             -B build \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
+            -DAUTOPILOT_TOOLS_VERSION=${{ needs.version.outputs.version }} \
             -DCMAKE_TOOLCHAIN_FILE="$QT_ROOT_DIR/lib/cmake/Qt6/qt.toolchain.cmake" \
             -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
             -DCMAKE_ANDROID_NDK="$ANDROID_SDK_ROOT/ndk/25.2.9519653" \
@@ -287,7 +317,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Autopilot_Tools-android-arm64-v8a
+          name: Autopilot_Tools-android-arm64-v8a_${{ needs.version.outputs.version }}
           path: Autopilot_Tools-android-arm64-v8a-debug.apk
 
   # Publishes a proper GitHub Release (Releases page, not just a CI-run
@@ -295,7 +325,7 @@ jobs:
   # tag (v1.0.0, v2.3.1, ...) is pushed - `git tag v1.0.0 && git push origin
   # v1.0.0` is what triggers this.
   release:
-    needs: [ubuntu, macos, windows, android]
+    needs: [version, ubuntu, macos, windows, android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     # Needed to create the release itself - many repos/orgs now default
@@ -316,11 +346,11 @@ jobs:
           # nothing.
           fail_on_unmatched_files: false
           files: |
-            artifacts/Autopilot_Tools-ubuntu/*
-            artifacts/Autopilot_Tools-macos/*
-            artifacts/Autopilot_Tools-macos-dmg/*
-            artifacts/Autopilot_Tools-windows-qt5/*
-            artifacts/Autopilot_Tools-windows-qt6/*
-            artifacts/Autopilot_Tools-android-arm64-v8a/*
+            artifacts/Autopilot_Tools-ubuntu_${{ needs.version.outputs.version }}/*
+            artifacts/Autopilot_Tools-macos_${{ needs.version.outputs.version }}/*
+            artifacts/Autopilot_Tools-macos-dmg_${{ needs.version.outputs.version }}/*
+            artifacts/Autopilot_Tools-windows-qt5_${{ needs.version.outputs.version }}/*
+            artifacts/Autopilot_Tools-windows-qt6_${{ needs.version.outputs.version }}/*
+            artifacts/Autopilot_Tools-android-arm64-v8a_${{ needs.version.outputs.version }}/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
