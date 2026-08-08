@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 
 #include "connect_dialog.h"
+#include "autopilot_tools_version.h"
 #include "screen_scaling.h"
 
 #include <QFrame>
@@ -66,13 +67,10 @@ QString linkStatusStyle(const QString& color = QString())
 MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   : QMainWindow(parent)
 {
-  // AUTOPILOT_TOOLS_VERSION is the git tag, injected by CMake - guarded so
-  // the file still compiles if it's built outside that build system.
-#ifdef AUTOPILOT_TOOLS_VERSION
-  setWindowTitle(QString("Autopilot Tools (%1)").arg(AUTOPILOT_TOOLS_VERSION));
-#else
-  setWindowTitle("Autopilot Tools");
-#endif
+  // AUTOPILOT_TOOLS_VERSION is the git tag, from the CMake-generated
+  // version.h. QLatin1String, not the bare pointer: arg() must pick the
+  // QString overload for a value that is only ever ASCII.
+  setWindowTitle(QString("Autopilot Tools (%1)").arg(QLatin1String(AUTOPILOT_TOOLS_VERSION)));
 
   _receiver = new MavlinkReceiver(this);
   connect(_receiver, &MavlinkReceiver::firmwareVersionReceived, this, &MainWindow::onFirmwareVersionReceived);

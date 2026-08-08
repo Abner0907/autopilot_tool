@@ -35,6 +35,17 @@ if(NOT AUTOPILOT_TOOLS_VERSION)
 endif()
 message(STATUS "Autopilot Tools version: ${AUTOPILOT_TOOLS_VERSION}")
 
+# Handed to the code as a generated header rather than a -D definition: a
+# quoted string in target_compile_definitions() has to survive the
+# generator's escaping, and the Visual Studio generator mangles it (the
+# Windows builds showed "v1" instead of the full tag). See version.h.in.
+set(AUTOPILOT_TOOLS_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/src/autopilot_tools_version.h.in"
+    "${AUTOPILOT_TOOLS_GENERATED_DIR}/autopilot_tools_version.h"
+    @ONLY
+)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -106,6 +117,7 @@ set(AUTOPILOT_TOOLS_SOURCES
     app/src/firmware_upgrade_window.h
     app/src/screen_scaling.cpp
     app/src/screen_scaling.h
+    app/src/autopilot_tools_version.h.in
     app/src/mavftp_uploader.cpp
     app/src/mavftp_uploader.h
     app/src/esc_file_transfer_panel.cpp
@@ -205,12 +217,10 @@ target_include_directories(Autopilot_Tools PRIVATE
     ${CMAKE_SOURCE_DIR}/third_party/mavlink
     ${CMAKE_SOURCE_DIR}/third_party/mavlink/common
     ${CMAKE_SOURCE_DIR}/app/src
+    ${AUTOPILOT_TOOLS_GENERATED_DIR}
 )
 
-target_compile_definitions(Autopilot_Tools PRIVATE
-    MAVLINK_USE_MESSAGE_INFO
-    AUTOPILOT_TOOLS_VERSION="${AUTOPILOT_TOOLS_VERSION}"
-)
+target_compile_definitions(Autopilot_Tools PRIVATE MAVLINK_USE_MESSAGE_INFO)
 
 if(MSVC AND QT_VERSION_MAJOR EQUAL 5)
     # Qt 5.15.x qlist.h uses stdext::make_checked_array_iterator on any MSVC >= VS2015.
