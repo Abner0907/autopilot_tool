@@ -110,6 +110,8 @@ set(AUTOPILOT_TOOLS_SOURCES
     app/src/mavftp_uploader.h
     app/src/esc_file_transfer_panel.cpp
     app/src/esc_file_transfer_panel.h
+    app/src/advanced_window.cpp
+    app/src/advanced_window.h
     app/src/mavlink_link.h
     app/src/serial_link.cpp
     app/src/serial_link.h

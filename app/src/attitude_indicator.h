@@ -12,8 +12,15 @@ class AttitudeIndicator : public QWidget
 public:
   explicit AttitudeIndicator(MavlinkReceiver* receiver, QWidget* parent = nullptr);
 
+signals:
+  // Emitted on every press. MainWindow counts these to unlock the hidden
+  // Advanced window - nothing else in the UI reacts to them, so a stray
+  // click on the horizon stays harmless.
+  void clicked();
+
 protected:
   void paintEvent(QPaintEvent* event) override;
+  void mousePressEvent(QMouseEvent* event) override;
 
 private slots:
   void onAttitudeUpdated();

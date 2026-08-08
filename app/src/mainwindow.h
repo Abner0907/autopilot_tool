@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QMainWindow>
 #include <memory>
 
@@ -18,6 +19,7 @@
 #include "ulog_viewer_window.h"
 #include "firmware_upgrade_window.h"
 #include "esc_file_transfer_panel.h"
+#include "advanced_window.h"
 
 class QLabel;
 
@@ -37,6 +39,7 @@ private slots:
   void onOpenLogDownloadClicked();
   void onOpenULogViewerClicked();
   void onOpenFirmwareUpgradeClicked();
+  void onAttitudeIndicatorClicked();
 
 private:
   void setLink(std::unique_ptr<MavlinkLink> link);
@@ -59,4 +62,10 @@ private:
   LogDownloadWindow* _logDownloadWindow = nullptr;
   ULogViewerWindow* _ulogViewerWindow = nullptr;
   FirmwareUpgradeWindow* _firmwareUpgradeWindow = nullptr;
+
+  // Hidden until unlocked by ten consecutive clicks on the attitude
+  // indicator - see onAttitudeIndicatorClicked().
+  AdvancedWindow* _advancedWindow = nullptr;
+  int _attitudeClickCount = 0;
+  QElapsedTimer _lastAttitudeClick;
 };

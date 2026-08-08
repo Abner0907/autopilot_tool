@@ -1,5 +1,7 @@
 #include "attitude_indicator.h"
 
+#include <QMouseEvent>
+
 #include "screen_scaling.h"
 
 #include <QFont>
@@ -106,4 +108,10 @@ void AttitudeIndicator::paintEvent(QPaintEvent*)
   headingDeg = ((headingDeg % 360) + 360) % 360;
   painter.setPen(Qt::black);
   painter.drawText(headingTextRect, Qt::AlignCenter, QString("HDG %1°").arg(headingDeg));
+}
+
+void AttitudeIndicator::mousePressEvent(QMouseEvent* event)
+{
+  emit clicked();
+  QWidget::mousePressEvent(event);
 }

@@ -148,6 +148,7 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   topRow->addWidget(outline(toolsWidget, central));
 
   _attitudeIndicator = new AttitudeIndicator(_receiver, central);
+  connect(_attitudeIndicator, &AttitudeIndicator::clicked, this, &MainWindow::onAttitudeIndicatorClicked);
   topRow->addWidget(outline(_attitudeIndicator, central));
   if (rowDirection == QBoxLayout::LeftToRight)
   {
@@ -265,6 +266,38 @@ void MainWindow::onLinkErrorOccurred(const QString& message)
   }
   _linkStatusLabel->setStyleSheet(linkStatusStyle(color));
   _linkStatusLabel->setText(message);
+}
+
+void MainWindow::onAttitudeIndicatorClicked()
+{
+  // "Consecutive" is what makes this a deliberate gesture rather than
+  // something a user can reach by clicking the horizon now and again over a
+  // session: the run has to be unbroken in time, so a gap longer than
+  // kMaxGapMs starts it over from one.
+  constexpr qint64 kMaxGapMs = 1500;
+  constexpr int kClicksToUnlock = 10;
+
+  if (_lastAttitudeClick.isValid() && _lastAttitudeClick.elapsed() > kMaxGapMs)
+  {
+    _attitudeClickCount = 0;
+  }
+  _lastAttitudeClick.restart();
+  _attitudeClickCount++;
+
+  if (_attitudeClickCount < kClicksToUnlock)
+  {
+    return;
+  }
+  _attitudeClickCount = 0;
+
+  if (!_advancedWindow)
+  {
+    _advancedWindow = new AdvancedWindow(_receiver, this);
+    _advancedWindow->setAttribute(Qt::WA_DeleteOnClose, false);
+  }
+  _advancedWindow->show();
+  _advancedWindow->raise();
+  _advancedWindow->activateWindow();
 }
 
 void MainWindow::onConnectClicked()
