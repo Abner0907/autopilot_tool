@@ -53,6 +53,17 @@ ConnectDialog::ConnectDialog(QWidget* parent) : QDialog(parent)
   // --- UDP page ---
   auto* udpPage = new QWidget(this);
   auto* udpForm = new QFormLayout(udpPage);
+  _udpLocalAddressEdit = new QLineEdit(udpPage);
+  _udpLocalAddressEdit->setPlaceholderText("0.0.0.0");
+  _udpLocalAddressEdit->setText("0.0.0.0");
+  _udpLocalPortSpin = new QSpinBox(udpPage);
+  // 0 keeps the previous behaviour: let the OS pick a free source port.
+  _udpLocalPortSpin->setRange(0, 65535);
+  _udpLocalPortSpin->setValue(0);
+  _udpLocalPortSpin->setSpecialValueText("Any");
+  udpForm->addRow("Local Address:", _udpLocalAddressEdit);
+  udpForm->addRow("Local Port:", _udpLocalPortSpin);
+
   _udpPortSpin = new QSpinBox(udpPage);
   _udpAddressEdit = new QLineEdit(udpPage);
   _udpAddressEdit->setPlaceholderText("192.168.2.110");
@@ -61,8 +72,9 @@ ConnectDialog::ConnectDialog(QWidget* parent) : QDialog(parent)
   _udpPortSpin->setValue(14520);
   udpForm->addRow("Target Address:", _udpAddressEdit);
   udpForm->addRow("Target Port:", _udpPortSpin);
-  udpForm->addRow(new QLabel("Sends MAVLink UDP packets to the specified\n"
-                              "target address and port.",
+  udpForm->addRow(new QLabel("Binds the local address/port (0.0.0.0 and \"Any\"\n"
+                              "let the system choose) and sends MAVLink UDP\n"
+                              "packets to the target address and port.",
                               udpPage));
 
   _stack->addWidget(udpPage);
@@ -84,8 +96,8 @@ ConnectDialog::ConnectDialog(QWidget* parent) : QDialog(parent)
 
   // The dialog is laid out at desktop metrics like every other window, so on
   // a phone it needs the same treatment: scaled onto the screen rather than
-  // opened wider than it. 480x400 is roughly what the form asks for.
-  ScreenScaling::applyPreferredSize(this, 480, 400);
+  // opened wider than it. 480x460 is roughly what the form asks for.
+  ScreenScaling::applyPreferredSize(this, 480, 460);
 }
 
 void ConnectDialog::refreshSerialPorts()
@@ -118,8 +130,24 @@ void ConnectDialog::onConnectClicked()
   }
   else
   {
-    QHostAddress address(_udpAddressEdit->text().trimmed());
-    link = std::make_unique<UdpLink>(address, static_cast<quint16>(_udpPortSpin->value()));
+    QHostAddress address;
+    if (!address.setAddress(_udpAddressEdit->text().trimmed()))
+    {
+      QMessageBox::warning(this, "Invalid address", "Please enter a valid target IP address.");
+      return;
+    }
+
+    // An empty local address means "any interface", same as 0.0.0.0.
+    const QString localText = _udpLocalAddressEdit->text().trimmed();
+    QHostAddress localAddress = QHostAddress::AnyIPv4;
+    if (!localText.isEmpty() && !localAddress.setAddress(localText))
+    {
+      QMessageBox::warning(this, "Invalid address", "Please enter a valid local IP address.");
+      return;
+    }
+
+    link = std::make_unique<UdpLink>(address, static_cast<quint16>(_udpPortSpin->value()), localAddress,
+                                     static_cast<quint16>(_udpLocalPortSpin->value()));
   }
 
   MavlinkLink* linkPtr = link.get();
