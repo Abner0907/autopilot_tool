@@ -154,6 +154,15 @@ endif()
 
 if(WIN32)
     target_sources(Autopilot_Tools PRIVATE resources/win_icon.rc)
+
+    # Without this the linker builds a /SUBSYSTEM:CONSOLE binary, so double
+    # clicking the .exe pops up a console window behind the GUI. WIN32_EXECUTABLE
+    # switches it to /SUBSYSTEM:WINDOWS; Qt's CMake config notices the property
+    # and links qtmain/Qt::EntryPoint, which supplies the WinMain that then calls
+    # our main(). Qt 6's qt_add_executable() already defaults this to TRUE - it is
+    # the Qt 5 add_executable() path that needs it, and setting it for both keeps
+    # the two builds identical.
+    set_target_properties(Autopilot_Tools PROPERTIES WIN32_EXECUTABLE TRUE)
 endif()
 
 if(APPLE)

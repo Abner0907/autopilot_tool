@@ -215,8 +215,10 @@ jobs:
           arch: ${{ matrix.qt_arch }}
           modules: ${{ matrix.qt_modules }}
 
+      # The version is quoted: this step runs under PowerShell, which splits an
+      # unquoted argument on its own rules before cmake ever sees it.
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DAUTOPILOT_TOOLS_VERSION=${{ needs.version.outputs.version }}
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DAUTOPILOT_TOOLS_VERSION=${{ needs.version.outputs.version }}"
 
       - name: Build
         run: cmake --build build --config Release
