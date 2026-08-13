@@ -7,6 +7,7 @@
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSerialPortInfo>
+#include <QIntValidator>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QVBoxLayout>
@@ -43,10 +44,19 @@ ConnectDialog::ConnectDialog(QWidget* parent) : QDialog(parent)
   serialForm->addRow("Port:", _portCombo);
   serialForm->addRow("", refreshButton);
 
-  _baudSpin = new QSpinBox(serialPage);
-  _baudSpin->setRange(300, 3000000);
-  _baudSpin->setValue(57600);
-  serialForm->addRow("Baud rate:", _baudSpin);
+  // Editable so an uncommon rate can still be typed in; the list covers the
+  // standard ones. QIntValidator keeps typed values in the range the spin box
+  // used to enforce.
+  _baudCombo = new QComboBox(serialPage);
+  _baudCombo->setEditable(true);
+  _baudCombo->setInsertPolicy(QComboBox::NoInsert);
+  _baudCombo->setValidator(new QIntValidator(300, 3000000, _baudCombo));
+  for (int baud : {9600, 14400, 19200, 28800, 38400, 57600, 115200, 230400, 460800, 921600})
+  {
+    _baudCombo->addItem(QString::number(baud), baud);
+  }
+  _baudCombo->setCurrentText("57600");
+  serialForm->addRow("Baud rate:", _baudCombo);
 
   _stack->addWidget(serialPage);
 
@@ -126,7 +136,14 @@ void ConnectDialog::onConnectClicked()
       QMessageBox::warning(this, "Missing port", "Please select or enter a serial port.");
       return;
     }
-    link = std::make_unique<SerialLink>(port, _baudSpin->value());
+    bool baudOk = false;
+    const int baud = _baudCombo->currentText().trimmed().toInt(&baudOk);
+    if (!baudOk || baud < 300 || baud > 3000000)
+    {
+      QMessageBox::warning(this, "Invalid baud rate", "Please select or enter a baud rate between 300 and 3000000.");
+      return;
+    }
+    link = std::make_unique<SerialLink>(port, baud);
   }
   else
   {

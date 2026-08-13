@@ -31,7 +31,7 @@ private:
 
   // Serial page
   QComboBox* _portCombo;
-  QSpinBox* _baudSpin;
+  QComboBox* _baudCombo;
 
   // UDP page
   QSpinBox* _udpPortSpin;
