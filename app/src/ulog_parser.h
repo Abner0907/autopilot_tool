@@ -70,6 +70,7 @@ public:
   struct Parameter
   {
     std::string name;
+    std::string type;  // as logged: "float", "int32_t", ...
     double value = 0.0;
   };
 

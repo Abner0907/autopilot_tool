@@ -806,6 +806,7 @@ bool ULogParser::readParameter(DataStream& ds, uint16_t msgSize)
   Parameter param;
   param.name = key.substr(spacePos + 1);
   const std::string type = key.substr(0, spacePos);
+  param.type = type;
   const char* valuePtr = message + 1 + keyLen;
   if (type == "float")
   {

@@ -17,6 +17,7 @@ class QPushButton;
 class ULogPlotGrid;
 class ULogPlotTabs;
 class QComboBox;
+class QTabWidget;
 
 // Curve tree that hands out the drag payload the plots accept. Overriding
 // mimeData() is the whole reason for the subclass, so it deliberately has
@@ -68,12 +69,21 @@ private slots:
   void onSaveLayoutClicked();
   void onLoadLayoutClicked();
   void onMapSourceChanged(int index);
+  void onParamSearchChanged(const QString& text);
+  void onExportParamsClicked();
+
+protected:
+  // Counts clicks on the file-name label to reveal the hidden Properties
+  // tab - see kPropertiesUnlockClicks.
+  bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
   void loadFile(const QString& path);
   void populateCurveTree();
   void populateInfo();
+  void populateParameters();
   void populateLogs();
+  void applyParamFilter(const QString& text);
   // Builds the flight path from vehicle_gps_position, keeping only fixes
   // with fix_type >= 3 (3D fix) - anything less has no usable position.
   void populateTrajectory();
@@ -96,6 +106,17 @@ private:
   ULogPlotTabs* _plotTabs;
 
   QTableWidget* _infoTable;
+
+  // Hidden "Properties" tab: every PARAMETER logged in the file, plus an
+  // export-to-text button. Kept out of the tab bar until the file-name
+  // label has been clicked kPropertiesUnlockClicks times.
+  static constexpr int kPropertiesUnlockClicks = 10;
+  QTabWidget* _tabs;
+  QWidget* _paramTab;
+  QTableWidget* _paramTable;
+  QLineEdit* _paramSearch;
+  QLabel* _paramCountLabel;
+  int _fileLabelClicks = 0;
 
   QLineEdit* _logSearch;
   QTableWidget* _logTable;

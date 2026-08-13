@@ -43,6 +43,17 @@ enum
   kLogColumnMessage,
 };
 
+// Integer parameters print without a decimal point, floats with enough
+// digits to round-trip a single-precision value (as QGC does).
+QString formatParamValue(const ULogParser::Parameter& param)
+{
+  if (param.type == "float")
+  {
+    return QString::number(param.value, 'g', 9);
+  }
+  return QString::number(static_cast<qlonglong>(param.value));
+}
+
 // ULog LOGGING level bytes are syslog levels (0=EMERG .. 7=DEBUG); see
 // ulog_message_logging_s::log_level in ulog_messages.h.
 QString logLevelName(char level)
@@ -190,10 +201,12 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   connect(_openButton, &QPushButton::clicked, this, &ULogViewerWindow::onOpenFileClicked);
   topRow->addWidget(_openButton);
   _fileLabel = new QLabel("No file loaded.", this);
+  _fileLabel->installEventFilter(this);  // hidden Properties tab - eventFilter()
   topRow->addWidget(_fileLabel, /*stretch=*/1);
   outerLayout->addLayout(topRow);
 
   auto* tabs = new QTabWidget(this);
+  _tabs = tabs;
   outerLayout->addWidget(tabs, /*stretch=*/1);
 
   // --- Plot tab -----------------------------------------------------
@@ -332,6 +345,41 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   infoTabLayout->addWidget(_infoTable);
   tabs->addTab(infoTab, "Info");
 
+  // --- Properties tab (hidden until unlocked) -------------------------
+  // Built up front but deliberately not added to the tab bar: it only
+  // appears after the file-name label of a loaded log is clicked
+  // kPropertiesUnlockClicks times (see eventFilter()).
+  _paramTab = new QWidget(this);
+  _paramTab->hide();
+  auto* paramTabLayout = new QVBoxLayout(_paramTab);
+
+  auto* paramToolbar = new QHBoxLayout;
+  _paramSearch = new QLineEdit(_paramTab);
+  _paramSearch->setPlaceholderText("Filter parameters...");
+  _paramSearch->setClearButtonEnabled(true);
+  connect(_paramSearch, &QLineEdit::textChanged, this, &ULogViewerWindow::onParamSearchChanged);
+  paramToolbar->addWidget(_paramSearch, /*stretch=*/1);
+
+  _paramCountLabel = new QLabel(QString(), _paramTab);
+  paramToolbar->addWidget(_paramCountLabel);
+
+  auto* exportParamsButton = new QPushButton("Export as Text...", _paramTab);
+  exportParamsButton->setToolTip("Write every logged parameter and its value to a text file");
+  connect(exportParamsButton, &QPushButton::clicked, this, &ULogViewerWindow::onExportParamsClicked);
+  paramToolbar->addWidget(exportParamsButton);
+  paramTabLayout->addLayout(paramToolbar);
+
+  _paramTable = new QTableWidget(0, 3, _paramTab);
+  _paramTable->setHorizontalHeaderLabels({ "Parameter", "Type", "Value" });
+  _paramTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+  _paramTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+  _paramTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+  _paramTable->verticalHeader()->setVisible(false);
+  _paramTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  _paramTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+  _paramTable->setSortingEnabled(true);
+  paramTabLayout->addWidget(_paramTable);
+
   // --- Message Logs tab ---------------------------------------------
   auto* logsTab = new QWidget(tabs);
   auto* logsTabLayout = new QVBoxLayout(logsTab);
@@ -383,6 +431,9 @@ void ULogViewerWindow::loadFile(const QString& path)
   _curveCache.clear();
   _curveTree->clear();
   _infoTable->setRowCount(0);
+  _paramTable->setRowCount(0);
+  _paramSearch->clear();
+  _fileLabelClicks = 0;
   _logTable->setRowCount(0);
   _map->clearTrack();
   _trackInfoLabel->setText("No GPS track loaded.");
@@ -426,6 +477,7 @@ void ULogViewerWindow::loadFile(const QString& path)
   _fileLabel->setText(QFileInfo(path).fileName());
   populateCurveTree();
   populateInfo();
+  populateParameters();
   populateLogs();
   populateTrajectory();
 
@@ -803,6 +855,135 @@ void ULogViewerWindow::populateInfo()
     _infoTable->setItem(row, 1, valueItem);
     ++row;
   }
+}
+
+// Reveals the Properties tab once the file-name label of a loaded log has
+// been clicked kPropertiesUnlockClicks times. Clicks are counted only
+// while a file is loaded, and the counter restarts with every new file.
+bool ULogViewerWindow::eventFilter(QObject* watched, QEvent* event)
+{
+  if (watched == _fileLabel && event->type() == QEvent::MouseButtonRelease)
+  {
+    const auto* mouseEvent = static_cast<QMouseEvent*>(event);
+    if (mouseEvent->button() == Qt::LeftButton && _parser && _tabs->indexOf(_paramTab) < 0)
+    {
+      if (++_fileLabelClicks >= kPropertiesUnlockClicks)
+      {
+        const int index = _tabs->indexOf(_infoTable->parentWidget()) + 1;
+        _tabs->insertTab(index, _paramTab, "Properties");
+        _tabs->setCurrentWidget(_paramTab);
+      }
+    }
+  }
+  return QWidget::eventFilter(watched, event);
+}
+
+void ULogViewerWindow::populateParameters()
+{
+  if (!_parser)
+  {
+    return;
+  }
+
+  // The log stores parameters in the order they were written; sort by name
+  // so the table (and the export) reads like a parameter file.
+  std::vector<ULogParser::Parameter> params = _parser->parameters();
+  std::sort(params.begin(), params.end(),
+            [](const ULogParser::Parameter& a, const ULogParser::Parameter& b) { return a.name < b.name; });
+
+  // Sorting must be off while filling, otherwise rows move under us.
+  _paramTable->setSortingEnabled(false);
+  _paramTable->setRowCount(static_cast<int>(params.size()));
+
+  for (int row = 0; row < static_cast<int>(params.size()); ++row)
+  {
+    const ULogParser::Parameter& param = params[static_cast<size_t>(row)];
+
+    _paramTable->setItem(row, 0, new QTableWidgetItem(QString::fromStdString(param.name)));
+    _paramTable->setItem(row, 1, new QTableWidgetItem(QString::fromStdString(param.type)));
+
+    _paramTable->setItem(row, 2, new QTableWidgetItem(formatParamValue(param)));
+  }
+  _paramTable->setSortingEnabled(true);
+
+  _paramCountLabel->setText(QString("%1 parameters").arg(params.size()));
+  applyParamFilter(_paramSearch->text());
+}
+
+void ULogViewerWindow::onParamSearchChanged(const QString& text)
+{
+  applyParamFilter(text);
+}
+
+void ULogViewerWindow::applyParamFilter(const QString& text)
+{
+  const QString needle = text.trimmed();
+  int visible = 0;
+  for (int row = 0; row < _paramTable->rowCount(); ++row)
+  {
+    const QTableWidgetItem* nameItem = _paramTable->item(row, 0);
+    const bool match = needle.isEmpty() ||
+                       (nameItem && nameItem->text().contains(needle, Qt::CaseInsensitive));
+    _paramTable->setRowHidden(row, !match);
+    visible += match ? 1 : 0;
+  }
+
+  if (needle.isEmpty())
+  {
+    _paramCountLabel->setText(QString("%1 parameters").arg(_paramTable->rowCount()));
+  }
+  else
+  {
+    _paramCountLabel->setText(QString("%1 of %2 parameters").arg(visible).arg(_paramTable->rowCount()));
+  }
+}
+
+void ULogViewerWindow::onExportParamsClicked()
+{
+  if (!_parser || _parser->parameters().empty())
+  {
+    QMessageBox::information(this, "Export Parameters", "The loaded log contains no parameters.");
+    return;
+  }
+
+  const QString suggested = _fileLabel->text().section('.', 0, 0) + "_params.txt";
+  const QString path = QFileDialog::getSaveFileName(this, "Export parameters", suggested,
+                                                    "Text files (*.txt);;All files (*)");
+  if (path.isEmpty())
+  {
+    return;
+  }
+
+  std::vector<ULogParser::Parameter> params = _parser->parameters();
+  std::sort(params.begin(), params.end(),
+            [](const ULogParser::Parameter& a, const ULogParser::Parameter& b) { return a.name < b.name; });
+
+  // Name-padded columns, one parameter per line - the whole point is that
+  // the file stays diffable against another log's export.
+  int nameWidth = 0;
+  for (const ULogParser::Parameter& param : params)
+  {
+    nameWidth = std::max(nameWidth, static_cast<int>(param.name.size()));
+  }
+
+  QString text;
+  text += QString("# Parameters from %1\n").arg(_fileLabel->text());
+  text += QString("# %1 parameters\n").arg(params.size());
+  for (const ULogParser::Parameter& param : params)
+  {
+    text += QString("%1 %2\n")
+                .arg(QString::fromStdString(param.name), -nameWidth)
+                .arg(formatParamValue(param));
+  }
+
+  QFile out(path);
+  if (!out.open(QIODevice::WriteOnly | QIODevice::Text))
+  {
+    QMessageBox::warning(this, "Export Failed", "Could not write to file:\n" + path);
+    return;
+  }
+  out.write(text.toUtf8());
+  out.close();
 }
 
 void ULogViewerWindow::populateLogs()
