@@ -44,6 +44,18 @@ void UdpLink::onReadyRead()
   }
 }
 
+QString UdpLink::description() const
+{
+  // The local side is only worth showing when it was actually pinned -
+  // "any interface, any free port" is the default and just adds noise.
+  QString text = QString("UDP %1:%2").arg(_targetAddress.toString()).arg(_targetPort);
+  if (_localPort != 0 || _localAddress != QHostAddress(QHostAddress::AnyIPv4))
+  {
+    text += QString(" (local %1:%2)").arg(_localAddress.toString()).arg(_localPort);
+  }
+  return text;
+}
+
 void UdpLink::write(const QByteArray& data)
 {
   if (_socket)

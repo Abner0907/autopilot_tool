@@ -81,6 +81,11 @@ void SerialLink::write(const QByteArray& data)
   }
 }
 
+QString SerialLink::description() const
+{
+  return QString("Serial %1 @ %2").arg(_portName).arg(_baudRate);
+}
+
 void SerialLink::onPortError(QSerialPort::SerialPortError error)
 {
   // Same staleness hazard as onReadyRead(): ignore errors from a port

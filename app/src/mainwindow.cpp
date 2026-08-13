@@ -227,7 +227,7 @@ void MainWindow::setLink(std::unique_ptr<MavlinkLink> link)
   connect(_receiver, &MavlinkReceiver::bytesToSend, _link.get(), &MavlinkLink::write);
   connect(_link.get(), &MavlinkLink::errorOccurred, this, &MainWindow::onLinkErrorOccurred);
   _linkStatusLabel->setStyleSheet(linkStatusStyle("#2eb82e"));
-  _linkStatusLabel->setText("Connected");
+  _linkStatusLabel->setText(QString("Connected - %1").arg(_link->description()));
 }
 
 void MainWindow::onFirmwareVersionReceived(const QString& version)

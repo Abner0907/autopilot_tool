@@ -21,6 +21,7 @@ public:
   bool open() override;
   void close() override;
   void write(const QByteArray& data) override;
+  QString description() const override;
 
 private slots:
   void onReadyRead();
