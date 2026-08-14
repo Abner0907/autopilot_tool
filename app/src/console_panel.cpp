@@ -5,6 +5,7 @@
 #include <QEvent>
 #include <QFont>
 #include <QGridLayout>
+#include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -38,11 +39,20 @@ ConsolePanel::ConsolePanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget
   _output->setFont(mono);
   layout->addWidget(_output);
 
+  auto* inputRow = new QHBoxLayout;
   _input = new QLineEdit(this);
   _input->setPlaceholderText("Enter shell command and press Enter...");
   _input->setEnabled(_receiver->hasVehicle());
   _input->installEventFilter(this);
-  layout->addWidget(_input);
+  inputRow->addWidget(_input, /*stretch=*/1);
+
+  // Clearing the transcript is a local view operation, so unlike the input
+  // it stays usable with no vehicle connected.
+  auto* clearButton = new QPushButton("Clear", this);
+  clearButton->setToolTip("Clear the console output");
+  connect(clearButton, &QPushButton::clicked, this, [this]() { _output->clear(); });
+  inputRow->addWidget(clearButton);
+  layout->addLayout(inputRow);
 
   layout->addWidget(new QLabel("Quick Commands:", this));
 

@@ -88,6 +88,8 @@ set(AUTOPILOT_TOOLS_SOURCES
     app/src/param_metadata.h
     app/src/parameter_viewer_window.cpp
     app/src/parameter_viewer_window.h
+    app/src/parameter_edit_dialog.cpp
+    app/src/parameter_edit_dialog.h
     app/src/log_download_window.cpp
     app/src/log_download_window.h
     app/src/ulog_parser.cpp
