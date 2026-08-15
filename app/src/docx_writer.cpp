@@ -273,7 +273,8 @@ void DocxWriter::addTable(const QVector<Row>& rows, const QVector<int>& widths, 
     for (int c = 0; c < rows[r].size(); ++c)
     {
       const Cell& cell = rows[r][c];
-      const int width = c < widths.size() ? widths[c] : (100 / std::max(1, rows[r].size()));
+      const int cells = static_cast<int>(rows[r].size());
+      const int width = c < widths.size() ? widths[c] : (100 / std::max(1, cells));
       QString cellProperties = QString("<w:tcW w:w=\"%1\" w:type=\"pct\"/>").arg(width * 50);
       const QString fill = cell.shading.isEmpty() && headerRow && r == 0 ? QString("ECEFF1") : cell.shading;
       if (!fill.isEmpty())
@@ -316,7 +317,7 @@ void DocxWriter::addImage(const QImage& image, double widthInches)
   _sizes.append({ image.width(), image.height() });
   _widths.append(widthInches);
 
-  const int index = _images.size();  // 1-based: relationship and part ids
+  const int index = static_cast<int>(_images.size());  // 1-based: relationship and part ids
   const qint64 width = static_cast<qint64>(widthInches * kEmuPerInch);
   const qint64 height = image.width() > 0 ? width * image.height() / image.width() : width;
 

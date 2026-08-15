@@ -27,6 +27,9 @@
 #include <QApplication>
 #include <QMouseEvent>
 #include <QComboBox>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QInputDialog>
 #include <QTextBrowser>
 #include <QDrag>
 #include <QJsonDocument>
@@ -78,6 +81,12 @@ QString logLevelName(char level)
 // Curves are identified by "<topic><field>", where the parser's field
 // names already start with '/' (e.g. "battery_status" + "/voltage_v").
 constexpr int kRoleCurveName = Qt::UserRole + 1;
+
+// Passphrase for the hidden Analysis tab, stored as a SHA-256 digest so
+// the word itself is not sitting in the binary for `strings` to find.
+// This gates a tab, it is not security: anyone with the binary can patch
+// the check out.
+const char* const kAnalysisUnlockHash = "5dbfe72ef778b723fa50b8426484ff515ddde9d2defe2f75ae0fc575ae7d993f";
 }  // namespace
 
 // ---------------------------------------------------------------------
@@ -351,8 +360,10 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   });
   tabs->addTab(_replayPanel, "Replay");
 
-  // --- Analysis tab -------------------------------------------------
-  auto* analysisTab = new QWidget(tabs);
+  // --- Analysis tab (hidden until unlocked - see eventFilter()) -----
+  auto* analysisTab = new QWidget(this);
+  _analysisTab = analysisTab;
+  analysisTab->hide();
   auto* analysisLayout = new QVBoxLayout(analysisTab);
 
   auto* analysisToolbar = new QHBoxLayout;
@@ -372,7 +383,14 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   _reportView = new QTextBrowser(analysisTab);
   _reportView->setOpenExternalLinks(false);
   analysisLayout->addWidget(_reportView, /*stretch=*/1);
-  tabs->addTab(analysisTab, "Analysis");
+
+  // Clicks anywhere in the Replay tab count towards the unlock gesture,
+  // so the filter goes on the panel and everything inside it.
+  _replayPanel->installEventFilter(this);
+  for (QWidget* child : _replayPanel->findChildren<QWidget*>())
+  {
+    child->installEventFilter(this);
+  }
 
   // --- Info tab -----------------------------------------------------
   auto* infoTab = new QWidget(tabs);
@@ -928,9 +946,12 @@ void ULogViewerWindow::populateInfo()
   }
 }
 
-// Reveals the Properties tab once the file-name label of a loaded log has
-// been clicked kPropertiesUnlockClicks times. Clicks are counted only
-// while a file is loaded, and the counter restarts with every new file.
+// Reveals the two hidden tabs:
+//  - Properties, once the file-name label of a loaded log has been
+//    clicked kPropertiesUnlockClicks times (counted only while a file is
+//    loaded, and restarted with every new file);
+//  - Analysis, once the Replay tab has been clicked kAnalysisUnlockClicks
+//    times in a row and the passphrase has been entered.
 bool ULogViewerWindow::eventFilter(QObject* watched, QEvent* event)
 {
   if (watched == _fileLabel && event->type() == QEvent::MouseButtonRelease)
@@ -943,6 +964,46 @@ bool ULogViewerWindow::eventFilter(QObject* watched, QEvent* event)
         const int index = _tabs->indexOf(_infoTable->parentWidget()) + 1;
         _tabs->insertTab(index, _paramTab, "Properties");
         _tabs->setCurrentWidget(_paramTab);
+      }
+    }
+  }
+
+  if (!_analysisUnlocked && event->type() == QEvent::MouseButtonRelease)
+  {
+    auto* widget = qobject_cast<QWidget*>(watched);
+    const bool inReplayTab = widget && (widget == _replayPanel || _replayPanel->isAncestorOf(widget));
+    const auto* mouseEvent = static_cast<QMouseEvent*>(event);
+    if (inReplayTab && mouseEvent->button() == Qt::LeftButton)
+    {
+      // "In a row" is what makes this a deliberate gesture rather than
+      // something normal use stumbles into: a pause restarts the count.
+      const qint64 now = QDateTime::currentMSecsSinceEpoch();
+      _replayClicks = (now - _lastReplayClickMs > kAnalysisClickGapMs) ? 1 : _replayClicks + 1;
+      _lastReplayClickMs = now;
+
+      if (_replayClicks >= kAnalysisUnlockClicks)
+      {
+        _replayClicks = 0;
+        bool accepted = false;
+        const QString entered =
+            QInputDialog::getText(this, "Analysis", "Password:", QLineEdit::Password, QString(), &accepted);
+        if (accepted)
+        {
+          const QByteArray digest =
+              QCryptographicHash::hash(entered.toUtf8(), QCryptographicHash::Sha256).toHex();
+          if (digest == kAnalysisUnlockHash)
+          {
+            _analysisUnlocked = true;
+            const int index = _tabs->indexOf(_replayPanel) + 1;
+            _tabs->insertTab(index, _analysisTab, "Analysis");
+            _tabs->setCurrentWidget(_analysisTab);
+            populateAnalysis();
+          }
+          else
+          {
+            QMessageBox::warning(this, "Analysis", "Incorrect password.");
+          }
+        }
       }
     }
   }
@@ -1096,7 +1157,9 @@ void ULogViewerWindow::onMapSourceChanged(int index)
 
 void ULogViewerWindow::populateAnalysis()
 {
-  if (!_parser)
+  // Nothing to show until the tab has been unlocked, and no point paying
+  // for the analysis either - it is re-run from the unlock itself.
+  if (!_parser || !_analysisUnlocked)
   {
     return;
   }

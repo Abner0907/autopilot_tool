@@ -141,6 +141,16 @@ private:
   ULogReplayPanel* _replayPanel;
   ULogReplayTrack _replayTrack;
 
+  // Hidden "Analysis" tab, on the same idea as Properties above but
+  // behind a password as well: kAnalysisUnlockClicks clicks in a row on
+  // the Replay tab, then the passphrase. Stays unlocked for the session.
+  static constexpr int kAnalysisUnlockClicks = 15;
+  static constexpr qint64 kAnalysisClickGapMs = 5000;
+  QWidget* _analysisTab;
+  int _replayClicks = 0;
+  qint64 _lastReplayClickMs = 0;
+  bool _analysisUnlocked = false;
+
   // Automatic analysis: the report is built once per file and rendered as
   // HTML, which is also what gets printed to the PDF.
   QTextBrowser* _reportView;
