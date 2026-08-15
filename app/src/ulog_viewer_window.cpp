@@ -45,7 +45,7 @@ enum
 
 // Integer parameters print without a decimal point, floats with enough
 // digits to round-trip a single-precision value (as QGC does).
-QString formatParamValue(const ULogParser::Parameter& param)
+QString formatParamValue(const LogSource::Parameter& param)
 {
   if (param.type == "float")
   {
@@ -197,7 +197,7 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   auto* outerLayout = new QVBoxLayout(this);
 
   auto* topRow = new QHBoxLayout;
-  _openButton = new QPushButton("Open .ulg File...", this);
+  _openButton = new QPushButton("Open Log File...", this);
   connect(_openButton, &QPushButton::clicked, this, &ULogViewerWindow::onOpenFileClicked);
   topRow->addWidget(_openButton);
   _fileLabel = new QLabel("No file loaded.", this);
@@ -402,7 +402,10 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
 
 void ULogViewerWindow::onOpenFileClicked()
 {
-  const QString path = QFileDialog::getOpenFileName(this, "Open ULog file", QString(), "ULog files (*.ulg)");
+  const QString path =
+      QFileDialog::getOpenFileName(this, "Open log file", QString(),
+                                   "Flight logs (*.ulg *.bin *.BIN);;PX4 ULog (*.ulg);;"
+                                   "ArduPilot dataflash (*.bin *.BIN);;All files (*)");
   if (path.isEmpty())
   {
     return;
@@ -438,20 +441,34 @@ void ULogViewerWindow::loadFile(const QString& path)
   _map->clearTrack();
   _trackInfoLabel->setText("No GPS track loaded.");
 
+  // The format is decided by the file's magic bytes rather than its
+  // extension - ArduPilot logs come off the SD card as .BIN, but also as
+  // .bin/.log copies, and a mis-named file should still open.
+  const bool isDataflash = DataflashParser::looksLikeDataflash(_fileBytes.data(), _fileBytes.size());
   try
   {
-    ULogParser::DataStream stream(_fileBytes.data(), _fileBytes.size());
     // parseData=true: the Plot tab needs the actual timeseries. The
     // expensive part of a large log was never parsing (~60ms for 25MB)
     // but drawing every sample - see ULogPlotWidget::decimate().
-    _parser = std::make_unique<ULogParser>(stream, /*parseData=*/true);
+    if (isDataflash)
+    {
+      _parser = std::make_unique<DataflashParser>(_fileBytes.data(), _fileBytes.size(), /*parseData=*/true);
+    }
+    else
+    {
+      ULogParser::DataStream stream(_fileBytes.data(), _fileBytes.size());
+      _parser = std::make_unique<ULogParser>(stream, /*parseData=*/true);
+    }
   }
   catch (const std::exception& e)
   {
     QApplication::restoreOverrideCursor();
     _parser.reset();
     _fileBytes.clear();
-    QMessageBox::warning(this, "Parse Failed", QString("Failed to parse ULog file:\n%1").arg(e.what()));
+    QMessageBox::warning(this, "Parse Failed",
+                         QString("Failed to parse %1 file:\n%2")
+                             .arg(isDataflash ? "dataflash" : "ULog")
+                             .arg(e.what()));
     _fileLabel->setText("No file loaded.");
     return;
   }
@@ -548,7 +565,7 @@ std::shared_ptr<const ULogCurveData> ULogViewerWindow::curveData(const QString& 
   {
     return nullptr;
   }
-  const ULogParser::Timeseries& ts = tsIt->second;
+  const LogSource::Timeseries& ts = tsIt->second;
 
   const std::vector<double>* values = nullptr;
   for (const auto& column : ts.data)
@@ -887,9 +904,9 @@ void ULogViewerWindow::populateParameters()
 
   // The log stores parameters in the order they were written; sort by name
   // so the table (and the export) reads like a parameter file.
-  std::vector<ULogParser::Parameter> params = _parser->parameters();
+  std::vector<LogSource::Parameter> params = _parser->parameters();
   std::sort(params.begin(), params.end(),
-            [](const ULogParser::Parameter& a, const ULogParser::Parameter& b) { return a.name < b.name; });
+            [](const LogSource::Parameter& a, const LogSource::Parameter& b) { return a.name < b.name; });
 
   // Sorting must be off while filling, otherwise rows move under us.
   _paramTable->setSortingEnabled(false);
@@ -897,7 +914,7 @@ void ULogViewerWindow::populateParameters()
 
   for (int row = 0; row < static_cast<int>(params.size()); ++row)
   {
-    const ULogParser::Parameter& param = params[static_cast<size_t>(row)];
+    const LogSource::Parameter& param = params[static_cast<size_t>(row)];
 
     _paramTable->setItem(row, 0, new QTableWidgetItem(QString::fromStdString(param.name)));
     _paramTable->setItem(row, 1, new QTableWidgetItem(QString::fromStdString(param.type)));
@@ -954,14 +971,14 @@ void ULogViewerWindow::onExportParamsClicked()
     return;
   }
 
-  std::vector<ULogParser::Parameter> params = _parser->parameters();
+  std::vector<LogSource::Parameter> params = _parser->parameters();
   std::sort(params.begin(), params.end(),
-            [](const ULogParser::Parameter& a, const ULogParser::Parameter& b) { return a.name < b.name; });
+            [](const LogSource::Parameter& a, const LogSource::Parameter& b) { return a.name < b.name; });
 
   // Name-padded columns, one parameter per line - the whole point is that
   // the file stays diffable against another log's export.
   int nameWidth = 0;
-  for (const ULogParser::Parameter& param : params)
+  for (const LogSource::Parameter& param : params)
   {
     nameWidth = std::max(nameWidth, static_cast<int>(param.name.size()));
   }
@@ -969,7 +986,7 @@ void ULogViewerWindow::onExportParamsClicked()
   QString text;
   text += QString("# Parameters from %1\n").arg(_fileLabel->text());
   text += QString("# %1 parameters\n").arg(params.size());
-  for (const ULogParser::Parameter& param : params)
+  for (const LogSource::Parameter& param : params)
   {
     text += QString("%1 %2\n")
                 .arg(QString::fromStdString(param.name), -nameWidth)
@@ -998,7 +1015,7 @@ void ULogViewerWindow::populateLogs()
 
   for (int row = 0; row < static_cast<int>(logs.size()); ++row)
   {
-    const ULogParser::MessageLog& log = logs[static_cast<size_t>(row)];
+    const LogSource::MessageLog& log = logs[static_cast<size_t>(row)];
 
     auto* timeItem = new QTableWidgetItem(QString::number(log.timestamp / 1e6, 'f', 3));
     timeItem->setFlags(timeItem->flags() & ~Qt::ItemIsEditable);
@@ -1030,13 +1047,43 @@ void ULogViewerWindow::populateTrajectory()
     return;
   }
 
-  const auto tsIt = _parser->timeseries().find("vehicle_gps_position");
-  if (tsIt == _parser->timeseries().end())
+  // The two formats name the GPS topic and its columns differently, and
+  // log position in different units: PX4 stores raw int32 (1e-7 deg, mm),
+  // while DataflashParser already scales GPS.Lat/Lng to degrees and
+  // GPS.Alt to metres via the format-char multipliers.
+  struct GpsLayout
   {
-    _trackInfoLabel->setText("This log has no vehicle_gps_position topic.");
+    const char* topic;
+    const char* lat;
+    const char* lon;
+    const char* alt;
+    const char* fix;
+    double latLonScale;
+    double altScale;
+  };
+  static const GpsLayout kLayouts[] = {
+    { "vehicle_gps_position", "/lat", "/lon", "/alt", "/fix_type", 1e-7, 1e-3 },
+    { "GPS[0]", "/Lat", "/Lng", "/Alt", "/Status", 1.0, 1.0 },
+    { "GPS", "/Lat", "/Lng", "/Alt", "/Status", 1.0, 1.0 },
+  };
+
+  const GpsLayout* layout = nullptr;
+  auto tsIt = _parser->timeseries().end();
+  for (const GpsLayout& candidate : kLayouts)
+  {
+    tsIt = _parser->timeseries().find(candidate.topic);
+    if (tsIt != _parser->timeseries().end())
+    {
+      layout = &candidate;
+      break;
+    }
+  }
+  if (!layout)
+  {
+    _trackInfoLabel->setText("This log has no GPS topic.");
     return;
   }
-  const ULogParser::Timeseries& ts = tsIt->second;
+  const LogSource::Timeseries& ts = tsIt->second;
 
   const std::vector<double>* lat = nullptr;
   const std::vector<double>* lon = nullptr;
@@ -1044,14 +1091,14 @@ void ULogViewerWindow::populateTrajectory()
   const std::vector<double>* fix = nullptr;
   for (const auto& column : ts.data)
   {
-    if (column.first == "/lat") lat = &column.second;
-    else if (column.first == "/lon") lon = &column.second;
-    else if (column.first == "/alt") alt = &column.second;
-    else if (column.first == "/fix_type") fix = &column.second;
+    if (column.first == layout->lat) lat = &column.second;
+    else if (column.first == layout->lon) lon = &column.second;
+    else if (column.first == layout->alt) alt = &column.second;
+    else if (column.first == layout->fix) fix = &column.second;
   }
   if (!lat || !lon || !fix)
   {
-    _trackInfoLabel->setText("vehicle_gps_position is missing lat/lon/fix_type.");
+    _trackInfoLabel->setText(QString("%1 is missing its lat/lon/fix columns.").arg(layout->topic));
     return;
   }
 
@@ -1062,18 +1109,18 @@ void ULogViewerWindow::populateTrajectory()
   int rejected = 0;
   for (size_t i = 0; i < count; ++i)
   {
-    // fix_type >= 3 is a 3D fix; 0-2 (no fix / dead reckoning / 2D) have
-    // no trustworthy position to draw.
+    // >= 3 is a 3D fix in both PX4's fix_type and ArduPilot's GPS.Status;
+    // 0-2 (no fix / dead reckoning / 2D) have no trustworthy position to
+    // draw.
     if ((*fix)[i] < 3.0)
     {
       ++rejected;
       continue;
     }
     ULogGpsFix f;
-    // PX4 logs lat/lon as int32 in 1e-7 degrees and alt as int32 mm.
-    f.lat = (*lat)[i] * 1e-7;
-    f.lon = (*lon)[i] * 1e-7;
-    f.altMeters = (alt && i < alt->size()) ? (*alt)[i] * 1e-3 : 0.0;
+    f.lat = (*lat)[i] * layout->latLonScale;
+    f.lon = (*lon)[i] * layout->latLonScale;
+    f.altMeters = (alt && i < alt->size()) ? (*alt)[i] * layout->altScale : 0.0;
     f.timeSec = (static_cast<double>(ts.timestamps[i]) - _logStartUsec) / 1e6;
 
     // A "valid" fix at exactly 0/0 is the null island artefact of an

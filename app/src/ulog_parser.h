@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "log_source.h"
+
 // Minimal PX4 ULog (.ulg) file parser, ported from PlotJuggler's
 // DataLoadULog plugin (plotjuggler_plugins/DataLoadULog/ulog_parser.{h,cpp})
 // - same message layout, same two-pass approach (read FORMAT/PARAMETER/INFO
@@ -15,9 +17,15 @@
 // topic into a Timeseries) - trimmed to just what's needed to plot logged
 // fields: no on-disk streaming, no appended-data/hardfault handling beyond
 // skipping it.
-class ULogParser
+class ULogParser : public LogSource
 {
 public:
+  // The shared types live in LogSource; keep the ULogParser::X spellings
+  // working for existing call sites.
+  using Parameter = LogSource::Parameter;
+  using MessageLog = LogSource::MessageLog;
+  using Timeseries = LogSource::Timeseries;
+
   struct DataStream
   {
     const char* _data;
@@ -67,13 +75,6 @@ public:
     int timestamp_idx = -1;
   };
 
-  struct Parameter
-  {
-    std::string name;
-    std::string type;  // as logged: "float", "int32_t", ...
-    double value = 0.0;
-  };
-
   struct Subscription
   {
     uint16_t msg_id = 0;
@@ -82,39 +83,15 @@ public:
     const Format* format = nullptr;
   };
 
-  struct MessageLog
-  {
-    char level = 'I';
-    uint64_t timestamp = 0;  // microseconds
-    std::string message;
-  };
-
-  // One timeseries per subscribed topic instance (multi-instance topics get
-  // a ".NN" suffix). All columns in `data` share the same `timestamps`
-  // vector, indexed together - column j's k-th sample was logged at
-  // timestamps[k].
-  struct Timeseries
-  {
-    std::vector<uint64_t> timestamps;  // microseconds, absolute (as logged)
-    std::vector<std::pair<std::string, std::vector<double>>> data;
-
-    // Set when the topic carries a `q`/`q_d` quaternion (array_size 4), so
-    // roll/pitch/yaw columns can be derived from it - see
-    // addEulerAngleData(), ported from PlotJuggler's DataLoadULog. -1 when
-    // the topic has no quaternion.
-    int quatColumn = -1;   // flat index of the quaternion's first component
-    int eulerColumn = -1;  // flat index of the derived roll column
-  };
-
   // parseData=false skips decoding DATA messages into timeseries (the
   // most expensive part of a large log) - use it when only info()/logs()
   // are needed, e.g. the ULog Viewer's Info/Message Logs tabs.
   explicit ULogParser(DataStream& datastream, bool parseData = true);
 
-  const std::map<std::string, Timeseries>& timeseries() const { return _timeseries; }
-  const std::vector<Parameter>& parameters() const { return _parameters; }
-  const std::map<std::string, std::string>& info() const { return _info; }
-  const std::vector<MessageLog>& logs() const { return _messageLogs; }
+  const std::map<std::string, Timeseries>& timeseries() const override { return _timeseries; }
+  const std::vector<Parameter>& parameters() const override { return _parameters; }
+  const std::map<std::string, std::string>& info() const override { return _info; }
+  const std::vector<MessageLog>& logs() const override { return _messageLogs; }
 
 private:
   bool readFileHeader(DataStream& ds);

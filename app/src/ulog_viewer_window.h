@@ -6,6 +6,8 @@
 #include <memory>
 #include <vector>
 
+#include "dataflash_parser.h"
+#include "log_source.h"
 #include "ulog_parser.h"
 #include "ulog_plot_widget.h"
 #include "ulog_map_widget.h"
@@ -43,7 +45,8 @@ private:
   mutable bool _xyDrag = false;
 };
 
-// Standalone ULog (.ulg) file viewer.
+// Standalone flight-log viewer, for both PX4 ULog (.ulg) and ArduPilot
+// dataflash (.bin) files.
 //
 // The "Plot" tab is modeled directly on PlotJuggler: a searchable tree of
 // every logged field on the left, a tiled grid of time-synchronized plots
@@ -125,7 +128,9 @@ private:
   QComboBox* _mapSourceCombo;
   QLabel* _trackInfoLabel;
 
-  std::unique_ptr<ULogParser> _parser;
+  // Either a ULogParser (.ulg) or a DataflashParser (.bin), picked from
+  // the file's magic bytes in loadFile().
+  std::unique_ptr<LogSource> _parser;
   std::vector<char> _fileBytes;
 
   // All topics share this origin so plots of different topics line up on

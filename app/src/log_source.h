@@ -1,0 +1,56 @@
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+// Read-only view over a parsed flight log.
+//
+// The viewer only ever needs four things out of a log - the timeseries to
+// plot, the logged parameters, the file's info properties and its textual
+// messages - so both supported formats expose exactly that:
+//   - PX4 ULog (.ulg)                  -> ULogParser
+//   - ArduPilot dataflash (.bin/.BIN)  -> DataflashParser
+class LogSource
+{
+public:
+  struct Parameter
+  {
+    std::string name;
+    std::string type;  // as logged: "float", "int32_t", ...
+    double value = 0.0;
+  };
+
+  struct MessageLog
+  {
+    char level = 'I';
+    uint64_t timestamp = 0;  // microseconds
+    std::string message;
+  };
+
+  // One timeseries per logged topic instance (multi-instance topics get a
+  // ".NN" suffix in ULog, an "[N]" suffix in dataflash logs). All columns
+  // in `data` share the same `timestamps` vector, indexed together -
+  // column j's k-th sample was logged at timestamps[k]. Field names carry
+  // a leading '/', so a curve is identified by "<topic>/<field>".
+  struct Timeseries
+  {
+    std::vector<uint64_t> timestamps;  // microseconds, absolute (as logged)
+    std::vector<std::pair<std::string, std::vector<double>>> data;
+
+    // Set when the topic carries a `q`/`q_d` quaternion (array_size 4), so
+    // roll/pitch/yaw columns can be derived from it - see ULogParser's
+    // addEulerAngleData(). -1 when the topic has no quaternion.
+    int quatColumn = -1;   // flat index of the quaternion's first component
+    int eulerColumn = -1;  // flat index of the derived roll column
+  };
+
+  virtual ~LogSource() = default;
+
+  virtual const std::map<std::string, Timeseries>& timeseries() const = 0;
+  virtual const std::vector<Parameter>& parameters() const = 0;
+  virtual const std::map<std::string, std::string>& info() const = 0;
+  virtual const std::vector<MessageLog>& logs() const = 0;
+};

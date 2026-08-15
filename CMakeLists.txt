@@ -92,8 +92,11 @@ set(AUTOPILOT_TOOLS_SOURCES
     app/src/parameter_edit_dialog.h
     app/src/log_download_window.cpp
     app/src/log_download_window.h
+    app/src/log_source.h
     app/src/ulog_parser.cpp
     app/src/ulog_parser.h
+    app/src/dataflash_parser.cpp
+    app/src/dataflash_parser.h
     app/src/ulog_viewer_window.cpp
     app/src/ulog_viewer_window.h
     app/src/ulog_plot_widget.cpp
