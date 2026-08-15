@@ -40,6 +40,16 @@ public:
     AMapSatellite,
   };
 
+  // Flat2D is the plain top-down slippy map. Tilted3D projects the same
+  // tiles onto a ground plane seen from a tilted camera and lifts the
+  // track to its logged altitude, so the flight's vertical profile is
+  // visible in the map itself.
+  enum ViewMode
+  {
+    Flat2D,
+    Tilted3D,
+  };
+
   explicit ULogMapWidget(QWidget* parent = nullptr);
 
   void setTrack(const QVector<ULogGpsFix>& track);
@@ -52,14 +62,31 @@ public:
 
   // Frames the whole track (or does nothing if there isn't one).
   void zoomToTrack();
+  // Re-centres on the replay marker without changing the zoom - the way
+  // back when zooming or panning has left it off screen.
+  void centreOnVehicle();
 
-  // Replay marker: a top-down quadcopter silhouette drawn at `lat`/`lon`
-  // and rotated to `yawDeg` (0 = north, clockwise). With following on,
-  // the view re-centres on it as it moves.
-  void setVehicle(double lat, double lon, double yawDeg, bool visible);
+  // Replay marker: a quadcopter silhouette drawn at `lat`/`lon`, rotated
+  // to `yawDeg` (0 = north, clockwise). In Tilted3D it floats at
+  // `altMeters` above the ground with a drop line to its shadow. With
+  // following on, the view re-centres on it as it moves.
+  void setVehicle(double lat, double lon, double altMeters, double yawDeg, bool visible);
   void setVehicleIconSize(int pixels);
   void setFollowVehicle(bool follow);
   bool followVehicle() const { return _followVehicle; }
+
+  void setViewMode(ViewMode mode);
+  ViewMode viewMode() const { return _viewMode; }
+  // Camera tilt away from straight down, in degrees (0 = top-down).
+  void setTilt(double degrees);
+  double tilt() const { return _tiltDeg; }
+  // Compass direction drawn towards the top of the view.
+  void setBearing(double degrees);
+  double bearing() const { return _bearingDeg; }
+  // Altitudes are drawn true to scale times this factor; a small flight
+  // area needs some exaggeration before its profile is readable.
+  void setAltitudeScale(double factor);
+  double altitudeScale() const { return _altScale; }
 
   // Google serves WGS-84 tiles, AMap serves GCJ-02 ("Mars coordinates")
   // ones. PX4 logs WGS-84, so a track drawn straight onto AMap tiles sits
@@ -89,6 +116,41 @@ private:
   bool sourceUsesGcj02() const;
   QPointF projected(const ULogGpsFix& fix, int zoom) const;
 
+  // Perspective camera used by Tilted3D. World coordinates are "pixels at
+  // the current zoom" relative to the view centre: X east, Y north, Z up.
+  // Kept as a plain struct rebuilt per paint so nothing has to be
+  // invalidated when the zoom, tilt or bearing changes.
+  struct Camera3D
+  {
+    double focal = 1.0;
+    double distance = 1.0;  // camera to view centre
+    double sinTilt = 0.0;
+    double cosTilt = 1.0;
+    double sinBearing = 0.0;
+    double cosBearing = 1.0;
+    QPointF screenCentre;
+
+    QPointF project(double x, double y, double z, double* depth) const;
+    // Ground point (z = 0) under a screen position, in world units.
+    // False when that ray passes above the horizon.
+    bool groundAt(const QPointF& screen, QPointF* world) const;
+  };
+
+  Camera3D camera3D() const;
+  // Metres to world units, from the web-Mercator scale at this latitude.
+  double metresToPixels(double lat) const;
+
+  // Puts the marker at the middle of the view - on its ground position
+  // in the flat view, on where it is actually drawn when tilted.
+  void recentreOnVehicle();
+
+  void paintFlat(QPainter& painter);
+  void paintTilted(QPainter& painter);
+  void paintVehicleIcon(QPainter& painter, const QPointF& pos, double screenYawDeg);
+  // Edge arrow pointing at the replay marker when it is off screen (or
+  // behind the 3D camera), with how far away it is.
+  void paintOffscreenHint(QPainter& painter);
+
   QString tileUrl(int x, int y, int zoom) const;
   QString tileKey(int x, int y, int zoom) const;
   void requestTile(int x, int y, int zoom);
@@ -101,11 +163,20 @@ private:
   QVector<ULogGpsFix> _track;
   QVector<QPointF> _projected;  // track in tile coords at _zoom
   bool _projectedValid = false;
+  // Ground datum for the 3D view: the lowest fix in the track, so the
+  // profile starts at zero rather than at the GPS ellipsoid.
+  double _altMin = 0.0;
+  double _altMax = 0.0;
 
   MapSource _source = GoogleHybrid;
   int _zoom = 16;
   QPointF _centerTile;  // view centre, in tile coordinates at _zoom
   bool _hasCenter = false;
+
+  ViewMode _viewMode = Flat2D;
+  double _tiltDeg = 55.0;
+  double _bearingDeg = 0.0;
+  double _altScale = 2.0;
 
   ULogGpsFix _vehicle;
   double _vehicleYawDeg = 0.0;
@@ -116,4 +187,10 @@ private:
   bool _panning = false;
   QPoint _panStart;
   QPointF _panCenterStart;
+
+  // Right-drag orbits the 3D camera (tilt and bearing).
+  bool _orbiting = false;
+  QPoint _orbitStart;
+  double _orbitTiltStart = 0.0;
+  double _orbitBearingStart = 0.0;
 };

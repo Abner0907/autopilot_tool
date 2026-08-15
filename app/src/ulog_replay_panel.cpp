@@ -58,6 +58,44 @@ ULogReplayPanel::ULogReplayPanel(QWidget* parent) : QWidget(parent)
   _followCheck = new QCheckBox("Camera tracks vehicle", this);
   toolbar->addWidget(_followCheck);
 
+  // Zooming and panning can leave the flight off screen - especially in
+  // 3D, where there is no obvious "back" - so both ways home are one
+  // click away, and the marker itself is signposted while it is off view.
+  auto* fitButton = new QPushButton("Fit track", this);
+  fitButton->setToolTip("Frame the whole flight path.");
+  connect(fitButton, &QPushButton::clicked, this, [this]() { _map->zoomToTrack(); });
+  toolbar->addWidget(fitButton);
+
+  auto* findButton = new QPushButton("Find vehicle", this);
+  findButton->setToolTip("Re-centre on the replay marker, keeping the current zoom.");
+  connect(findButton, &QPushButton::clicked, this, [this]() { _map->centreOnVehicle(); });
+  toolbar->addWidget(findButton);
+
+  // 3D view: the same tiles on a tilted ground plane, with the track
+  // lifted to its logged altitude. Right-drag on the map orbits.
+  _view3dCheck = new QCheckBox("3D", this);
+  _view3dCheck->setToolTip("Tilt the map and draw the track at its logged altitude.\n"
+                           "Right-drag on the map to change the tilt and bearing.");
+  toolbar->addWidget(_view3dCheck);
+
+  _tiltLabel = new QLabel("Tilt:", this);
+  toolbar->addWidget(_tiltLabel);
+  _tiltSlider = new QSlider(Qt::Horizontal, this);
+  _tiltSlider->setRange(0, 70);
+  _tiltSlider->setValue(55);
+  _tiltSlider->setFixedWidth(80);
+  toolbar->addWidget(_tiltSlider);
+
+  _altScaleLabel = new QLabel("Alt x2.0:", this);
+  toolbar->addWidget(_altScaleLabel);
+  _altScaleSlider = new QSlider(Qt::Horizontal, this);
+  // Tenths of a factor: a 30 m climb over a 100 m course is a barely
+  // visible bump at true scale.
+  _altScaleSlider->setRange(5, 100);
+  _altScaleSlider->setValue(20);
+  _altScaleSlider->setFixedWidth(80);
+  toolbar->addWidget(_altScaleSlider);
+
   toolbar->addWidget(new QLabel("Model size:", this));
   _modelSizeSlider = new QSlider(Qt::Horizontal, this);
   _modelSizeSlider->setRange(14, 90);
@@ -89,6 +127,27 @@ ULogReplayPanel::ULogReplayPanel(QWidget* parent) : QWidget(parent)
   connect(_followCheck, &QCheckBox::toggled, this, [this](bool on) { _map->setFollowVehicle(on); });
   connect(_modelSizeSlider, &QSlider::valueChanged, this, [this](int value) { _map->setVehicleIconSize(value); });
   _map->setVehicleIconSize(_modelSizeSlider->value());
+
+  connect(_view3dCheck, &QCheckBox::toggled, this, [this](bool on) {
+    _map->setViewMode(on ? ULogMapWidget::Tilted3D : ULogMapWidget::Flat2D);
+    _tiltLabel->setEnabled(on);
+    _tiltSlider->setEnabled(on);
+    _altScaleLabel->setEnabled(on);
+    _altScaleSlider->setEnabled(on);
+  });
+  connect(_tiltSlider, &QSlider::valueChanged, this, [this](int value) { _map->setTilt(value); });
+  connect(_altScaleSlider, &QSlider::valueChanged, this, [this](int value) {
+    const double factor = value / 10.0;
+    _map->setAltitudeScale(factor);
+    _altScaleLabel->setText(QString("Alt x%1:").arg(factor, 0, 'f', 1));
+  });
+  _map->setTilt(_tiltSlider->value());
+  _map->setAltitudeScale(_altScaleSlider->value() / 10.0);
+  // The 3D controls only mean anything once the view is tilted.
+  _tiltLabel->setEnabled(false);
+  _tiltSlider->setEnabled(false);
+  _altScaleLabel->setEnabled(false);
+  _altScaleSlider->setEnabled(false);
 
   // --- transport bar -------------------------------------------------
   auto* transport = new QHBoxLayout;
@@ -273,7 +332,7 @@ void ULogReplayPanel::refreshState()
 {
   if (!_track)
   {
-    _map->setVehicle(0.0, 0.0, 0.0, false);
+    _map->setVehicle(0.0, 0.0, 0.0, 0.0, false);
     _attitude->setAttitude(0.0, 0.0, 0.0, false);
     _attitude->setReadouts(std::nan(""), std::nan(""));
     _leftStick->setValues(0.0, 0.0, false);
@@ -285,7 +344,8 @@ void ULogReplayPanel::refreshState()
   const ULogReplayState state = _track->stateAt(_time);
 
   // Without attitude the marker still moves, just without a heading.
-  _map->setVehicle(state.lat, state.lon, state.hasAttitude ? state.yawDeg : 0.0, state.hasPosition);
+  _map->setVehicle(state.lat, state.lon, state.altMeters, state.hasAttitude ? state.yawDeg : 0.0,
+                   state.hasPosition);
   _attitude->setAttitude(state.rollDeg, state.pitchDeg, state.yawDeg, state.hasAttitude);
   _attitude->setReadouts(state.hasPosition ? state.altMeters : std::nan(""), std::nan(""));
 

@@ -67,6 +67,11 @@ private:
 
   QComboBox* _mapSourceCombo;
   QCheckBox* _followCheck;
+  QCheckBox* _view3dCheck;
+  QLabel* _tiltLabel;
+  QSlider* _tiltSlider;
+  QLabel* _altScaleLabel;
+  QSlider* _altScaleSlider;
   QSlider* _modelSizeSlider;
   QLabel* _summaryLabel;
 
