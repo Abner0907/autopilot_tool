@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QPixmap>
 #include <QPointF>
+#include <QRectF>
 #include <QVector>
 #include <QSet>
 
@@ -150,6 +151,10 @@ private:
   // Edge arrow pointing at the replay marker when it is off screen (or
   // behind the 3D camera), with how far away it is.
   void paintOffscreenHint(QPainter& painter);
+  // North indicator, drawn while the view is tilted (the flat view is
+  // always north-up). Clicking it turns the map back to north.
+  void paintCompass(QPainter& painter);
+  QRectF compassRect() const;
 
   QString tileUrl(int x, int y, int zoom) const;
   QString tileKey(int x, int y, int zoom) const;

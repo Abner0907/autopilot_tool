@@ -28,6 +28,8 @@ ULogMapWidget::ULogMapWidget(QWidget* parent) : QWidget(parent)
 {
   setMinimumSize(320, 240);
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+  // Hover feedback for the compass, which is clickable.
+  setMouseTracking(true);
 
   _network = new QNetworkAccessManager(this);
   connect(_network, &QNetworkAccessManager::finished, this, &ULogMapWidget::onTileFetched);
@@ -379,6 +381,7 @@ void ULogMapWidget::paintEvent(QPaintEvent*)
   }
 
   paintOffscreenHint(painter);
+  paintCompass(painter);
 
   // Scale/attribution strip.
   painter.setRenderHint(QPainter::Antialiasing, false);
@@ -952,6 +955,94 @@ void ULogMapWidget::paintOffscreenHint(QPainter& painter)
   painter.restore();
 }
 
+QRectF ULogMapWidget::compassRect() const
+{
+  constexpr double kMargin = 10.0;
+  constexpr double kSize = 62.0;
+  return QRectF(width() - kMargin - kSize, kMargin, kSize, kSize);
+}
+
+void ULogMapWidget::paintCompass(QPainter& painter)
+{
+  // The flat view is always north-up, so the indicator would say nothing.
+  if (_viewMode != Tilted3D)
+  {
+    return;
+  }
+
+  const QRectF box = compassRect();
+  const QPointF centre = box.center();
+  const double radius = box.width() / 2.0 - 4.0;
+
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing, true);
+
+  painter.setPen(QPen(QColor(0xff, 0xff, 0xff, 50), 1.0));
+  painter.setBrush(QColor(0x1c, 0x1f, 0x26, 205));
+  painter.drawEllipse(centre, box.width() / 2.0, box.height() / 2.0);
+
+  // Ticks for the four cardinal directions, turned with the map: a
+  // bearing of B degrees means the map faces B, so north sits at -B on
+  // screen (measuring clockwise from straight up).
+  painter.save();
+  painter.translate(centre);
+  painter.rotate(-_bearingDeg);
+
+  painter.setPen(QPen(QColor(0xff, 0xff, 0xff, 70), 1.0));
+  for (int i = 0; i < 4; ++i)
+  {
+    painter.save();
+    painter.rotate(i * 90.0);
+    painter.drawLine(QPointF(0, -radius), QPointF(0, -radius + (i == 0 ? 8.0 : 5.0)));
+    painter.restore();
+  }
+
+  // Needle: warm half towards north, grey half towards south, so the
+  // direction is readable at a glance without reading the label.
+  painter.setPen(QPen(QColor(0, 0, 0, 160), 1.0));
+  QPolygonF northHalf;
+  northHalf << QPointF(0, -radius + 2) << QPointF(-7, 6) << QPointF(0, 0) << QPointF(7, 6);
+  painter.setBrush(QColor(0xff, 0x8a, 0x3d));
+  painter.drawPolygon(northHalf);
+
+  QPolygonF southHalf;
+  southHalf << QPointF(0, radius - 2) << QPointF(-7, 6) << QPointF(0, 0) << QPointF(7, 6);
+  painter.setBrush(QColor(0xc8, 0xcc, 0xd4));
+  painter.drawPolygon(southHalf);
+  painter.restore();
+
+  // "N" rides around the rim with the needle but stays upright, which is
+  // how a compass rose reads on every other map tool.
+  const double northAngle = (-_bearingDeg - 90.0) * kPi / 180.0;  // 0 deg = +x, up = -90 deg
+  const QPointF label(centre.x() + std::cos(northAngle) * (radius - 9.0),
+                      centre.y() + std::sin(northAngle) * (radius - 9.0));
+  QFont font = painter.font();
+  font.setBold(true);
+  font.setPointSizeF(std::max(7.5, font.pointSizeF() - 1.0));
+  painter.setFont(font);
+  painter.setPen(QColor(0xff, 0xff, 0xff));
+  painter.drawText(QRectF(label.x() - 9, label.y() - 8, 18, 16), Qt::AlignCenter, "N");
+
+  // Numbers underneath: which way the view faces, and how far it is
+  // tilted from straight down.
+  font.setBold(false);
+  painter.setFont(font);
+  // Wider than the rose, so it has to be pulled back inside the widget
+  // rather than hanging off the right edge.
+  QRectF text(box.left() - 14, box.bottom() + 2, box.width() + 28, 15);
+  text.moveRight(std::min(text.right(), width() - 6.0));
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(QColor(0, 0, 0, 150));
+  painter.drawRoundedRect(text, 4, 4);
+  painter.setPen(QColor(0xe6, 0xe9, 0xef));
+  painter.drawText(text, Qt::AlignCenter,
+                    QString("%1%2  tilt %3%2")
+                        .arg(_bearingDeg, 3, 'f', 0, QChar('0'))
+                        .arg(QChar(ushort(0x00B0)))
+                        .arg(_tiltDeg, 0, 'f', 0));
+  painter.restore();
+}
+
 void ULogMapWidget::recentreOnVehicle()
 {
   // Start from the marker's ground position - in the flat view that is
@@ -1087,6 +1178,14 @@ void ULogMapWidget::wheelEvent(QWheelEvent* event)
 
 void ULogMapWidget::mousePressEvent(QMouseEvent* event)
 {
+  // Clicking the compass turns the map back to north - the way out of a
+  // disorienting bearing, without having to drag it back by hand.
+  if (event->button() == Qt::LeftButton && _viewMode == Tilted3D && compassRect().contains(event->pos()))
+  {
+    setBearing(0.0);
+    return;
+  }
+
   if (event->button() == Qt::LeftButton && _hasCenter)
   {
     _panning = true;
@@ -1106,6 +1205,19 @@ void ULogMapWidget::mousePressEvent(QMouseEvent* event)
 
 void ULogMapWidget::mouseMoveEvent(QMouseEvent* event)
 {
+  if (!_panning && !_orbiting)
+  {
+    // Signpost the compass as something you can click.
+    if (_viewMode == Tilted3D && compassRect().contains(event->pos()))
+    {
+      setCursor(Qt::PointingHandCursor);
+    }
+    else
+    {
+      unsetCursor();
+    }
+  }
+
   if (_orbiting)
   {
     const QPoint delta = event->pos() - _orbitStart;

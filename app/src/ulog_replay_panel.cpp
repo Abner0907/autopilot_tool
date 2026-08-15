@@ -75,7 +75,8 @@ ULogReplayPanel::ULogReplayPanel(QWidget* parent) : QWidget(parent)
   // lifted to its logged altitude. Right-drag on the map orbits.
   _view3dCheck = new QCheckBox("3D", this);
   _view3dCheck->setToolTip("Tilt the map and draw the track at its logged altitude.\n"
-                           "Right-drag on the map to change the tilt and bearing.");
+                           "Right-drag on the map to change the tilt and bearing;\n"
+                           "click the compass to face north again.");
   toolbar->addWidget(_view3dCheck);
 
   _tiltLabel = new QLabel("Tilt:", this);
