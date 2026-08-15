@@ -1,0 +1,209 @@
+#pragma once
+
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+#include <initializer_list>
+#include <vector>
+
+#include "log_source.h"
+
+// Automatic flight-log analysis.
+//
+// The point of this is not to dump raw data - the Plot tab already does
+// that - but to run each signal through the same five-step framework, the
+// "analysis matrix":
+//
+//   information -> raw data -> derived metric -> anomaly detection
+//                                             -> related components
+//                                             -> conclusion
+//
+// e.g. GPS -> satellites/fix -> dropout rate -> threshold -> EKF -> "GPS
+// anomaly". Every analyzer declares its own matrix rows (MatrixRow) and
+// fills in the outcome, so the matrix in the report is generated from the
+// implementation and cannot drift away from it.
+//
+// Analyzers are format-agnostic: they ask Context for a logical signal and
+// list the candidate topic/column pairs for both PX4 ULog and ArduPilot
+// dataflash, and the first one present wins.
+namespace loganalysis
+{
+enum class Severity
+{
+  NoData,    // the log does not carry what this section needs
+  Info,      // descriptive, not a judgement
+  Ok,        // checked and within limits
+  Warning,   // outside limits, worth a look
+  Critical,  // outside limits by a margin that endangers the flight
+};
+
+QString severityName(Severity severity);
+// The more serious of the two, with NoData ranking below everything.
+Severity worse(Severity a, Severity b);
+
+// One row of the analysis matrix, declared by the analyzer that fills it.
+struct MatrixRow
+{
+  QString information;
+  QString rawData;
+  QString derivedMetric;
+  QString detection;
+  QString related;
+  QString conclusion;
+  Severity outcome = Severity::NoData;
+};
+
+// A derived quantity, already formatted for the report.
+struct Metric
+{
+  QString name;
+  QString value;
+  QString unit;
+  QString note;
+};
+
+struct Finding
+{
+  Severity severity = Severity::Info;
+  int section = 0;
+  QString title;            // the conclusion, e.g. "Excessive vibration"
+  QString detail;           // what was measured and against which limit
+  QString evidence;         // the numbers behind it (report section 50)
+  QStringList related;      // components this implicates
+  QString recommendation;   // what to do about it
+};
+
+// A plotted series. Colours are not chosen here: the report layer assigns
+// them from its palette, so the analysis layer stays free of QtGui.
+enum class ChartStyle
+{
+  Solid,   // a measurement
+  Dashed,  // the setpoint it was supposed to follow
+};
+
+struct ChartSeries
+{
+  QString name;
+  std::vector<double> x;
+  std::vector<double> y;
+  ChartStyle style = ChartStyle::Solid;
+};
+
+struct Chart
+{
+  QString title;
+  QString xLabel = "time (s)";
+  QString yLabel;
+  QVector<ChartSeries> series;
+  QVector<double> thresholds;  // horizontal reference lines, e.g. a limit
+  // Ground tracks need one metre to be the same length on both axes;
+  // everything else is a time series and does not.
+  bool equalAxes = false;
+};
+
+struct Section
+{
+  int number = 0;
+  QString title;
+  Severity severity = Severity::NoData;
+  QString summary;
+  QStringList sources;  // topics the analyzer actually read
+  QVector<Metric> metrics;
+  QVector<Finding> findings;
+  QVector<MatrixRow> matrix;
+  QVector<Chart> charts;
+};
+
+struct Report
+{
+  QString fileName;
+  QString logFormat;
+  QString generated;
+  QString vehicle;
+  QString firmware;
+  double durationSec = 0.0;
+
+  QVector<Section> sections;
+  QVector<Finding> findings;  // every finding, worst first
+  Severity overall = Severity::NoData;
+  int criticalCount = 0;
+  int warningCount = 0;
+  int okCount = 0;
+  int noDataCount = 0;
+};
+
+// One column of one topic, resampled onto seconds-since-log-start.
+struct Signal
+{
+  std::vector<double> t;
+  std::vector<double> v;
+  QString source;  // "GPS[0]/NSats", for the report's evidence trail
+
+  bool valid() const { return !v.empty(); }
+  size_t size() const { return v.size(); }
+};
+
+// Where a logical signal might live in one of the two formats.
+struct SignalRef
+{
+  const char* topic;
+  const char* column;
+  double scale = 1.0;  // to the unit the analyzer wants
+};
+
+// Descriptive statistics, computed once and reused by the analyzers.
+struct Stats
+{
+  double min = 0.0;
+  double max = 0.0;
+  double mean = 0.0;
+  double rms = 0.0;
+  double stdev = 0.0;
+  size_t count = 0;
+
+  bool valid() const { return count > 0; }
+};
+
+Stats statsOf(const std::vector<double>& values);
+// Sample at `fraction` of the sorted values (0.5 = median).
+double percentile(std::vector<double> values, double fraction);
+
+class Context
+{
+public:
+  Context(const LogSource& log, double logStartUsec);
+
+  const LogSource& log() const { return _log; }
+  double duration() const { return _duration; }
+  bool isDataflash() const { return _dataflash; }
+
+  // First candidate that exists in this log, or an invalid Signal.
+  Signal signal(std::initializer_list<SignalRef> candidates) const;
+  bool hasTopic(const char* topic) const;
+  // Parameter value by name, or `fallback` when the log has no such one.
+  double parameter(const char* name, double fallback = 0.0) const;
+  bool hasParameter(const char* name) const;
+
+  // Time window the vehicle was actually flying, as decided by section 05
+  // (whole log if it could not be determined). Analyzers use it so that
+  // sitting on the bench does not dilute in-flight statistics.
+  void setFlightWindow(double start, double end);
+  bool hasFlightWindow() const { return _flightEnd > _flightStart; }
+  double flightStart() const { return _flightStart; }
+  double flightEnd() const { return _flightEnd; }
+  // Values of `signal` restricted to the flight window.
+  std::vector<double> inFlight(const Signal& signal) const;
+
+private:
+  const LogSource& _log;
+  double _logStartUsec = 0.0;
+  double _duration = 0.0;
+  bool _dataflash = false;
+  double _flightStart = 0.0;
+  double _flightEnd = 0.0;
+};
+
+// Runs every analyzer over the log and assembles the report.
+Report analyse(const LogSource& log, double logStartUsec, const QString& fileName);
+}  // namespace loganalysis

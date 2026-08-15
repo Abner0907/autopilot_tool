@@ -5,6 +5,7 @@
 #include "ulog_plot_tabs.h"
 #include "ulog_map_widget.h"
 #include "ulog_replay_panel.h"
+#include "log_report.h"
 #include "math_constants.h"
 
 #include <QVBoxLayout>
@@ -26,6 +27,7 @@
 #include <QApplication>
 #include <QMouseEvent>
 #include <QComboBox>
+#include <QTextBrowser>
 #include <QDrag>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -349,6 +351,24 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   });
   tabs->addTab(_replayPanel, "Replay");
 
+  // --- Analysis tab -------------------------------------------------
+  auto* analysisTab = new QWidget(tabs);
+  auto* analysisLayout = new QVBoxLayout(analysisTab);
+
+  auto* analysisToolbar = new QHBoxLayout;
+  _exportReportButton = new QPushButton("Export PDF Report...", analysisTab);
+  _exportReportButton->setEnabled(false);
+  connect(_exportReportButton, &QPushButton::clicked, this, &ULogViewerWindow::onExportReportClicked);
+  analysisToolbar->addWidget(_exportReportButton);
+  _reportSummaryLabel = new QLabel("No log loaded.", analysisTab);
+  analysisToolbar->addWidget(_reportSummaryLabel, /*stretch=*/1);
+  analysisLayout->addLayout(analysisToolbar);
+
+  _reportView = new QTextBrowser(analysisTab);
+  _reportView->setOpenExternalLinks(false);
+  analysisLayout->addWidget(_reportView, /*stretch=*/1);
+  tabs->addTab(analysisTab, "Analysis");
+
   // --- Info tab -----------------------------------------------------
   auto* infoTab = new QWidget(tabs);
   auto* infoTabLayout = new QVBoxLayout(infoTab);
@@ -458,6 +478,10 @@ void ULogViewerWindow::loadFile(const QString& path)
   _trackInfoLabel->setText("No GPS track loaded.");
   _replayPanel->setTrack(nullptr);
   _replayTrack.clear();
+  _reportView->clear();
+  _report = loganalysis::Report();
+  _exportReportButton->setEnabled(false);
+  _reportSummaryLabel->setText("No log loaded.");
 
   // The format is decided by the file's magic bytes rather than its
   // extension - ArduPilot logs come off the SD card as .BIN, but also as
@@ -520,6 +544,7 @@ void ULogViewerWindow::loadFile(const QString& path)
   populateParameters();
   populateLogs();
   populateTrajectory();
+  populateAnalysis();
 
   QApplication::restoreOverrideCursor();
 }
@@ -1061,6 +1086,48 @@ void ULogViewerWindow::onMapSourceChanged(int index)
     return;
   }
   _map->setMapSource(static_cast<ULogMapWidget::MapSource>(_mapSourceCombo->itemData(index).toInt()));
+}
+
+void ULogViewerWindow::populateAnalysis()
+{
+  if (!_parser)
+  {
+    return;
+  }
+
+  _report = loganalysis::analyse(*_parser, _logStartUsec, QFileInfo(_fileLabel->text()).fileName());
+  loganalysis::fillDocument(*_reportView->document(), _report);
+  _exportReportButton->setEnabled(true);
+  _reportSummaryLabel->setText(QString("Overall: %1  |  %2 critical, %3 warning, %4 ok, %5 without data")
+                                    .arg(loganalysis::severityName(_report.overall))
+                                    .arg(_report.criticalCount)
+                                    .arg(_report.warningCount)
+                                    .arg(_report.okCount)
+                                    .arg(_report.noDataCount));
+}
+
+void ULogViewerWindow::onExportReportClicked()
+{
+  if (_report.sections.isEmpty())
+  {
+    return;
+  }
+  const QString suggested = QFileInfo(_fileLabel->text()).completeBaseName() + "_report.pdf";
+  const QString path =
+      QFileDialog::getSaveFileName(this, "Export analysis report", suggested, "PDF report (*.pdf)");
+  if (path.isEmpty())
+  {
+    return;
+  }
+
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  QString error;
+  const bool ok = loganalysis::writeReportPdf(_report, path, &error);
+  QApplication::restoreOverrideCursor();
+  if (!ok)
+  {
+    QMessageBox::warning(this, "Export Failed", error);
+  }
 }
 
 void ULogViewerWindow::populateTrajectory()

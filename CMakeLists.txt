@@ -116,6 +116,16 @@ set(AUTOPILOT_TOOLS_SOURCES
     app/src/ulog_replay_overlays.h
     app/src/ulog_replay_panel.cpp
     app/src/ulog_replay_panel.h
+    app/src/flight_modes.cpp
+    app/src/flight_modes.h
+    app/src/log_analysis.cpp
+    app/src/log_analysis.h
+    app/src/log_analyzers.cpp
+    app/src/log_analyzers.h
+    app/src/log_report.cpp
+    app/src/log_report.h
+    app/src/log_report_charts.cpp
+    app/src/log_report_charts.h
     app/src/firmware_board_info.cpp
     app/src/firmware_board_info.h
     app/src/firmware_image.cpp

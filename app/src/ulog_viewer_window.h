@@ -10,6 +10,7 @@
 #include "log_source.h"
 #include "ulog_parser.h"
 #include "ulog_replay_track.h"
+#include "log_analysis.h"
 #include "ulog_plot_widget.h"
 #include "ulog_map_widget.h"
 
@@ -20,6 +21,7 @@ class QPushButton;
 class ULogPlotGrid;
 class ULogPlotTabs;
 class ULogReplayPanel;
+class QTextBrowser;
 class QComboBox;
 class QTabWidget;
 
@@ -76,6 +78,7 @@ private slots:
   void onMapSourceChanged(int index);
   void onParamSearchChanged(const QString& text);
   void onExportParamsClicked();
+  void onExportReportClicked();
 
 protected:
   // Counts clicks on the file-name label to reveal the hidden Properties
@@ -92,6 +95,8 @@ private:
   // Builds the flight path from vehicle_gps_position, keeping only fixes
   // with fix_type >= 3 (3D fix) - anything less has no usable position.
   void populateTrajectory();
+  // Runs the analysis framework over the loaded log and shows the report.
+  void populateAnalysis();
   void applyLogFilter(const QString& text);
   void addCurvesToPlot(ULogPlotWidget* plot, const QStringList& curveNames);
   void addXYCurveToPlot(ULogPlotWidget* plot, const QStringList& curveNames);
@@ -134,6 +139,13 @@ private:
   // once per file and is also what the Trajectory map draws.
   ULogReplayPanel* _replayPanel;
   ULogReplayTrack _replayTrack;
+
+  // Automatic analysis: the report is built once per file and rendered as
+  // HTML, which is also what gets printed to the PDF.
+  QTextBrowser* _reportView;
+  QPushButton* _exportReportButton;
+  QLabel* _reportSummaryLabel;
+  loganalysis::Report _report;
 
   // Either a ULogParser (.ulg) or a DataflashParser (.bin), picked from
   // the file's magic bytes in loadFile().

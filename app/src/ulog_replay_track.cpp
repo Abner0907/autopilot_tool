@@ -1,5 +1,7 @@
 #include "ulog_replay_track.h"
 
+#include "flight_modes.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -43,71 +45,6 @@ const AttitudeLayout kAttitudeLayouts[] = {
   { "vehicle_attitude_groundtruth", "/q_euler/roll_deg", "/q_euler/pitch_deg", "/q_euler/yaw_deg" },
   { "ATT", "/Roll", "/Pitch", "/Yaw" },
 };
-
-// PX4 vehicle_status.nav_state, from NavigationState in
-// vehicle_status.msg. Gaps in the numbering are free/unused slots.
-QString px4ModeName(int navState)
-{
-  switch (navState)
-  {
-    case 0: return "Manual";
-    case 1: return "Altitude";
-    case 2: return "Position";
-    case 3: return "Mission";
-    case 4: return "Loiter";
-    case 5: return "RTL";
-    case 8: return "Land (engine fail)";
-    case 9: return "Land (GPS fail)";
-    case 10: return "Acro";
-    case 12: return "Descend";
-    case 13: return "Termination";
-    case 14: return "Offboard";
-    case 15: return "Stabilized";
-    case 17: return "Takeoff";
-    case 18: return "Land";
-    case 19: return "Follow target";
-    case 20: return "Precision land";
-    case 21: return "Orbit";
-    case 22: return "Sport";
-    case 23: return "Gradual";
-    default: return QString();
-  }
-}
-
-// ArduCopter flight modes, as logged in MODE.Mode.
-QString ardupilotModeName(int mode)
-{
-  switch (mode)
-  {
-    case 0: return "Stabilize";
-    case 1: return "Acro";
-    case 2: return "AltHold";
-    case 3: return "Auto";
-    case 4: return "Guided";
-    case 5: return "Loiter";
-    case 6: return "RTL";
-    case 7: return "Circle";
-    case 9: return "Land";
-    case 11: return "Drift";
-    case 13: return "Sport";
-    case 14: return "Flip";
-    case 15: return "AutoTune";
-    case 16: return "PosHold";
-    case 17: return "Brake";
-    case 18: return "Throw";
-    case 19: return "Avoid_ADSB";
-    case 20: return "Guided_NoGPS";
-    case 21: return "Smart_RTL";
-    case 22: return "FlowHold";
-    case 23: return "Follow";
-    case 24: return "ZigZag";
-    case 25: return "SystemID";
-    case 26: return "Heli_Autorotate";
-    case 27: return "Auto RTL";
-    case 28: return "Turtle";
-    default: return QString();
-  }
-}
 
 const std::vector<double>* findColumn(const LogSource::Timeseries& ts, const std::string& name)
 {
@@ -438,11 +375,11 @@ bool ULogReplayTrack::buildModes(const LogSource& log, double logStartUsec)
   {
     const char* topic;
     const char* column;
-    QString (*name)(int);
+    bool dataflash;
   };
   static const ModeLayout kLayouts[] = {
-    { "vehicle_status", "/nav_state", &px4ModeName },
-    { "MODE", "/Mode", &ardupilotModeName },
+    { "vehicle_status", "/nav_state", false },
+    { "MODE", "/Mode", true },
   };
 
   for (const ModeLayout& layout : kLayouts)
@@ -469,9 +406,9 @@ bool ULogReplayTrack::buildModes(const LogSource& log, double logStartUsec)
         continue;
       }
       previous = mode;
-      const QString name = layout.name(mode);
+      const QString name = flightModeName(mode, layout.dataflash);
       _modeTimes.push_back((static_cast<double>(ts.timestamps[i]) - logStartUsec) / 1e6);
-      _modeNames.push_back(name.isEmpty() ? QString("Mode %1").arg(mode) : name);
+      _modeNames.push_back(name);
     }
     if (!_modeTimes.empty())
     {

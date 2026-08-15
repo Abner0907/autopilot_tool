@@ -1,0 +1,273 @@
+#include "log_report.h"
+
+#include <QFileInfo>
+#include <QMarginsF>
+#include <QPageLayout>
+#include <QPageSize>
+#include <QPdfWriter>
+#include <QTextDocument>
+#include <QUrl>
+
+#include "log_report_charts.h"
+
+namespace loganalysis
+{
+namespace
+{
+QString severityColour(Severity severity)
+{
+  switch (severity)
+  {
+    case Severity::Critical: return "#c0392b";
+    case Severity::Warning: return "#c07a15";
+    case Severity::Ok: return "#2e7d32";
+    case Severity::Info: return "#37474f";
+    case Severity::NoData: return "#9e9e9e";
+  }
+  return "#37474f";
+}
+
+QString escape(const QString& text)
+{
+  return text.toHtmlEscaped();
+}
+
+QString badge(Severity severity)
+{
+  return QString("<span style=\"color:%1; font-weight:bold;\">%2</span>")
+      .arg(severityColour(severity))
+      .arg(escape(severityName(severity)));
+}
+
+// Charts live as document resources rather than inline data, which the
+// rich-text engine does not read.
+QString chartUrl(int section, int index)
+{
+  return QString("chart:%1/%2").arg(section).arg(index);
+}
+
+// Width in layout pixels. QTextDocument multiplies this by the paint
+// device's DPI ratio, so one number suits both the screen and the PDF.
+constexpr int kChartWidth = 620;
+
+QString findingBlock(const Finding& finding, bool showSection)
+{
+  QString html;
+  html += "<table width=\"100%\" cellpadding=\"4\" cellspacing=\"0\" border=\"0\">";
+  html += QString("<tr><td bgcolor=\"%1\" width=\"4\"></td><td bgcolor=\"#f5f6f8\">")
+              .arg(severityColour(finding.severity));
+  html += QString("<b>%1</b> &nbsp; %2").arg(escape(finding.title)).arg(badge(finding.severity));
+  if (showSection && finding.section > 0)
+  {
+    html += QString(" &nbsp; <font color=\"#78909c\">section %1</font>").arg(finding.section);
+  }
+  html += QString("<br/>%1").arg(escape(finding.detail));
+  if (!finding.evidence.isEmpty())
+  {
+    html += QString("<br/><font color=\"#546e7a\"><i>Evidence:</i> %1</font>").arg(escape(finding.evidence));
+  }
+  if (!finding.related.isEmpty())
+  {
+    html +=
+        QString("<br/><font color=\"#546e7a\"><i>Related:</i> %1</font>").arg(escape(finding.related.join(", ")));
+  }
+  if (!finding.recommendation.isEmpty())
+  {
+    html += QString("<br/><font color=\"#546e7a\"><i>Recommendation:</i> %1</font>")
+                .arg(escape(finding.recommendation));
+  }
+  html += "</td></tr></table>";
+  return html;
+}
+}  // namespace
+
+QString reportToHtml(const Report& report)
+{
+  QString html;
+  html += "<html><body style=\"font-family: sans-serif; font-size: 10pt; color: #263238;\">";
+
+  // --- cover -------------------------------------------------------
+  html += "<h1 style=\"margin-bottom:2px;\">Flight Log Analysis Report</h1>";
+  html += QString("<div style=\"color:#607d8b;\">%1</div>").arg(escape(report.fileName));
+  html += "<table width=\"100%\" cellpadding=\"4\" cellspacing=\"0\" border=\"0\">";
+  const auto coverRow = [&html](const QString& name, const QString& value) {
+    if (!value.isEmpty())
+    {
+      html += QString("<tr><td width=\"28%\" bgcolor=\"#eceff1\"><b>%1</b></td><td>%2</td></tr>")
+                  .arg(escape(name))
+                  .arg(escape(value));
+    }
+  };
+  coverRow("Generated", report.generated);
+  coverRow("Log format", report.logFormat);
+  coverRow("Duration", QString::number(report.durationSec, 'f', 1) + " s");
+  coverRow("Vehicle", report.vehicle);
+  coverRow("Firmware", report.firmware);
+  html += QString("<tr><td bgcolor=\"#eceff1\"><b>Overall</b></td><td>%1</td></tr>").arg(badge(report.overall));
+  html += QString("<tr><td bgcolor=\"#eceff1\"><b>Sections</b></td><td>%1 critical, %2 warning, %3 ok, %4 without "
+                  "data</td></tr>")
+              .arg(report.criticalCount)
+              .arg(report.warningCount)
+              .arg(report.okCount)
+              .arg(report.noDataCount);
+  html += "</table>";
+
+  // --- summary of findings -----------------------------------------
+  html += "<h2>Summary</h2>";
+  if (report.findings.isEmpty())
+  {
+    html += "<p>No finding was raised: every check that had data to work with passed.</p>";
+  }
+  else
+  {
+    for (const Finding& finding : report.findings)
+    {
+      if (finding.severity == Severity::Warning || finding.severity == Severity::Critical)
+      {
+        html += findingBlock(finding, /*showSection=*/true);
+      }
+    }
+    bool anySerious = false;
+    for (const Finding& finding : report.findings)
+    {
+      anySerious = anySerious || finding.severity == Severity::Warning || finding.severity == Severity::Critical;
+    }
+    if (!anySerious)
+    {
+      html += "<p>No warnings or critical findings.</p>";
+    }
+  }
+
+  // --- contents ----------------------------------------------------
+  html += "<h2>Contents</h2>";
+  html += "<table width=\"100%\" cellpadding=\"3\" cellspacing=\"0\" border=\"0\">";
+  html += "<tr bgcolor=\"#eceff1\"><td width=\"8%\"><b>#</b></td><td width=\"32%\"><b>Section</b></td>"
+          "<td width=\"14%\"><b>Status</b></td><td><b>Summary</b></td></tr>";
+  for (const Section& section : report.sections)
+  {
+    html += QString("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td></tr>")
+                .arg(section.number)
+                .arg(escape(section.title))
+                .arg(badge(section.severity))
+                .arg(escape(section.summary));
+  }
+  html += "</table>";
+
+  // --- sections ----------------------------------------------------
+  for (const Section& section : report.sections)
+  {
+    html += QString("<h2 style=\"margin-top:18px;\">%1. %2 &nbsp; %3</h2>")
+                .arg(section.number)
+                .arg(escape(section.title))
+                .arg(badge(section.severity));
+    if (!section.summary.isEmpty())
+    {
+      html += QString("<p>%1</p>").arg(escape(section.summary));
+    }
+    if (!section.sources.isEmpty())
+    {
+      html += QString("<p><font color=\"#78909c\">Source: %1</font></p>").arg(escape(section.sources.join(", ")));
+    }
+
+    if (!section.metrics.isEmpty())
+    {
+      html += "<table width=\"100%\" cellpadding=\"3\" cellspacing=\"0\" border=\"0\">";
+      html += "<tr bgcolor=\"#eceff1\"><td width=\"40%\"><b>Metric</b></td><td width=\"20%\"><b>Value</b></td>"
+              "<td><b>Note</b></td></tr>";
+      for (const Metric& metric : section.metrics)
+      {
+        html += QString("<tr><td>%1</td><td>%2 %3</td><td><font color=\"#607d8b\">%4</font></td></tr>")
+                    .arg(escape(metric.name))
+                    .arg(escape(metric.value))
+                    .arg(escape(metric.unit))
+                    .arg(escape(metric.note));
+      }
+      html += "</table>";
+    }
+
+    for (const Finding& finding : section.findings)
+    {
+      html += findingBlock(finding, /*showSection=*/section.number >= 45);
+    }
+
+    for (int i = 0; i < section.charts.size(); ++i)
+    {
+      html += QString("<p><img src=\"%1\" width=\"%2\"/></p>").arg(chartUrl(section.number, i)).arg(kChartWidth);
+    }
+  }
+
+  // --- the matrix, generated from what actually ran ------------------
+  html += "<h2 style=\"margin-top:20px;\">Appendix: analysis matrix</h2>";
+  html += "<p>Every check in this report, in the form it was designed: from the raw data through a derived "
+          "metric and a detection rule to a conclusion, with the components each result implicates.</p>";
+  html += "<table width=\"100%\" cellpadding=\"3\" cellspacing=\"0\" border=\"0\">";
+  // Explicit widths: left to itself the layout gives every column the same
+  // share and hyphenates the headers down the middle.
+  html += "<tr bgcolor=\"#eceff1\"><td width=\"11%\"><b>Information</b></td><td width=\"18%\"><b>Raw data</b></td>"
+          "<td width=\"17%\"><b>Derived metric</b></td><td width=\"15%\"><b>Detection</b></td>"
+          "<td width=\"14%\"><b>Related</b></td><td width=\"16%\"><b>Conclusion</b></td>"
+          "<td width=\"9%\"><b>Outcome</b></td></tr>";
+  for (const Section& section : report.sections)
+  {
+    for (const MatrixRow& row : section.matrix)
+    {
+      html += QString("<tr><td>%1</td><td>%2</td><td>%3</td><td>%4</td><td>%5</td><td>%6</td><td>%7</td></tr>")
+                  .arg(escape(row.information))
+                  .arg(escape(row.rawData))
+                  .arg(escape(row.derivedMetric))
+                  .arg(escape(row.detection))
+                  .arg(escape(row.related))
+                  .arg(escape(row.conclusion))
+                  .arg(badge(row.outcome));
+    }
+  }
+  html += "</table>";
+
+  html += "<p style=\"margin-top:16px; color:#90a4ae;\">Generated by Autopilot Tools. Thresholds are general "
+          "guidance, not airframe-specific limits: read the evidence, not just the verdict.</p>";
+  html += "</body></html>";
+  return html;
+}
+
+void fillDocument(QTextDocument& document, const Report& report)
+{
+  document.clear();
+  for (const Section& section : report.sections)
+  {
+    for (int i = 0; i < section.charts.size(); ++i)
+    {
+      document.addResource(QTextDocument::ImageResource, QUrl(chartUrl(section.number, i)),
+                            QVariant(renderChart(section.charts[i])));
+    }
+  }
+  document.setHtml(reportToHtml(report));
+}
+
+bool writeReportPdf(const Report& report, const QString& path, QString* error)
+{
+  QPdfWriter writer(path);
+  writer.setPageSize(QPageSize(QPageSize::A4));
+  writer.setTitle("Flight Log Analysis Report");
+  writer.setCreator("Autopilot Tools");
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
+  writer.setPageMargins(QMarginsF(14, 14, 14, 14), QPageLayout::Millimeter);
+#else
+  writer.setMargins({ 14, 14, 14, 14 });
+#endif
+
+  QTextDocument document;
+  fillDocument(document, report);
+  document.print(&writer);
+
+  const QFileInfo info(path);
+  if (!info.exists() || info.size() == 0)
+  {
+    if (error)
+    {
+      *error = QString("Could not write %1").arg(path);
+    }
+    return false;
+  }
+  return true;
+}
+}  // namespace loganalysis

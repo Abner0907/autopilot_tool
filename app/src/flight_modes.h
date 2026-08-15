@@ -1,0 +1,23 @@
+#pragma once
+
+#include <QString>
+
+// Names for the coded values both firmwares log: flight modes, frame
+// classes and error subsystems. Shared by the replay view and the log
+// analysis so a mode is never spelled two different ways.
+
+// PX4 vehicle_status.nav_state (NavigationState in vehicle_status.msg).
+// Empty when the code is a free/unused slot.
+QString px4NavStateName(int navState);
+
+// ArduCopter MODE.Mode. Empty when the code is unknown.
+QString ardupilotModeName(int mode);
+
+// Whichever of the two applies, falling back to "Mode <n>".
+QString flightModeName(int mode, bool dataflash);
+
+// ArduPilot FRAME_CLASS.
+QString frameClassName(int frameClass);
+
+// ArduPilot ERR.Subsys.
+QString errorSubsystemName(int subsystem);

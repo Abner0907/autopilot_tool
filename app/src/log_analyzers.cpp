@@ -1,0 +1,2071 @@
+#include "log_analyzers.h"
+
+#include <QSet>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+
+#include "flight_modes.h"
+#include "math_constants.h"
+
+namespace loganalysis
+{
+namespace
+{
+constexpr double kRadToDeg = 180.0 / PI;
+
+void addMetric(Section& section, const QString& name, double value, int decimals, const QString& unit = QString(),
+                const QString& note = QString())
+{
+  Metric metric;
+  metric.name = name;
+  metric.value = QString::number(value, 'f', decimals);
+  metric.unit = unit;
+  metric.note = note;
+  section.metrics.append(metric);
+}
+
+void addText(Section& section, const QString& name, const QString& value, const QString& note = QString())
+{
+  Metric metric;
+  metric.name = name;
+  metric.value = value;
+  metric.note = note;
+  section.metrics.append(metric);
+}
+
+void addFinding(Section& section, Severity severity, const QString& title, const QString& detail,
+                const QString& evidence, const QStringList& related, const QString& recommendation)
+{
+  Finding finding;
+  finding.severity = severity;
+  finding.title = title;
+  finding.detail = detail;
+  finding.evidence = evidence;
+  finding.related = related;
+  finding.recommendation = recommendation;
+  section.findings.append(finding);
+}
+
+void addMatrix(Section& section, const QString& information, const QString& rawData, const QString& derived,
+                const QString& detection, const QString& related, const QString& conclusion, Severity outcome)
+{
+  MatrixRow row;
+  row.information = information;
+  row.rawData = rawData;
+  row.derivedMetric = derived;
+  row.detection = detection;
+  row.related = related;
+  row.conclusion = conclusion;
+  row.outcome = outcome;
+  section.matrix.append(row);
+}
+
+void noteSource(Section& section, const Signal& signal)
+{
+  if (signal.valid() && !section.sources.contains(signal.source))
+  {
+    section.sources.append(signal.source);
+  }
+}
+
+// "checked and inside the limit" vs "over the warn limit" vs "over the
+// critical limit" - the shape almost every threshold check below wants.
+Severity gradeAbove(double value, double warn, double critical)
+{
+  if (value >= critical)
+  {
+    return Severity::Critical;
+  }
+  return value >= warn ? Severity::Warning : Severity::Ok;
+}
+
+Severity gradeBelow(double value, double warn, double critical)
+{
+  if (value <= critical)
+  {
+    return Severity::Critical;
+  }
+  return value <= warn ? Severity::Warning : Severity::Ok;
+}
+
+// Root-mean-square of (actual - setpoint), sampled on the actual signal's
+// timestamps with the setpoint held between its own samples.
+bool trackingError(const Signal& actual, const Signal& setpoint, double from, double to, bool wrapAngle,
+                    double* rmse, double* peak)
+{
+  if (!actual.valid() || !setpoint.valid())
+  {
+    return false;
+  }
+
+  size_t j = 0;
+  double sumSquares = 0.0;
+  size_t count = 0;
+  double worst = 0.0;
+  for (size_t i = 0; i < actual.v.size(); ++i)
+  {
+    const double time = actual.t[i];
+    if (to > from && (time < from || time > to))
+    {
+      continue;
+    }
+    while (j + 1 < setpoint.t.size() && setpoint.t[j + 1] <= time)
+    {
+      ++j;
+    }
+    double error = actual.v[i] - setpoint.v[j];
+    if (wrapAngle)
+    {
+      error = std::fmod(error + 540.0, 360.0) - 180.0;
+    }
+    sumSquares += error * error;
+    worst = std::max(worst, std::abs(error));
+    ++count;
+  }
+  if (count == 0)
+  {
+    return false;
+  }
+  *rmse = std::sqrt(sumSquares / static_cast<double>(count));
+  *peak = worst;
+  return true;
+}
+
+// Every output channel that actually moves. Which channels carry motors
+// depends on the airframe and the servo mapping - this log flies a quad
+// off RCOU channels 9-12 - so the outputs are found by behaviour rather
+// than assumed to start at channel 1.
+QVector<Signal> motorOutputs(const Context& ctx)
+{
+  QVector<Signal> outputs;
+  for (int channel = 1; channel <= 16; ++channel)
+  {
+    Signal out = ctx.signal({ { "RCOU", qPrintable(QString("/C%1").arg(channel)), 1.0 } });
+    if (!out.valid())
+    {
+      out = ctx.signal(
+          { { "actuator_outputs", qPrintable(QString("/output.%1").arg(channel - 1, 2, 10, QChar('0'))), 1.0 } });
+    }
+    if (!out.valid())
+    {
+      continue;
+    }
+    const Stats stats = statsOf(out.v);
+    // A channel pinned at one value is unused (or a fixed-position servo).
+    if (stats.max - stats.min < 20.0)
+    {
+      continue;
+    }
+    outputs.append(out);
+  }
+  return outputs;
+}
+
+// A signal thinned down to something a chart can draw. Decimating by
+// stride would drop exactly the spikes a reader is looking for, so each
+// bucket contributes its minimum and its maximum, in time order: the
+// envelope survives even at 1/100th of the samples.
+ChartSeries seriesFrom(const QString& name, const Signal& signal, ChartStyle style = ChartStyle::Solid,
+                        size_t maxPoints = 700)
+{
+  ChartSeries series;
+  series.name = name;
+  series.style = style;
+  const size_t count = std::min(signal.t.size(), signal.v.size());
+  if (count == 0)
+  {
+    return series;
+  }
+
+  if (count <= maxPoints)
+  {
+    series.x.assign(signal.t.begin(), signal.t.begin() + static_cast<std::ptrdiff_t>(count));
+    series.y.assign(signal.v.begin(), signal.v.begin() + static_cast<std::ptrdiff_t>(count));
+    return series;
+  }
+
+  const size_t buckets = maxPoints / 2;
+  const double width = static_cast<double>(count) / static_cast<double>(buckets);
+  series.x.reserve(maxPoints);
+  series.y.reserve(maxPoints);
+  for (size_t bucket = 0; bucket < buckets; ++bucket)
+  {
+    const size_t from = static_cast<size_t>(bucket * width);
+    const size_t to = std::min(count, static_cast<size_t>((bucket + 1) * width));
+    if (from >= to)
+    {
+      continue;
+    }
+    size_t lowest = from;
+    size_t highest = from;
+    for (size_t i = from; i < to; ++i)
+    {
+      if (signal.v[i] < signal.v[lowest]) lowest = i;
+      if (signal.v[i] > signal.v[highest]) highest = i;
+    }
+    const size_t first = std::min(lowest, highest);
+    const size_t second = std::max(lowest, highest);
+    series.x.push_back(signal.t[first]);
+    series.y.push_back(signal.v[first]);
+    if (second != first)
+    {
+      series.x.push_back(signal.t[second]);
+      series.y.push_back(signal.v[second]);
+    }
+  }
+  return series;
+}
+
+void addChart(Section& section, const QString& title, const QString& yLabel, QVector<ChartSeries> series,
+              QVector<double> thresholds = {})
+{
+  // A chart of nothing is worse than no chart.
+  series.erase(std::remove_if(series.begin(), series.end(),
+                              [](const ChartSeries& s) { return s.x.empty(); }),
+                series.end());
+  if (series.isEmpty())
+  {
+    return;
+  }
+  Chart chart;
+  chart.title = title;
+  chart.yLabel = yLabel;
+  chart.series = series;
+  chart.thresholds = thresholds;
+  section.charts.append(chart);
+}
+
+// Longest gap between consecutive samples, which is how a dropout shows
+// up in a log: the topic simply stops being written.
+double longestGap(const Signal& signal)
+{
+  double worst = 0.0;
+  for (size_t i = 1; i < signal.t.size(); ++i)
+  {
+    worst = std::max(worst, signal.t[i] - signal.t[i - 1]);
+  }
+  return worst;
+}
+}  // namespace
+
+// ---------------------------------------------------------------------
+// 01-04  what this log is
+// ---------------------------------------------------------------------
+
+void analyzeFlightMetadata(Context& ctx, Section& section)
+{
+  addText(section, "Log format", ctx.isDataflash() ? "ArduPilot dataflash" : "PX4 ULog");
+  addMetric(section, "Log duration", ctx.duration(), 1, "s");
+  addMetric(section, "Logged topics", static_cast<double>(ctx.log().timeseries().size()), 0);
+  addMetric(section, "Parameters", static_cast<double>(ctx.log().parameters().size()), 0);
+  addMetric(section, "Text messages", static_cast<double>(ctx.log().logs().size()), 0);
+
+  size_t samples = 0;
+  for (const auto& [name, series] : ctx.log().timeseries())
+  {
+    (void)name;
+    samples += series.timestamps.size();
+  }
+  addMetric(section, "Total samples", static_cast<double>(samples), 0);
+
+  section.severity = Severity::Info;
+  section.summary = QString("%1 of logging across %2 topics.")
+                        .arg(QString::number(ctx.duration(), 'f', 1) + " s")
+                        .arg(ctx.log().timeseries().size());
+}
+
+void analyzeVehicleInformation(Context& ctx, Section& section)
+{
+  QString airframe;
+  if (ctx.isDataflash())
+  {
+    // ArduPilot describes the airframe with FRAME_CLASS/FRAME_TYPE.
+    if (ctx.hasParameter("FRAME_CLASS"))
+    {
+      const int frameClass = static_cast<int>(ctx.parameter("FRAME_CLASS"));
+      const int frameType = static_cast<int>(ctx.parameter("FRAME_TYPE"));
+      airframe = QString("%1 / type %2").arg(frameClassName(frameClass)).arg(frameType);
+      addText(section, "Frame class", frameClassName(frameClass));
+      addMetric(section, "Frame type", frameType, 0);
+    }
+  }
+  else if (ctx.hasParameter("SYS_AUTOSTART"))
+  {
+    airframe = QString("PX4 airframe %1").arg(static_cast<int>(ctx.parameter("SYS_AUTOSTART")));
+    addMetric(section, "SYS_AUTOSTART", ctx.parameter("SYS_AUTOSTART"), 0);
+  }
+
+  // Motor count from however many outputs actually move.
+  const int motors = motorOutputs(ctx).size();
+  if (motors > 0)
+  {
+    addMetric(section, "Active outputs", motors, 0, "channels", "channels whose output actually moved");
+  }
+
+  if (airframe.isEmpty())
+  {
+    airframe = "not recorded";
+  }
+  addText(section, "Airframe", airframe);
+  section.severity = Severity::Info;
+  section.summary = airframe;
+}
+
+namespace
+{
+// PX4 packs ver_sw_release as major<<24 | minor<<16 | patch<<8 | type.
+QString decodePx4Release(const QString& raw)
+{
+  bool ok = false;
+  const quint32 packed = raw.toUInt(&ok);
+  if (!ok || packed == 0)
+  {
+    return QString();
+  }
+  const QString type = [packed]() -> QString {
+    switch (packed & 0xFF)
+    {
+      case 0: return "dev";
+      case 64: return "alpha";
+      case 128: return "beta";
+      case 192: return "rc";
+      case 255: return "release";
+      default: return QString();
+    }
+  }();
+  QString version = QString("%1.%2.%3")
+                        .arg((packed >> 24) & 0xFF)
+                        .arg((packed >> 16) & 0xFF)
+                        .arg((packed >> 8) & 0xFF);
+  if (!type.isEmpty())
+  {
+    version += " " + type;
+  }
+  return version;
+}
+}  // namespace
+
+void analyzeFirmwareInformation(Context& ctx, Section& section)
+{
+  QString version;
+  for (const auto& [key, value] : ctx.log().info())
+  {
+    const QString name = QString::fromStdString(key);
+    // The ULog INFO section carries a lot of build detail; keep the parts
+    // that identify what was flying.
+    if (name.startsWith("ver_") || name == "sys_name" || name == "sys_os_name" || name == "sys_os_ver_release" ||
+        name == "sys_toolchain" || name == "hw_type" || name == "hw_ver" || name.startsWith("firmware") ||
+        name.startsWith("git") || name.startsWith("board") || name.startsWith("apj"))
+    {
+      addText(section, name, QString::fromStdString(value));
+    }
+    if (name == "ver_sw_release")
+    {
+      version = decodePx4Release(QString::fromStdString(value));
+    }
+    else if (version.isEmpty() && (name == "firmware_version" || name == "firmware_string"))
+    {
+      version = QString::fromStdString(value);
+    }
+  }
+  if (!version.isEmpty())
+  {
+    addText(section, "Version", version);
+  }
+
+  section.severity = section.metrics.isEmpty() ? Severity::NoData : Severity::Info;
+  section.summary = section.metrics.isEmpty() ? "This log records no firmware identification."
+                                              : (version.isEmpty() ? "Firmware identification as logged." : version);
+}
+
+void analyzeLogIntegrity(Context& ctx, Section& section)
+{
+  // Two things can go wrong with a log itself: it stops early (power cut
+  // mid-write), or it drops records under load. Both show up as gaps in
+  // topics that are otherwise written at a fixed rate.
+  const Signal reference = ctx.signal({ { "IMU[0]", "/GyrX", 1.0 },
+                                        { "sensor_combined", "/gyro_rad.00", 1.0 },
+                                        { "ATT", "/Roll", 1.0 },
+                                        { "vehicle_attitude", "/q_euler/roll_deg", 1.0 } });
+  noteSource(section, reference);
+  if (!reference.valid())
+  {
+    section.summary = "No steadily-logged topic to check continuity against.";
+    return;
+  }
+
+  const double gap = longestGap(reference);
+  double median = 0.0;
+  {
+    std::vector<double> intervals;
+    intervals.reserve(reference.t.size());
+    for (size_t i = 1; i < reference.t.size(); ++i)
+    {
+      intervals.push_back(reference.t[i] - reference.t[i - 1]);
+    }
+    median = percentile(intervals, 0.5);
+  }
+
+  addMetric(section, "Reference rate", median > 0.0 ? 1.0 / median : 0.0, 1, "Hz", reference.source);
+  addMetric(section, "Longest gap", gap, 3, "s");
+  addMetric(section, "Gap / nominal interval", median > 0.0 ? gap / median : 0.0, 1, "x");
+
+  // A gap of more than half a second in a 100+ Hz topic is a real
+  // interruption, not scheduling jitter.
+  const Severity outcome = gradeAbove(gap, 0.5, 2.0);
+  if (outcome != Severity::Ok)
+  {
+    addFinding(section, outcome, "Logging gap",
+                QString("The %1 topic stopped for %2 s.").arg(reference.source).arg(gap, 0, 'f', 2),
+                QString("longest gap %1 s vs nominal %2 s").arg(gap, 0, 'f', 2).arg(median, 0, 'f', 3),
+                { "SD card", "Logger" },
+                "Check the SD card (class and free space) - dropped log records usually mean the card "
+                "cannot keep up, and the same gaps hide whatever happened during them.");
+  }
+  else
+  {
+    section.severity = Severity::Ok;
+  }
+  addMatrix(section, "Log integrity", "sample timestamps", "longest gap vs nominal interval", "threshold 0.5 / 2.0 s",
+            "SD card, Logger", "Logging gap", outcome);
+  section.summary = QString("Longest interruption %1 s.").arg(gap, 0, 'f', 2);
+}
+
+// ---------------------------------------------------------------------
+// 05-07  what the flight was
+// ---------------------------------------------------------------------
+
+void analyzeFlightPhase(Context& ctx, Section& section)
+{
+  // "In flight" is taken from whatever the log says most directly: the
+  // land detector on PX4, otherwise motor output well above idle.
+  Signal source = ctx.signal({ { "vehicle_land_detected", "/landed", 1.0 } });
+  bool landedFlag = source.valid();
+  if (!landedFlag)
+  {
+    // The busiest output is the one that best separates flight from idle.
+    const QVector<Signal> outputs = motorOutputs(ctx);
+    double widest = 0.0;
+    for (const Signal& out : outputs)
+    {
+      const Stats stats = statsOf(out.v);
+      if (stats.max - stats.min > widest)
+      {
+        widest = stats.max - stats.min;
+        source = out;
+      }
+    }
+  }
+  noteSource(section, source);
+  if (!source.valid())
+  {
+    section.summary = "Neither a land detector nor motor outputs to work from.";
+    return;
+  }
+
+  double start = -1.0;
+  double end = -1.0;
+  if (landedFlag)
+  {
+    for (size_t i = 0; i < source.v.size(); ++i)
+    {
+      if (source.v[i] < 0.5)  // not landed
+      {
+        if (start < 0.0)
+        {
+          start = source.t[i];
+        }
+        end = source.t[i];
+      }
+    }
+  }
+  else
+  {
+    // Idle is the low end of the output range; anything well above it for
+    // a sustained period is flight.
+    const Stats stats = statsOf(source.v);
+    const double threshold = stats.min + std::max(60.0, (stats.max - stats.min) * 0.25);
+    for (size_t i = 0; i < source.v.size(); ++i)
+    {
+      if (source.v[i] > threshold)
+      {
+        if (start < 0.0)
+        {
+          start = source.t[i];
+        }
+        end = source.t[i];
+      }
+    }
+    addMetric(section, "Flight threshold", threshold, 0, "us", "on " + source.source);
+  }
+
+  if (start < 0.0 || end <= start)
+  {
+    section.severity = Severity::Info;
+    section.summary = "The vehicle does not appear to have left the ground in this log.";
+    return;
+  }
+
+  ctx.setFlightWindow(start, end);
+  addMetric(section, "Takeoff", start, 1, "s", "seconds into the log");
+  addMetric(section, "Landing", end, 1, "s");
+  addMetric(section, "Airborne", end - start, 1, "s");
+  addMetric(section, "Ground time", ctx.duration() - (end - start), 1, "s");
+  section.severity = Severity::Info;
+  section.summary = QString("Airborne %1 s, from %2 s to %3 s.")
+                        .arg(end - start, 0, 'f', 1)
+                        .arg(start, 0, 'f', 1)
+                        .arg(end, 0, 'f', 1);
+}
+
+void analyzeFlightMode(Context& ctx, Section& section)
+{
+  const Signal mode = ctx.signal({ { "vehicle_status", "/nav_state", 1.0 }, { "MODE", "/Mode", 1.0 } });
+  noteSource(section, mode);
+  if (!mode.valid())
+  {
+    section.summary = "No flight-mode topic in this log.";
+    return;
+  }
+
+  const bool dataflash = ctx.isDataflash();
+  QVector<QPair<QString, double>> timeInMode;
+  int changes = 0;
+  double previousValue = -1.0;
+  QString previousName;
+  double previousTime = mode.t.empty() ? 0.0 : mode.t.front();
+
+  const auto accumulate = [&timeInMode](const QString& name, double seconds) {
+    for (auto& entry : timeInMode)
+    {
+      if (entry.first == name)
+      {
+        entry.second += seconds;
+        return;
+      }
+    }
+    timeInMode.append({ name, seconds });
+  };
+
+  for (size_t i = 0; i < mode.v.size(); ++i)
+  {
+    const double value = mode.v[i];
+    if (value == previousValue)
+    {
+      continue;
+    }
+    const QString name = flightModeName(static_cast<int>(value), dataflash);
+    if (!previousName.isEmpty())
+    {
+      accumulate(previousName, mode.t[i] - previousTime);
+      ++changes;
+    }
+    previousName = name;
+    previousTime = mode.t[i];
+    previousValue = value;
+  }
+  if (!previousName.isEmpty())
+  {
+    accumulate(previousName, (mode.t.empty() ? 0.0 : mode.t.back()) - previousTime);
+  }
+
+  std::sort(timeInMode.begin(), timeInMode.end(),
+            [](const QPair<QString, double>& a, const QPair<QString, double>& b) { return a.second > b.second; });
+  for (const auto& entry : timeInMode)
+  {
+    addMetric(section, entry.first, entry.second, 1, "s");
+  }
+  addMetric(section, "Mode changes", changes, 0);
+
+  section.severity = Severity::Info;
+  section.summary = timeInMode.isEmpty() ? QString() : QString("Mostly %1; %2 mode changes.").arg(timeInMode.first().first).arg(changes);
+}
+
+void analyzeMission(Context& ctx, Section& section)
+{
+  const Signal commands = ctx.signal({ { "CMD", "/CNum", 1.0 }, { "mission", "/instance_count", 1.0 } });
+  noteSource(section, commands);
+  if (!commands.valid())
+  {
+    section.summary = "No mission items logged.";
+    return;
+  }
+  addMetric(section, "Mission items logged", static_cast<double>(commands.v.size()), 0);
+  const Stats stats = statsOf(commands.v);
+  addMetric(section, "Highest item index", stats.max, 0);
+  section.severity = Severity::Info;
+  section.summary = QString("%1 mission records.").arg(commands.v.size());
+}
+
+// ---------------------------------------------------------------------
+// 08-12  state
+// ---------------------------------------------------------------------
+
+void analyzeGps(Context& ctx, Section& section)
+{
+  const Signal sats = ctx.signal({ { "vehicle_gps_position", "/satellites_used", 1.0 }, { "GPS[0]", "/NSats", 1.0 },
+                                    { "GPS", "/NSats", 1.0 } });
+  const Signal fix = ctx.signal({ { "vehicle_gps_position", "/fix_type", 1.0 }, { "GPS[0]", "/Status", 1.0 },
+                                  { "GPS", "/Status", 1.0 } });
+  const Signal hdop = ctx.signal({ { "vehicle_gps_position", "/hdop", 1.0 }, { "GPS[0]", "/HDop", 1.0 },
+                                    { "GPS", "/HDop", 1.0 } });
+  noteSource(section, sats);
+  noteSource(section, fix);
+  noteSource(section, hdop);
+
+  if (!fix.valid() && !sats.valid())
+  {
+    section.summary = "No GPS topic in this log.";
+    return;
+  }
+
+  Severity outcome = Severity::Ok;
+  QStringList evidence;
+
+  if (fix.valid())
+  {
+    const std::vector<double> inFlight = ctx.inFlight(fix);
+    size_t noFix = 0;
+    for (double v : inFlight)
+    {
+      if (v < 3.0)
+      {
+        ++noFix;
+      }
+    }
+    const double dropoutRate = inFlight.empty() ? 0.0 : 100.0 * static_cast<double>(noFix) / static_cast<double>(inFlight.size());
+    addMetric(section, "3D fix dropout rate", dropoutRate, 2, "%", "share of in-flight samples below fix type 3");
+    evidence << QString("fix dropout %1%").arg(dropoutRate, 0, 'f', 2);
+
+    const Severity fixOutcome = gradeAbove(dropoutRate, 1.0, 10.0);
+    outcome = worse(outcome, fixOutcome);
+    if (fixOutcome != Severity::Ok)
+    {
+      addFinding(section, fixOutcome, "GPS anomaly",
+                  QString("The receiver was below a 3D fix for %1% of the flight.").arg(dropoutRate, 0, 'f', 2),
+                  QString("fix dropout rate %1%").arg(dropoutRate, 0, 'f', 2), { "EKF", "Navigation", "Failsafe" },
+                  "Check antenna placement and interference from power wiring or video transmitters; the "
+                  "estimator loses its position aiding whenever the fix drops.");
+    }
+  }
+
+  if (sats.valid())
+  {
+    const std::vector<double> inFlight = ctx.inFlight(sats);
+    const Stats stats = statsOf(inFlight);
+    addMetric(section, "Satellites (min)", stats.min, 0);
+    addMetric(section, "Satellites (mean)", stats.mean, 1);
+    evidence << QString("min sats %1").arg(stats.min, 0, 'f', 0);
+
+    const Severity satOutcome = gradeBelow(stats.min, 8.0, 6.0);
+    outcome = worse(outcome, satOutcome);
+    if (satOutcome != Severity::Ok)
+    {
+      addFinding(section, satOutcome, "GPS anomaly",
+                  QString("Satellite count fell to %1 in flight.").arg(stats.min, 0, 'f', 0),
+                  QString("minimum %1 satellites, mean %2").arg(stats.min, 0, 'f', 0).arg(stats.mean, 0, 'f', 1),
+                  { "EKF", "Navigation" },
+                  "Fewer than 8 satellites leaves little margin; move the GPS away from noise sources or "
+                  "fit a ground plane.");
+    }
+  }
+
+  if (hdop.valid())
+  {
+    const Stats stats = statsOf(ctx.inFlight(hdop));
+    addMetric(section, "HDOP (max)", stats.max, 2);
+    addMetric(section, "HDOP (mean)", stats.mean, 2);
+    evidence << QString("max HDOP %1").arg(stats.max, 0, 'f', 2);
+    const Severity hdopOutcome = gradeAbove(stats.max, 2.0, 4.0);
+    outcome = worse(outcome, hdopOutcome);
+    if (hdopOutcome != Severity::Ok)
+    {
+      addFinding(section, hdopOutcome, "GPS anomaly",
+                  QString("HDOP peaked at %1, so the horizontal solution was weak.").arg(stats.max, 0, 'f', 2),
+                  QString("max HDOP %1").arg(stats.max, 0, 'f', 2), { "EKF", "Position" },
+                  "Fly with a clearer view of the sky, or wait for a better constellation before arming.");
+    }
+  }
+
+  addChart(section, "GPS reception", "count / fix type",
+            { seriesFrom("satellites", sats), seriesFrom("fix type", fix) });
+  addChart(section, "Horizontal dilution of precision", "HDOP", { seriesFrom("HDOP", hdop) }, { 2.0 });
+  addMatrix(section, "GPS", "satellites, fix type, HDOP", "dropout rate, minimum satellites", "threshold", "EKF, Navigation",
+            "GPS anomaly", outcome);
+  section.severity = worse(section.severity, outcome);
+  section.summary = evidence.join(", ");
+}
+
+void analyzePosition(Context& ctx, Section& section)
+{
+  const Signal north = ctx.signal({ { "vehicle_local_position", "/x", 1.0 }, { "XKF1[0]", "/PN", 1.0 } });
+  const Signal east = ctx.signal({ { "vehicle_local_position", "/y", 1.0 }, { "XKF1[0]", "/PE", 1.0 } });
+  const Signal down = ctx.signal({ { "vehicle_local_position", "/z", 1.0 }, { "XKF1[0]", "/PD", 1.0 } });
+  noteSource(section, north);
+  noteSource(section, east);
+  noteSource(section, down);
+
+  if (!north.valid() || !east.valid())
+  {
+    section.summary = "No local position estimate in this log.";
+    return;
+  }
+
+  const Stats northStats = statsOf(ctx.inFlight(north));
+  const Stats eastStats = statsOf(ctx.inFlight(east));
+  addMetric(section, "North extent", northStats.max - northStats.min, 1, "m");
+  addMetric(section, "East extent", eastStats.max - eastStats.min, 1, "m");
+  if (down.valid())
+  {
+    const Stats downStats = statsOf(ctx.inFlight(down));
+    // Local frame is NED, so "down" is negative when climbing.
+    addMetric(section, "Maximum height above origin", -downStats.min, 1, "m");
+  }
+  section.severity = Severity::Info;
+  section.summary = QString("Flew a %1 x %2 m box.")
+                        .arg(northStats.max - northStats.min, 0, 'f', 0)
+                        .arg(eastStats.max - eastStats.min, 0, 'f', 0);
+}
+
+void analyzeVelocity(Context& ctx, Section& section)
+{
+  const Signal vn = ctx.signal({ { "vehicle_local_position", "/vx", 1.0 }, { "XKF1[0]", "/VN", 1.0 } });
+  const Signal ve = ctx.signal({ { "vehicle_local_position", "/vy", 1.0 }, { "XKF1[0]", "/VE", 1.0 } });
+  const Signal vd = ctx.signal({ { "vehicle_local_position", "/vz", 1.0 }, { "XKF1[0]", "/VD", 1.0 } });
+  noteSource(section, vn);
+  noteSource(section, ve);
+  noteSource(section, vd);
+  if (!vn.valid() || !ve.valid())
+  {
+    section.summary = "No velocity estimate in this log.";
+    return;
+  }
+
+  double maxGround = 0.0;
+  const size_t count = std::min(vn.v.size(), ve.v.size());
+  for (size_t i = 0; i < count; ++i)
+  {
+    maxGround = std::max(maxGround, std::hypot(vn.v[i], ve.v[i]));
+  }
+  addMetric(section, "Maximum ground speed", maxGround, 1, "m/s");
+  if (vd.valid())
+  {
+    const Stats stats = statsOf(ctx.inFlight(vd));
+    addMetric(section, "Maximum climb rate", -stats.min, 1, "m/s");
+    addMetric(section, "Maximum descent rate", stats.max, 1, "m/s");
+  }
+  section.severity = Severity::Info;
+  section.summary = QString("Peak ground speed %1 m/s.").arg(maxGround, 0, 'f', 1);
+}
+
+void analyzeAttitude(Context& ctx, Section& section)
+{
+  const Signal roll = ctx.signal({ { "vehicle_attitude", "/q_euler/roll_deg", 1.0 }, { "ATT", "/Roll", 1.0 } });
+  const Signal pitch = ctx.signal({ { "vehicle_attitude", "/q_euler/pitch_deg", 1.0 }, { "ATT", "/Pitch", 1.0 } });
+  noteSource(section, roll);
+  noteSource(section, pitch);
+  if (!roll.valid() || !pitch.valid())
+  {
+    section.summary = "No attitude estimate in this log.";
+    return;
+  }
+
+  const Stats rollStats = statsOf(ctx.inFlight(roll));
+  const Stats pitchStats = statsOf(ctx.inFlight(pitch));
+  const double maxLean = std::max({ std::abs(rollStats.min), std::abs(rollStats.max), std::abs(pitchStats.min),
+                                    std::abs(pitchStats.max) });
+  addMetric(section, "Maximum roll", std::max(std::abs(rollStats.min), std::abs(rollStats.max)), 1, "deg");
+  addMetric(section, "Maximum pitch", std::max(std::abs(pitchStats.min), std::abs(pitchStats.max)), 1, "deg");
+
+  // Past ~60 degrees a multirotor has lost most of its vertical thrust
+  // component; past 80 it is on its way to inverted.
+  const Severity outcome = gradeAbove(maxLean, 60.0, 80.0);
+  if (outcome != Severity::Ok)
+  {
+    addFinding(section, outcome, "Attitude excursion",
+                QString("The vehicle reached %1 deg of lean.").arg(maxLean, 0, 'f', 0),
+                QString("max lean %1 deg").arg(maxLean, 0, 'f', 1), { "Attitude Control", "Motor", "EKF" },
+                "Check whether the controller commanded that lean or lost the vehicle - compare with the "
+                "setpoint tracking in section 21.");
+  }
+  addChart(section, "Attitude", "deg", { seriesFrom("roll", roll), seriesFrom("pitch", pitch) });
+  addMatrix(section, "Attitude", "roll / pitch estimate", "maximum lean angle", "threshold 60 / 80 deg",
+            "Attitude Control, Motor", "Attitude excursion", outcome);
+  section.severity = worse(section.severity, outcome);
+  section.summary = QString("Peak lean %1 deg.").arg(maxLean, 0, 'f', 1);
+}
+
+void analyzeAngularRate(Context& ctx, Section& section)
+{
+  const Signal rollRate = ctx.signal({ { "vehicle_angular_velocity", "/xyz.00", kRadToDeg }, { "RATE", "/R", 1.0 } });
+  const Signal pitchRate = ctx.signal({ { "vehicle_angular_velocity", "/xyz.01", kRadToDeg }, { "RATE", "/P", 1.0 } });
+  const Signal yawRate = ctx.signal({ { "vehicle_angular_velocity", "/xyz.02", kRadToDeg }, { "RATE", "/Y", 1.0 } });
+  noteSource(section, rollRate);
+  noteSource(section, pitchRate);
+  noteSource(section, yawRate);
+  if (!rollRate.valid())
+  {
+    section.summary = "No body-rate topic in this log.";
+    return;
+  }
+
+  const Stats rollStats = statsOf(ctx.inFlight(rollRate));
+  const Stats pitchStats = statsOf(ctx.inFlight(pitchRate));
+  const Stats yawStats = statsOf(ctx.inFlight(yawRate));
+  addMetric(section, "Roll rate (peak)", std::max(std::abs(rollStats.min), std::abs(rollStats.max)), 1, "deg/s");
+  addMetric(section, "Pitch rate (peak)", std::max(std::abs(pitchStats.min), std::abs(pitchStats.max)), 1, "deg/s");
+  addMetric(section, "Yaw rate (peak)", std::max(std::abs(yawStats.min), std::abs(yawStats.max)), 1, "deg/s");
+  addMetric(section, "Roll rate RMS", rollStats.rms, 1, "deg/s");
+  addChart(section, "Body rates", "deg/s",
+            { seriesFrom("roll rate", rollRate), seriesFrom("pitch rate", pitchRate),
+              seriesFrom("yaw rate", yawRate) });
+  section.severity = Severity::Info;
+  section.summary = QString("Peak body rates %1 deg/s.")
+                        .arg(std::max({ std::abs(rollStats.min), std::abs(rollStats.max), std::abs(pitchStats.min),
+                                        std::abs(pitchStats.max) }),
+                              0, 'f', 0);
+}
+
+// ---------------------------------------------------------------------
+// 13-19  sensors
+// ---------------------------------------------------------------------
+
+void analyzeImu(Context& ctx, Section& section)
+{
+  const Signal gyroX = ctx.signal({ { "sensor_combined", "/gyro_rad.00", kRadToDeg }, { "IMU[0]", "/GyrX", kRadToDeg } });
+  const Signal accelZ =
+      ctx.signal({ { "sensor_combined", "/accelerometer_m_s2.02", 1.0 }, { "IMU[0]", "/AccZ", 1.0 } });
+  noteSource(section, gyroX);
+  noteSource(section, accelZ);
+  if (!gyroX.valid() && !accelZ.valid())
+  {
+    section.summary = "No IMU topic in this log.";
+    return;
+  }
+
+  Severity outcome = Severity::Ok;
+  if (gyroX.valid())
+  {
+    const Stats stats = statsOf(ctx.inFlight(gyroX));
+    addMetric(section, "Gyro X RMS", stats.rms, 2, "deg/s");
+    addMetric(section, "Gyro X peak", std::max(std::abs(stats.min), std::abs(stats.max)), 1, "deg/s");
+  }
+  if (accelZ.valid())
+  {
+    const std::vector<double> inFlight = ctx.inFlight(accelZ);
+    const Stats stats = statsOf(inFlight);
+    addMetric(section, "Accel Z mean", stats.mean, 2, "m/s2", "should sit near -9.8 in level flight");
+    addMetric(section, "Accel Z spread", stats.max - stats.min, 1, "m/s2");
+  }
+
+  // Clipping is the unambiguous failure: the sensor ran out of range.
+  const Signal clip = ctx.signal({ { "VIBE[0]", "/Clip", 1.0 }, { "vehicle_imu_status", "/accel_clipping.00", 1.0 } });
+  noteSource(section, clip);
+  if (clip.valid())
+  {
+    const Stats stats = statsOf(clip.v);
+    const double events = stats.max - stats.min;  // the counter is cumulative
+    addMetric(section, "Accelerometer clipping events", events, 0);
+    const Severity clipOutcome = gradeAbove(events, 1.0, 100.0);
+    outcome = worse(outcome, clipOutcome);
+    if (clipOutcome != Severity::Ok)
+    {
+      addFinding(section, clipOutcome, "Accelerometer clipping",
+                  QString("%1 clipping events - the accelerometer hit its measurement range.").arg(events, 0, 'f', 0),
+                  QString("%1 clip events on %2").arg(events, 0, 'f', 0).arg(clip.source), { "Vibration", "EKF" },
+                  "Clipped samples are unrecoverable data loss for the estimator. Improve the flight "
+                  "controller's vibration isolation before the next flight.");
+    }
+  }
+  addMatrix(section, "IMU", "gyro / accel", "RMS, clipping count", "threshold", "EKF, Vibration",
+            "IMU saturation", outcome);
+  section.severity = worse(section.severity, outcome);
+  if (section.summary.isEmpty())
+  {
+    section.summary = "IMU statistics over the flight window.";
+  }
+}
+
+void analyzeVibration(Context& ctx, Section& section)
+{
+  const Signal x = ctx.signal({ { "VIBE[0]", "/VibeX", 1.0 }, { "estimator_status", "/vibe.00", 1.0 } });
+  const Signal y = ctx.signal({ { "VIBE[0]", "/VibeY", 1.0 }, { "estimator_status", "/vibe.01", 1.0 } });
+  const Signal z = ctx.signal({ { "VIBE[0]", "/VibeZ", 1.0 }, { "estimator_status", "/vibe.02", 1.0 } });
+  const Signal metric =
+      ctx.signal({ { "vehicle_imu_status", "/accel_vibration_metric", 1.0 } });
+  noteSource(section, x);
+  noteSource(section, y);
+  noteSource(section, z);
+  noteSource(section, metric);
+
+  if (!x.valid() && !metric.valid())
+  {
+    section.summary = "No vibration topic in this log.";
+    return;
+  }
+
+  Severity outcome = Severity::Ok;
+  QString evidence;
+
+  if (x.valid() && y.valid() && z.valid())
+  {
+    // ArduPilot's own guidance: below 30 m/s/s is healthy, above 60 the
+    // estimator is in trouble. The vertical axis is the one that matters.
+    const Stats xs = statsOf(ctx.inFlight(x));
+    const Stats ys = statsOf(ctx.inFlight(y));
+    const Stats zs = statsOf(ctx.inFlight(z));
+    addMetric(section, "Vibe X (mean)", xs.mean, 2, "m/s2");
+    addMetric(section, "Vibe Y (mean)", ys.mean, 2, "m/s2");
+    addMetric(section, "Vibe Z (mean)", zs.mean, 2, "m/s2");
+    addMetric(section, "Vibe Z (95th pct)", percentile(ctx.inFlight(z), 0.95), 2, "m/s2");
+    const double worstAxis = std::max({ xs.mean, ys.mean, zs.mean });
+    evidence = QString("worst axis mean %1 m/s2, Z 95th pct %2 m/s2")
+                    .arg(worstAxis, 0, 'f', 2)
+                    .arg(percentile(ctx.inFlight(z), 0.95), 0, 'f', 2);
+    outcome = gradeAbove(worstAxis, 30.0, 60.0);
+  }
+  else if (metric.valid())
+  {
+    const Stats stats = statsOf(ctx.inFlight(metric));
+    addMetric(section, "Accel vibration metric (mean)", stats.mean, 2, "m/s2");
+    addMetric(section, "Accel vibration metric (max)", stats.max, 2, "m/s2");
+    evidence = QString("vibration metric mean %1, max %2").arg(stats.mean, 0, 'f', 2).arg(stats.max, 0, 'f', 2);
+    outcome = gradeAbove(stats.mean, 30.0, 60.0);
+  }
+
+  if (outcome != Severity::Ok)
+  {
+    addFinding(section, outcome, "Excessive vibration",
+                "Airframe vibration is above the level the estimator tolerates.", evidence,
+                { "IMU", "EKF", "Motor" },
+                "Balance the propellers and motors, check for a cracked arm or loose flight-controller "
+                "mount, and re-check with the same flight profile.");
+  }
+  addChart(section, "Vibration", "m/s2",
+            { seriesFrom("X", x), seriesFrom("Y", y), seriesFrom("Z", z), seriesFrom("metric", metric) },
+            { 30.0, 60.0 });
+  addMatrix(section, "IMU / airframe", "accel vibration levels", "per-axis mean and 95th percentile",
+            "threshold 30 / 60 m/s2", "EKF, IMU, Motor", "Excessive vibration", outcome);
+  section.severity = worse(section.severity, outcome);
+  section.summary = evidence;
+}
+
+void analyzeCompass(Context& ctx, Section& section)
+{
+  // PX4 logs Gauss, ArduPilot milligauss; normalise to milligauss.
+  const Signal x = ctx.signal({ { "MAG[0]", "/MagX", 1.0 }, { "vehicle_magnetometer", "/magnetometer_ga.00", 1000.0 } });
+  const Signal y = ctx.signal({ { "MAG[0]", "/MagY", 1.0 }, { "vehicle_magnetometer", "/magnetometer_ga.01", 1000.0 } });
+  const Signal z = ctx.signal({ { "MAG[0]", "/MagZ", 1.0 }, { "vehicle_magnetometer", "/magnetometer_ga.02", 1000.0 } });
+  noteSource(section, x);
+  if (!x.valid() || !y.valid() || !z.valid())
+  {
+    section.summary = "No magnetometer topic in this log.";
+    return;
+  }
+
+  std::vector<double> magnitude;
+  const size_t count = std::min({ x.v.size(), y.v.size(), z.v.size() });
+  magnitude.reserve(count);
+  for (size_t i = 0; i < count; ++i)
+  {
+    magnitude.push_back(std::sqrt(x.v[i] * x.v[i] + y.v[i] * y.v[i] + z.v[i] * z.v[i]));
+  }
+  const Stats stats = statsOf(magnitude);
+  addMetric(section, "Field magnitude (mean)", stats.mean, 0, "mGauss");
+  addMetric(section, "Field magnitude (spread)", stats.max - stats.min, 0, "mGauss");
+
+  // The Earth's field is constant; anything the magnitude does is the
+  // vehicle's own doing - usually current through nearby wiring.
+  {
+    Signal magnitudeSignal;
+    magnitudeSignal.t.assign(x.t.begin(), x.t.begin() + static_cast<std::ptrdiff_t>(count));
+    magnitudeSignal.v = magnitude;
+    addChart(section, "Magnetic field magnitude", "mGauss", { seriesFrom("|B|", magnitudeSignal) });
+  }
+
+  const double variation = stats.mean > 1.0 ? 100.0 * (stats.max - stats.min) / stats.mean : 0.0;
+  addMetric(section, "Magnitude variation", variation, 1, "%", "relative to the mean field");
+  const Severity outcome = gradeAbove(variation, 30.0, 60.0);
+  if (outcome != Severity::Ok)
+  {
+    addFinding(section, outcome, "Magnetic interference",
+                QString("The measured field magnitude varied by %1% over the flight.").arg(variation, 0, 'f', 0),
+                QString("mean %1 mGauss, spread %2 mGauss").arg(stats.mean, 0, 'f', 0).arg(stats.max - stats.min, 0, 'f', 0),
+                { "EKF", "Yaw", "Power System" },
+                "Move the compass away from power leads and the battery, or use an external compass on a "
+                "mast; the yaw estimate degrades with the interference.");
+  }
+  addMatrix(section, "Compass", "magnetometer XYZ", "field magnitude variation", "threshold 30 / 60 %",
+            "EKF, Yaw", "Magnetic interference", outcome);
+  section.severity = worse(section.severity, outcome);
+  section.summary = QString("Field %1 mGauss, varying %2%.").arg(stats.mean, 0, 'f', 0).arg(variation, 0, 'f', 0);
+}
+
+void analyzeBarometer(Context& ctx, Section& section)
+{
+  const Signal alt = ctx.signal({ { "BARO[0]", "/Alt", 1.0 }, { "vehicle_air_data", "/baro_alt_meter", 1.0 } });
+  const Signal temp = ctx.signal({ { "BARO[0]", "/Temp", 1.0 }, { "vehicle_air_data", "/baro_temp_celcius", 1.0 } });
+  noteSource(section, alt);
+  noteSource(section, temp);
+  if (!alt.valid())
+  {
+    section.summary = "No barometer topic in this log.";
+    return;
+  }
+
+  const Stats altStats = statsOf(ctx.inFlight(alt));
+  addMetric(section, "Barometric altitude range", altStats.max - altStats.min, 1, "m");
+  addChart(section, "Barometric altitude", "m", { seriesFrom("altitude", alt) });
+  if (temp.valid())
+  {
+    const Stats tempStats = statsOf(temp.v);
+    addMetric(section, "Sensor temperature", tempStats.mean, 1, "degC");
+    addMetric(section, "Temperature rise", tempStats.max - tempStats.min, 1, "degC");
+    // A baro that heats up during the flight drifts, and the drift looks
+    // like altitude.
+    // Flight controllers with a heated IMU deck warm the barometer with
+    // them, so the limits allow for a normal warm-up.
+    const Severity outcome = gradeAbove(tempStats.max - tempStats.min, 25.0, 40.0);
+    if (outcome != Severity::Ok)
+    {
+      addFinding(section, outcome, "Barometer temperature drift",
+                  QString("The barometer warmed by %1 degC during the flight.").arg(tempStats.max - tempStats.min, 0, 'f', 1),
+                  QString("temperature %1 to %2 degC").arg(tempStats.min, 0, 'f', 1).arg(tempStats.max, 0, 'f', 1),
+                  { "Altitude", "EKF" },
+                  "Shield the barometer from airflow and direct sun; temperature drift shows up directly "
+                  "as altitude drift.");
+    }
+    addMatrix(section, "Barometer", "pressure altitude, sensor temperature", "temperature rise",
+              "threshold 25 / 40 degC", "Altitude, EKF", "Barometer drift", outcome);
+    section.severity = worse(section.severity, outcome);
+  }
+  section.summary = QString("Altitude band %1 m.").arg(altStats.max - altStats.min, 0, 'f', 1);
+}
+
+void analyzeAirspeed(Context& ctx, Section& section)
+{
+  const Signal airspeed = ctx.signal({ { "ARSP", "/Airspeed", 1.0 }, { "airspeed", "/true_airspeed_m_s", 1.0 } });
+  noteSource(section, airspeed);
+  if (!airspeed.valid())
+  {
+    section.summary = "No airspeed sensor in this log (expected on a multirotor).";
+    return;
+  }
+  const Stats stats = statsOf(ctx.inFlight(airspeed));
+  addMetric(section, "Airspeed (mean)", stats.mean, 1, "m/s");
+  addMetric(section, "Airspeed (max)", stats.max, 1, "m/s");
+  section.severity = Severity::Info;
+  section.summary = QString("Mean %1 m/s.").arg(stats.mean, 0, 'f', 1);
+}
+
+void analyzeRangefinder(Context& ctx, Section& section)
+{
+  const Signal range = ctx.signal({ { "RFND[0]", "/Dist", 1.0 }, { "RFND", "/Dist", 1.0 },
+                                    { "distance_sensor", "/current_distance", 1.0 } });
+  noteSource(section, range);
+  if (!range.valid())
+  {
+    section.summary = "No rangefinder in this log.";
+    return;
+  }
+  const Stats stats = statsOf(ctx.inFlight(range));
+  addMetric(section, "Range (min)", stats.min, 2, "m");
+  addMetric(section, "Range (max)", stats.max, 2, "m");
+  section.severity = Severity::Info;
+  section.summary = QString("Reported %1 to %2 m.").arg(stats.min, 0, 'f', 2).arg(stats.max, 0, 'f', 2);
+}
+
+void analyzeOpticalFlow(Context& ctx, Section& section)
+{
+  const Signal quality = ctx.signal({ { "OF", "/Qual", 1.0 }, { "optical_flow", "/quality", 1.0 } });
+  noteSource(section, quality);
+  if (!quality.valid())
+  {
+    section.summary = "No optical flow sensor in this log.";
+    return;
+  }
+  const Stats stats = statsOf(ctx.inFlight(quality));
+  addMetric(section, "Flow quality (mean)", stats.mean, 0);
+  const Severity outcome = gradeBelow(stats.mean, 100.0, 50.0);
+  if (outcome != Severity::Ok)
+  {
+    addFinding(section, outcome, "Weak optical flow",
+                QString("Mean flow quality %1.").arg(stats.mean, 0, 'f', 0),
+                QString("mean quality %1").arg(stats.mean, 0, 'f', 0), { "EKF", "Position" },
+                "Optical flow needs texture and light; check the lens and the surface being flown over.");
+  }
+  addMatrix(section, "Optical flow", "flow quality", "mean quality", "threshold 100 / 50", "EKF, Position",
+            "Weak optical flow", outcome);
+  section.severity = worse(section.severity, outcome);
+}
+
+// ---------------------------------------------------------------------
+// 20-24  estimation and control
+// ---------------------------------------------------------------------
+
+void analyzeEkf(Context& ctx, Section& section)
+{
+  struct Ratio
+  {
+    const char* label;
+    SignalRef dataflash;
+    SignalRef ulog;
+  };
+  // Innovation test ratios: the filter's own measure of how well each
+  // sensor agrees with its prediction. 1.0 is the rejection threshold.
+  static const Ratio kRatios[] = {
+    { "Velocity", { "XKF4[0]", "/SV", 1.0 }, { "estimator_status", "/vel_test_ratio", 1.0 } },
+    { "Position", { "XKF4[0]", "/SP", 1.0 }, { "estimator_status", "/pos_test_ratio", 1.0 } },
+    { "Height", { "XKF4[0]", "/SH", 1.0 }, { "estimator_status", "/hgt_test_ratio", 1.0 } },
+    { "Magnetometer", { "XKF4[0]", "/SM", 1.0 }, { "estimator_status", "/mag_test_ratio", 1.0 } },
+  };
+
+  Severity outcome = Severity::Ok;
+  QStringList evidence;
+  QVector<ChartSeries> chartSeries;
+  bool any = false;
+  for (const Ratio& ratio : kRatios)
+  {
+    const Signal signal = ctx.signal({ ratio.dataflash, ratio.ulog });
+    if (!signal.valid())
+    {
+      continue;
+    }
+    any = true;
+    noteSource(section, signal);
+    const std::vector<double> inFlight = ctx.inFlight(signal);
+    const Stats stats = statsOf(inFlight);
+    const double p95 = percentile(inFlight, 0.95);
+    addMetric(section, QString("%1 test ratio (mean)").arg(ratio.label), stats.mean, 3);
+    addMetric(section, QString("%1 test ratio (95th pct)").arg(ratio.label), p95, 3);
+
+    // Sustained ratios near 1.0 mean the filter is about to start
+    // rejecting that sensor.
+    chartSeries.append(seriesFrom(QString(ratio.label).toLower(), signal));
+    const Severity ratioOutcome = gradeAbove(p95, 0.5, 1.0);
+    outcome = worse(outcome, ratioOutcome);
+    if (ratioOutcome != Severity::Ok)
+    {
+      evidence << QString("%1 95th pct %2").arg(ratio.label).arg(p95, 0, 'f', 2);
+      addFinding(section, ratioOutcome, "Estimation anomaly",
+                  QString("The %1 innovation test ratio reached %2 (1.0 is rejection).")
+                      .arg(QString(ratio.label).toLower())
+                      .arg(p95, 0, 'f', 2),
+                  QString("%1 test ratio: mean %2, 95th pct %3")
+                      .arg(ratio.label)
+                      .arg(stats.mean, 0, 'f', 3)
+                      .arg(p95, 0, 'f', 3),
+                  { "GPS", "IMU", "Vibration" },
+                  "Work back to the aiding sensor: check GPS quality and vibration first, since both "
+                  "inflate innovations before the filter rejects anything.");
+    }
+  }
+
+  if (!any)
+  {
+    section.summary = "No estimator status topic in this log.";
+    return;
+  }
+  // 1.0 is where the filter starts rejecting a measurement outright.
+  addChart(section, "EKF innovation test ratios", "ratio", chartSeries, { 1.0 });
+  addMatrix(section, "EKF", "innovation test ratios", "95th percentile per sensor", "threshold 0.5 / 1.0",
+            "GPS, IMU, Vibration", "Estimation anomaly", outcome);
+  section.severity = worse(section.severity, outcome);
+  section.summary = evidence.isEmpty() ? "All innovation test ratios stayed well inside the rejection limit."
+                                        : evidence.join(", ");
+}
+
+void analyzeAttitudeControl(Context& ctx, Section& section)
+{
+  const Signal roll = ctx.signal({ { "vehicle_attitude", "/q_euler/roll_deg", 1.0 }, { "ATT", "/Roll", 1.0 } });
+  const Signal rollSp =
+      ctx.signal({ { "vehicle_attitude_setpoint", "/roll_body", kRadToDeg }, { "ATT", "/DesRoll", 1.0 } });
+  const Signal pitch = ctx.signal({ { "vehicle_attitude", "/q_euler/pitch_deg", 1.0 }, { "ATT", "/Pitch", 1.0 } });
+  const Signal pitchSp =
+      ctx.signal({ { "vehicle_attitude_setpoint", "/pitch_body", kRadToDeg }, { "ATT", "/DesPitch", 1.0 } });
+  noteSource(section, rollSp);
+  noteSource(section, pitchSp);
+
+  double rollRmse = 0.0;
+  double rollPeak = 0.0;
+  double pitchRmse = 0.0;
+  double pitchPeak = 0.0;
+  const bool haveRoll = trackingError(roll, rollSp, ctx.flightStart(), ctx.flightEnd(), false, &rollRmse, &rollPeak);
+  const bool havePitch =
+      trackingError(pitch, pitchSp, ctx.flightStart(), ctx.flightEnd(), false, &pitchRmse, &pitchPeak);
+  if (!haveRoll && !havePitch)
+  {
+    section.summary = "No attitude setpoint to compare against.";
+    return;
+  }
+
+  addMetric(section, "Roll tracking RMSE", rollRmse, 2, "deg");
+  addMetric(section, "Roll tracking peak error", rollPeak, 1, "deg");
+  addMetric(section, "Pitch tracking RMSE", pitchRmse, 2, "deg");
+  addMetric(section, "Pitch tracking peak error", pitchPeak, 1, "deg");
+
+  const double worstRmse = std::max(rollRmse, pitchRmse);
+  const Severity outcome = gradeAbove(worstRmse, 5.0, 12.0);
+  if (outcome != Severity::Ok)
+  {
+    addFinding(section, outcome, "Control anomaly",
+                QString("The vehicle tracked its attitude setpoint with %1 deg RMS error.").arg(worstRmse, 0, 'f', 1),
+                QString("roll RMSE %1 deg (peak %2), pitch RMSE %3 deg (peak %4)")
+                    .arg(rollRmse, 0, 'f', 2)
+                    .arg(rollPeak, 0, 'f', 1)
+                    .arg(pitchRmse, 0, 'f', 2)
+                    .arg(pitchPeak, 0, 'f', 1),
+                { "Motor", "Rate Control", "Vibration" },
+                "Poor tracking is either not enough control authority (check motor saturation in section "
+                "25) or gains that do not suit the airframe - tune rate loops before attitude loops.");
+  }
+  addChart(section, "Roll tracking", "deg",
+            { seriesFrom("roll", roll), seriesFrom("roll setpoint", rollSp, ChartStyle::Dashed) });
+  addChart(section, "Pitch tracking", "deg",
+            { seriesFrom("pitch", pitch), seriesFrom("pitch setpoint", pitchSp, ChartStyle::Dashed) });
+  addMatrix(section, "Attitude", "actual vs setpoint", "RMSE and peak error", "tracking performance 5 / 12 deg",
+            "Motor, Rate Control", "Control anomaly", outcome);
+  section.severity = worse(section.severity, outcome);
+  section.summary = QString("Attitude RMSE %1 deg.").arg(worstRmse, 0, 'f', 2);
+}
+
+void analyzeRateControl(Context& ctx, Section& section)
+{
+  const Signal roll = ctx.signal({ { "vehicle_angular_velocity", "/xyz.00", kRadToDeg }, { "RATE", "/R", 1.0 } });
+  const Signal rollSp = ctx.signal({ { "vehicle_rates_setpoint", "/roll", kRadToDeg }, { "RATE", "/RDes", 1.0 } });
+  noteSource(section, rollSp);
+
+  double rmse = 0.0;
+  double peak = 0.0;
+  if (!trackingError(roll, rollSp, ctx.flightStart(), ctx.flightEnd(), false, &rmse, &peak))
+  {
+    section.summary = "No rate setpoint to compare against.";
+    return;
+  }
+  addMetric(section, "Roll rate tracking RMSE", rmse, 2, "deg/s");
+  addMetric(section, "Roll rate peak error", peak, 1, "deg/s");
+
+  const Severity outcome = gradeAbove(rmse, 15.0, 40.0);
+  if (outcome != Severity::Ok)
+  {
+    addFinding(section, outcome, "Rate control anomaly",
+                QString("Roll rate tracking RMS error was %1 deg/s.").arg(rmse, 0, 'f', 1),
+                QString("RMSE %1 deg/s, peak %2 deg/s").arg(rmse, 0, 'f', 2).arg(peak, 0, 'f', 1),
+                { "Motor", "Vibration", "Attitude Control" },
+                "Retune the rate loop, and rule out vibration first - a noisy rate estimate makes the "
+                "inner loop chase noise.");
+  }
+  addChart(section, "Roll rate tracking", "deg/s",
+            { seriesFrom("roll rate", roll), seriesFrom("setpoint", rollSp, ChartStyle::Dashed) });
+  addMatrix(section, "Rate", "body rate vs setpoint", "RMSE", "tracking performance 15 / 40 deg/s",
+            "Motor, Vibration", "Rate control anomaly", outcome);
+  section.severity = worse(section.severity, outcome);
+  section.summary = QString("Rate RMSE %1 deg/s.").arg(rmse, 0, 'f', 2);
+}
+
+void analyzePositionControl(Context& ctx, Section& section)
+{
+  const Signal alt = ctx.signal({ { "CTUN", "/Alt", 1.0 }, { "vehicle_local_position", "/z", -1.0 } });
+  const Signal altSp = ctx.signal({ { "CTUN", "/DAlt", 1.0 }, { "vehicle_local_position_setpoint", "/z", -1.0 } });
+  noteSource(section, alt);
+  noteSource(section, altSp);
+
+  double rmse = 0.0;
+  double peak = 0.0;
+  if (!trackingError(alt, altSp, ctx.flightStart(), ctx.flightEnd(), false, &rmse, &peak))
+  {
+    section.summary = "No altitude setpoint to compare against.";
+    return;
+  }
+  addMetric(section, "Altitude tracking RMSE", rmse, 2, "m");
+  addMetric(section, "Altitude peak error", peak, 2, "m");
+
+  const Severity outcome = gradeAbove(rmse, 1.0, 3.0);
+  if (outcome != Severity::Ok)
+  {
+    addFinding(section, outcome, "Position control anomaly",
+                QString("Altitude tracking RMS error was %1 m.").arg(rmse, 0, 'f', 2),
+                QString("RMSE %1 m, peak %2 m").arg(rmse, 0, 'f', 2).arg(peak, 0, 'f', 2),
+                { "Barometer", "EKF", "Motor" },
+                "Check the height source (baro drift, EKF height innovations) before touching the "
+                "position gains.");
+  }
+  addChart(section, "Altitude tracking", "m",
+            { seriesFrom("altitude", alt), seriesFrom("setpoint", altSp, ChartStyle::Dashed) });
+  addMatrix(section, "Altitude", "altitude vs setpoint", "RMSE", "tracking performance 1 / 3 m",
+            "Barometer, EKF", "Position control anomaly", outcome);
+  section.severity = worse(section.severity, outcome);
+  section.summary = QString("Altitude RMSE %1 m.").arg(rmse, 0, 'f', 2);
+}
+
+// ---------------------------------------------------------------------
+// 25-29  propulsion and power
+// ---------------------------------------------------------------------
+
+void analyzeMotor(Context& ctx, Section& section)
+{
+  const QVector<Signal> outputs = motorOutputs(ctx);
+  if (outputs.isEmpty())
+  {
+    section.summary = "No motor output topic in this log.";
+    return;
+  }
+  for (const Signal& out : outputs)
+  {
+    noteSource(section, out);
+  }
+
+  // Imbalance: how far the average output of the most-worked motor sits
+  // from the least-worked one. On a trimmed airframe they are equal.
+  double lowestMean = 1e9;
+  double highestMean = -1e9;
+  double overallMax = -1e9;
+  for (const Signal& out : outputs)
+  {
+    const Stats stats = statsOf(ctx.inFlight(out));
+    lowestMean = std::min(lowestMean, stats.mean);
+    highestMean = std::max(highestMean, stats.mean);
+    overallMax = std::max(overallMax, stats.max);
+    addMetric(section, out.source + " mean", stats.mean, 0, "us");
+  }
+  const double imbalance = highestMean - lowestMean;
+  addMetric(section, "Output imbalance", imbalance, 0, "us", "highest minus lowest average output");
+  addMetric(section, "Motors", static_cast<double>(outputs.size()), 0);
+
+  Severity outcome = gradeAbove(imbalance, 100.0, 200.0);
+  if (outcome != Severity::Ok)
+  {
+    addFinding(section, outcome, "Motor imbalance",
+                QString("The hardest-working motor averaged %1 us more than the easiest.").arg(imbalance, 0, 'f', 0),
+                QString("imbalance %1 us across %2 motors").arg(imbalance, 0, 'f', 0).arg(outputs.size()),
+                { "Attitude", "Airframe" },
+                "Check for a bent arm, a twisted motor mount, a damaged propeller, or a centre-of-gravity "
+                "offset - the mixer is holding the vehicle level with asymmetric thrust.");
+  }
+
+  // Saturation: time spent at the top of the output range, where the
+  // controller has nothing left to give.
+  double saturatedFraction = 0.0;
+  {
+    size_t saturated = 0;
+    size_t total = 0;
+    for (const Signal& out : outputs)
+    {
+      const std::vector<double> inFlight = ctx.inFlight(out);
+      for (double v : inFlight)
+      {
+        if (v >= overallMax - 5.0)
+        {
+          ++saturated;
+        }
+        ++total;
+      }
+    }
+    saturatedFraction = total > 0 ? 100.0 * static_cast<double>(saturated) / static_cast<double>(total) : 0.0;
+  }
+  addMetric(section, "Time at maximum output", saturatedFraction, 2, "%");
+  const Severity saturationOutcome = gradeAbove(saturatedFraction, 1.0, 5.0);
+  outcome = worse(outcome, saturationOutcome);
+  if (saturationOutcome != Severity::Ok)
+  {
+    addFinding(section, saturationOutcome, "Propulsion anomaly",
+                QString("A motor sat at its maximum output for %1% of the flight.").arg(saturatedFraction, 0, 'f', 2),
+                QString("%1% of in-flight samples at the output ceiling").arg(saturatedFraction, 0, 'f', 2),
+                { "Attitude Control", "Battery", "Airframe" },
+                "A saturated motor cannot answer the controller. Reduce weight, fit more capable "
+                "propulsion, or check whether voltage sag is limiting available thrust.");
+  }
+
+  {
+    QVector<ChartSeries> chartSeries;
+    for (int i = 0; i < outputs.size(); ++i)
+    {
+      chartSeries.append(seriesFrom(QString("motor %1").arg(i + 1), outputs[i]));
+    }
+    addChart(section, "Motor outputs", "us", chartSeries);
+  }
+  addMatrix(section, "Motor", "per-motor output", "imbalance, saturation share", "threshold / saturation",
+            "Attitude, Battery", "Propulsion anomaly", outcome);
+  section.severity = worse(section.severity, outcome);
+  section.summary = QString("%1 motors, imbalance %2 us.").arg(outputs.size()).arg(imbalance, 0, 'f', 0);
+}
+
+void analyzeEsc(Context& ctx, Section& section)
+{
+  bool any = false;
+  Severity outcome = Severity::Ok;
+  for (int instance = 0; instance < 8; ++instance)
+  {
+    const QString topic = QString("ESC[%1]").arg(instance);
+    const Signal rpm = ctx.signal({ { qPrintable(topic), "/RPM", 1.0 } });
+    if (!rpm.valid())
+    {
+      break;
+    }
+    any = true;
+    noteSource(section, rpm);
+    const Stats rpmStats = statsOf(ctx.inFlight(rpm));
+    addMetric(section, QString("ESC %1 RPM (mean)").arg(instance), rpmStats.mean, 0);
+
+    const Signal temperature = ctx.signal({ { qPrintable(topic), "/Temp", 1.0 } });
+    if (temperature.valid())
+    {
+      const Stats tempStats = statsOf(ctx.inFlight(temperature));
+      if (tempStats.max > 0.0)
+      {
+        addMetric(section, QString("ESC %1 temperature (max)").arg(instance), tempStats.max, 0, "degC");
+        const Severity tempOutcome = gradeAbove(tempStats.max, 80.0, 100.0);
+        outcome = worse(outcome, tempOutcome);
+        if (tempOutcome != Severity::Ok)
+        {
+          addFinding(section, tempOutcome, "ESC overheating",
+                      QString("ESC %1 reached %2 degC.").arg(instance).arg(tempStats.max, 0, 'f', 0),
+                      QString("max %1 degC").arg(tempStats.max, 0, 'f', 0), { "Motor", "Airframe" },
+                      "Improve cooling airflow over the ESCs or reduce the load; hot ESCs de-rate and "
+                      "eventually cut out.");
+        }
+      }
+    }
+  }
+
+  if (!any)
+  {
+    section.summary = "No ESC telemetry in this log.";
+    return;
+  }
+  addMatrix(section, "ESC", "RPM, temperature", "per-ESC maxima", "threshold 80 / 100 degC", "Motor",
+            "ESC overheating", outcome);
+  section.severity = worse(section.severity, outcome);
+  if (section.summary.isEmpty())
+  {
+    section.summary = "ESC telemetry present.";
+  }
+}
+
+void analyzeBattery(Context& ctx, Section& section)
+{
+  const Signal voltage = ctx.signal({ { "BAT[0]", "/Volt", 1.0 }, { "battery_status", "/voltage_filtered_v", 1.0 },
+                                      { "battery_status", "/voltage_v", 1.0 } });
+  const Signal current = ctx.signal({ { "BAT[0]", "/Curr", 1.0 }, { "battery_status", "/current_filtered_a", 1.0 },
+                                      { "battery_status", "/current_a", 1.0 } });
+  noteSource(section, voltage);
+  noteSource(section, current);
+  if (!voltage.valid())
+  {
+    section.summary = "No battery topic in this log.";
+    return;
+  }
+
+  const std::vector<double> inFlight = ctx.inFlight(voltage);
+  const Stats stats = statsOf(inFlight);
+  addMetric(section, "Voltage (start)", inFlight.empty() ? 0.0 : inFlight.front(), 2, "V");
+  addMetric(section, "Voltage (minimum)", stats.min, 2, "V");
+  addMetric(section, "Voltage (mean)", stats.mean, 2, "V");
+
+  // Sag is measured against the resting voltage at the start of the
+  // flight, which is what the pilot actually had available.
+  const double resting = inFlight.empty() ? stats.max : inFlight.front();
+  const double sag = resting - stats.min;
+  addMetric(section, "Voltage sag", sag, 2, "V", "start of flight to in-flight minimum");
+
+  // Per-cell terms, so the limits do not depend on the pack size.
+  const int cells = static_cast<int>(std::max(1.0, std::round(resting / 3.9)));
+  const double sagPerCell = sag / cells;
+  const double minPerCell = stats.min / cells;
+  addMetric(section, "Estimated cells", cells, 0, "S");
+  addMetric(section, "Sag per cell", sagPerCell, 3, "V");
+  addMetric(section, "Minimum per cell", minPerCell, 3, "V");
+
+  Severity outcome = gradeAbove(sagPerCell, 0.5, 0.8);
+  if (outcome != Severity::Ok)
+  {
+    addFinding(section, outcome, "Voltage sag",
+                QString("The pack sagged %1 V (%2 V per cell) under load.").arg(sag, 0, 'f', 2).arg(sagPerCell, 0, 'f', 2),
+                QString("resting %1 V, minimum %2 V, %3S pack").arg(resting, 0, 'f', 2).arg(stats.min, 0, 'f', 2).arg(cells),
+                { "Motor", "Power System" },
+                "Sag that large means high internal resistance - an aged or undersized pack. Check the "
+                "cells and the connectors before the next flight.");
+  }
+
+  const Severity depthOutcome = gradeBelow(minPerCell, 3.5, 3.3);
+  outcome = worse(outcome, depthOutcome);
+  if (depthOutcome != Severity::Ok)
+  {
+    addFinding(section, depthOutcome, "Battery depleted",
+                QString("Cell voltage fell to %1 V.").arg(minPerCell, 0, 'f', 2),
+                QString("minimum %1 V per cell across %2 cells").arg(minPerCell, 0, 'f', 2).arg(cells),
+                { "Power System", "Failsafe" },
+                "Land earlier: taking cells below 3.3 V under load shortens pack life and risks a "
+                "brownout on the next current spike.");
+  }
+
+  if (current.valid())
+  {
+    const Stats currentStats = statsOf(ctx.inFlight(current));
+    addMetric(section, "Current (mean)", currentStats.mean, 1, "A");
+    addMetric(section, "Current (peak)", currentStats.max, 1, "A");
+  }
+  const Signal consumed = ctx.signal({ { "BAT[0]", "/CurrTot", 1.0 }, { "battery_status", "/discharged_mah", 1.0 } });
+  if (consumed.valid())
+  {
+    const Stats consumedStats = statsOf(consumed.v);
+    addMetric(section, "Consumed", consumedStats.max, 0, "mAh");
+  }
+
+  addChart(section, "Battery voltage", "V", { seriesFrom("voltage", voltage) });
+  addChart(section, "Battery current", "A", { seriesFrom("current", current) });
+  addMatrix(section, "Battery", "voltage, current", "voltage sag per cell", "threshold 0.5 / 0.8 V", "Motor, Failsafe",
+            "Power system anomaly", outcome);
+  section.severity = worse(section.severity, outcome);
+  section.summary = QString("%1S pack, sag %2 V, minimum %3 V.")
+                        .arg(cells)
+                        .arg(sag, 0, 'f', 2)
+                        .arg(stats.min, 0, 'f', 2);
+}
+
+void analyzePowerSystem(Context& ctx, Section& section)
+{
+  const Signal rail = ctx.signal({ { "POWR", "/Vcc", 1.0 }, { "system_power", "/voltage5v_v", 1.0 } });
+  const Signal servo = ctx.signal({ { "POWR", "/VServo", 1.0 } });
+  noteSource(section, rail);
+  noteSource(section, servo);
+  if (!rail.valid())
+  {
+    section.summary = "No board power topic in this log.";
+    return;
+  }
+
+  const Stats stats = statsOf(rail.v);
+  addMetric(section, "5V rail (min)", stats.min, 2, "V");
+  addMetric(section, "5V rail (mean)", stats.mean, 2, "V");
+  addMetric(section, "5V rail (max)", stats.max, 2, "V");
+
+  // The autopilot's own supply: below 4.7 V peripherals start browning
+  // out, and the flight controller is next.
+  const Severity outcome = gradeBelow(stats.min, 4.7, 4.5);
+  if (outcome != Severity::Ok)
+  {
+    addFinding(section, outcome, "Board supply anomaly",
+                QString("The 5 V rail dipped to %1 V.").arg(stats.min, 0, 'f', 2),
+                QString("rail minimum %1 V, mean %2 V").arg(stats.min, 0, 'f', 2).arg(stats.mean, 0, 'f', 2),
+                { "System Status", "Sensors" },
+                "Check the BEC and its wiring; a sagging 5 V rail resets peripherals and can reboot the "
+                "autopilot in flight.");
+  }
+  addMatrix(section, "Power system", "board 5V rail", "minimum rail voltage", "threshold 4.7 / 4.5 V",
+            "System, Sensors", "Board supply anomaly", outcome);
+  section.severity = worse(section.severity, outcome);
+  section.summary = QString("5V rail %1 to %2 V.").arg(stats.min, 0, 'f', 2).arg(stats.max, 0, 'f', 2);
+}
+
+// ---------------------------------------------------------------------
+// 30-32  links
+// ---------------------------------------------------------------------
+
+void analyzeRc(Context& ctx, Section& section)
+{
+  const Signal rssi = ctx.signal({ { "input_rc", "/rssi", 1.0 }, { "RSSI", "/RXRSSI", 1.0 } });
+  const Signal channel = ctx.signal({ { "RCIN", "/C1", 1.0 }, { "input_rc", "/values.00", 1.0 } });
+  const Signal lostFrames = ctx.signal({ { "input_rc", "/rc_lost_frame_count", 1.0 } });
+  noteSource(section, rssi);
+  noteSource(section, channel);
+  noteSource(section, lostFrames);
+
+  if (!rssi.valid() && !channel.valid())
+  {
+    section.summary = "No RC input topic in this log.";
+    return;
+  }
+
+  Severity outcome = Severity::Ok;
+  QStringList evidence;
+
+  if (rssi.valid())
+  {
+    const Stats stats = statsOf(ctx.inFlight(rssi));
+    addMetric(section, "RSSI (min)", stats.min, 0);
+    addMetric(section, "RSSI (mean)", stats.mean, 0);
+    evidence << QString("min RSSI %1").arg(stats.min, 0, 'f', 0);
+    // Both formats report RSSI as 0-100 or 0-255; normalise to a percent.
+    const double scale = stats.max > 120.0 ? 100.0 / 255.0 : 1.0;
+    const Severity rssiOutcome = gradeBelow(stats.min * scale, 40.0, 20.0);
+    outcome = worse(outcome, rssiOutcome);
+    if (rssiOutcome != Severity::Ok)
+    {
+      addFinding(section, rssiOutcome, "RC link anomaly",
+                  QString("RC signal strength fell to %1.").arg(stats.min, 0, 'f', 0),
+                  QString("minimum RSSI %1, mean %2").arg(stats.min, 0, 'f', 0).arg(stats.mean, 0, 'f', 0),
+                  { "Failsafe", "Telemetry" },
+                  "Check antenna orientation and range; a weak link is what triggers an RC failsafe far "
+                  "from home.");
+    }
+  }
+
+  if (channel.valid())
+  {
+    // The receiver stops feeding the autopilot before failsafe fires, and
+    // that shows up as a gap in the RC topic.
+    const double gap = longestGap(channel);
+    addMetric(section, "Longest RC gap", gap, 2, "s");
+    evidence << QString("longest gap %1 s").arg(gap, 0, 'f', 2);
+    const Severity gapOutcome = gradeAbove(gap, 0.5, 1.0);
+    outcome = worse(outcome, gapOutcome);
+    if (gapOutcome != Severity::Ok)
+    {
+      addFinding(section, gapOutcome, "RC link anomaly",
+                  QString("RC input stopped for %1 s.").arg(gap, 0, 'f', 2),
+                  QString("longest RC gap %1 s").arg(gap, 0, 'f', 2), { "Failsafe" },
+                  "Investigate the receiver link; a gap this long is what the failsafe timeout is there "
+                  "to catch.");
+    }
+  }
+
+  if (lostFrames.valid())
+  {
+    const Stats stats = statsOf(lostFrames.v);
+    addMetric(section, "Lost frames", stats.max - stats.min, 0);
+  }
+
+  addMatrix(section, "RC", "RSSI, channel stream", "minimum RSSI, loss/gap", "threshold / timeout", "Failsafe",
+            "RC link anomaly", outcome);
+  section.severity = worse(section.severity, outcome);
+  section.summary = evidence.join(", ");
+}
+
+void analyzeTelemetry(Context& ctx, Section& section)
+{
+  const Signal rssi = ctx.signal({ { "RAD", "/RSSI", 1.0 }, { "telemetry_status.00", "/rssi", 1.0 } });
+  const Signal noise = ctx.signal({ { "RAD", "/Noise", 1.0 } });
+  const Signal errors = ctx.signal({ { "RAD", "/RxErrors", 1.0 } });
+  noteSource(section, rssi);
+  if (!rssi.valid())
+  {
+    section.summary = "No telemetry radio topic in this log.";
+    return;
+  }
+
+  const Stats stats = statsOf(rssi.v);
+  addMetric(section, "Radio RSSI (min)", stats.min, 0);
+  addMetric(section, "Radio RSSI (mean)", stats.mean, 0);
+  if (noise.valid())
+  {
+    addMetric(section, "Noise floor (mean)", statsOf(noise.v).mean, 0);
+  }
+  if (errors.valid())
+  {
+    const Stats errorStats = statsOf(errors.v);
+    addMetric(section, "Receive errors", errorStats.max - errorStats.min, 0);
+  }
+  section.severity = Severity::Info;
+  section.summary = QString("Telemetry RSSI %1 to %2.").arg(stats.min, 0, 'f', 0).arg(stats.max, 0, 'f', 0);
+}
+
+// ---------------------------------------------------------------------
+// 33-38  the autopilot itself
+// ---------------------------------------------------------------------
+
+void analyzeCpu(Context& ctx, Section& section)
+{
+  // ArduPilot logs the scheduler's view (load and long-loop counters);
+  // PX4 logs a 0-1 load figure.
+  const Signal px4Load = ctx.signal({ { "cpuload", "/load", 100.0 } });
+  const Signal apLoad = ctx.signal({ { "PM", "/Load", 0.1 } });  // tenths of a percent
+  const Signal signal = px4Load.valid() ? px4Load : apLoad;
+  noteSource(section, signal);
+  if (!signal.valid())
+  {
+    section.summary = "No CPU load topic in this log.";
+    return;
+  }
+
+  const Stats stats = statsOf(signal.v);
+  addMetric(section, "CPU load (mean)", stats.mean, 1, "%");
+  addMetric(section, "CPU load (max)", stats.max, 1, "%");
+
+  const Severity outcome = gradeAbove(stats.max, 85.0, 95.0);
+  if (outcome != Severity::Ok)
+  {
+    addFinding(section, outcome, "System anomaly",
+                QString("CPU load peaked at %1%.").arg(stats.max, 0, 'f', 1),
+                QString("mean %1%, max %2%").arg(stats.mean, 0, 'f', 1).arg(stats.max, 0, 'f', 1),
+                { "Scheduler", "Logging" },
+                "Reduce logging rate or disable unused drivers; a saturated CPU starts missing control "
+                "loop deadlines.");
+  }
+  addChart(section, "CPU load", "%", { seriesFrom("load", signal) }, { 85.0 });
+  addMatrix(section, "CPU", "load", "mean and maximum", "threshold 85 / 95 %", "System, Scheduler", "System anomaly",
+            outcome);
+  section.severity = worse(section.severity, outcome);
+  section.summary = QString("Load mean %1%, peak %2%.").arg(stats.mean, 0, 'f', 1).arg(stats.max, 0, 'f', 1);
+}
+
+void analyzeMemory(Context& ctx, Section& section)
+{
+  const Signal free = ctx.signal({ { "PM", "/Mem", 1.0 } });
+  const Signal ram = ctx.signal({ { "cpuload", "/ram_usage", 100.0 } });
+  if (free.valid())
+  {
+    noteSource(section, free);
+    const Stats stats = statsOf(free.v);
+    addMetric(section, "Free memory (min)", stats.min, 0, "bytes");
+    const Severity outcome = gradeBelow(stats.min, 8192.0, 2048.0);
+    if (outcome != Severity::Ok)
+    {
+      addFinding(section, outcome, "Low memory",
+                  QString("Free memory fell to %1 bytes.").arg(stats.min, 0, 'f', 0),
+                  QString("minimum free %1 bytes").arg(stats.min, 0, 'f', 0), { "System Status" },
+                  "Disable unused features; allocation failures in flight can take out drivers.");
+    }
+    addMatrix(section, "Memory", "free heap", "minimum free", "threshold 8192 / 2048 bytes", "System",
+              "Low memory", outcome);
+    section.severity = worse(section.severity, outcome);
+    section.summary = QString("Minimum free %1 bytes.").arg(stats.min, 0, 'f', 0);
+    return;
+  }
+  if (ram.valid())
+  {
+    noteSource(section, ram);
+    const Stats stats = statsOf(ram.v);
+    addMetric(section, "RAM usage (max)", stats.max, 1, "%");
+    section.severity = Severity::Info;
+    section.summary = QString("Peak RAM usage %1%.").arg(stats.max, 0, 'f', 1);
+    return;
+  }
+  section.summary = "No memory topic in this log.";
+}
+
+void analyzeScheduler(Context& ctx, Section& section)
+{
+  const Signal longLoops = ctx.signal({ { "PM", "/NLon", 1.0 } });
+  const Signal maxTime = ctx.signal({ { "PM", "/MaxT", 1.0 } });
+  noteSource(section, longLoops);
+  noteSource(section, maxTime);
+  if (!longLoops.valid())
+  {
+    section.summary = "No scheduler statistics in this log.";
+    return;
+  }
+
+  const Stats loopStats = statsOf(longLoops.v);
+  double totalLongLoops = 0.0;
+  for (double v : longLoops.v)
+  {
+    totalLongLoops += v;  // the counter is per logging interval, not cumulative
+  }
+  addMetric(section, "Long loops (total)", totalLongLoops, 0, "", "loops that overran their slot");
+  addMetric(section, "Long loops (worst interval)", loopStats.max, 0);
+  if (maxTime.valid())
+  {
+    addMetric(section, "Longest loop", statsOf(maxTime.v).max, 0, "us");
+  }
+  const Severity outcome = gradeAbove(loopStats.max, 20.0, 200.0);
+  if (outcome != Severity::Ok)
+  {
+    addFinding(section, outcome, "Scheduler overruns",
+                QString("%1 long loops, worst interval %2.").arg(totalLongLoops, 0, 'f', 0).arg(loopStats.max, 0, 'f', 0),
+                QString("%1 long loops in total, longest %2 us")
+                    .arg(totalLongLoops, 0, 'f', 0)
+                    .arg(maxTime.valid() ? statsOf(maxTime.v).max : 0.0, 0, 'f', 0),
+                { "CPU", "Logging" },
+                "Long loops mean the control loop ran late; reduce the logging rate or the number of "
+                "enabled drivers.");
+  }
+  addMatrix(section, "Scheduler", "long loop counter", "overruns per interval", "threshold 20 / 200", "CPU",
+            "Scheduler overruns", outcome);
+  section.severity = worse(section.severity, outcome);
+  section.summary = QString("%1 long loops.").arg(totalLongLoops, 0, 'f', 0);
+}
+
+void analyzeSystemStatus(Context& ctx, Section& section)
+{
+  const Signal errors = ctx.signal({ { "PM", "/ErrC", 1.0 } });
+  const Signal i2cErrors = ctx.signal({ { "PM", "/I2CI", 1.0 } });
+  const Signal arming = ctx.signal({ { "vehicle_status", "/arming_state", 1.0 }, { "ARM", "/ArmState", 1.0 } });
+  noteSource(section, arming);
+
+  if (arming.valid())
+  {
+    const Stats stats = statsOf(arming.v);
+    addMetric(section, "Arming state (max)", stats.max, 0, "", ctx.isDataflash() ? "1 = armed" : "2 = armed");
+  }
+  if (errors.valid())
+  {
+    const Stats stats = statsOf(errors.v);
+    addMetric(section, "Internal error count", stats.max, 0);
+    if (stats.max > 0.0)
+    {
+      addFinding(section, Severity::Warning, "Internal errors",
+                  QString("The autopilot recorded %1 internal errors.").arg(stats.max, 0, 'f', 0),
+                  QString("%1 internal errors").arg(stats.max, 0, 'f', 0), { "System Status" },
+                  "Internal errors are firmware-level faults; capture the log and check the flight "
+                  "controller's error code documentation.");
+    }
+  }
+  if (i2cErrors.valid())
+  {
+    addMetric(section, "I2C errors", statsOf(i2cErrors.v).max, 0);
+  }
+  if (section.metrics.isEmpty())
+  {
+    section.summary = "No system status topic in this log.";
+    return;
+  }
+  section.severity = worse(section.severity, Severity::Info);
+  section.summary = "System counters as logged.";
+}
+
+void analyzeEvents(Context& ctx, Section& section)
+{
+  const Signal events = ctx.signal({ { "EV", "/Id", 1.0 } });
+  noteSource(section, events);
+  if (!events.valid())
+  {
+    section.summary = "No event topic in this log (PX4 events are not decoded by this parser).";
+    return;
+  }
+  addMetric(section, "Events logged", static_cast<double>(events.v.size()), 0);
+  QSet<int> ids;
+  for (double v : events.v)
+  {
+    ids.insert(static_cast<int>(v));
+  }
+  QStringList list;
+  for (int id : ids)
+  {
+    list << QString::number(id);
+  }
+  list.sort();
+  addText(section, "Distinct event ids", list.join(", "));
+  section.severity = Severity::Info;
+  section.summary = QString("%1 events, %2 distinct ids.").arg(events.v.size()).arg(ids.size());
+}
+
+void analyzeFailsafe(Context& ctx, Section& section)
+{
+  // Both the error log (ArduPilot ERR / PX4 status text) and the
+  // failsafe flag, because either alone can miss a short event.
+  const Signal failsafeFlag = ctx.signal({ { "vehicle_status", "/failsafe", 1.0 } });
+  noteSource(section, failsafeFlag);
+
+  int failsafeSamples = 0;
+  if (failsafeFlag.valid())
+  {
+    for (double v : failsafeFlag.v)
+    {
+      if (v > 0.5)
+      {
+        ++failsafeSamples;
+      }
+    }
+    addMetric(section, "Failsafe samples", failsafeSamples, 0, "",
+              QString("of %1").arg(failsafeFlag.v.size()));
+  }
+
+  const Signal errors = ctx.signal({ { "ERR", "/Subsys", 1.0 } });
+  const Signal codes = ctx.signal({ { "ERR", "/ECode", 1.0 } });
+  noteSource(section, errors);
+  QStringList errorList;
+  if (errors.valid())
+  {
+    for (size_t i = 0; i < errors.v.size(); ++i)
+    {
+      const int subsystem = static_cast<int>(errors.v[i]);
+      const int code = (codes.valid() && i < codes.v.size()) ? static_cast<int>(codes.v[i]) : 0;
+      if (code == 0)
+      {
+        continue;  // code 0 is "error cleared"
+      }
+      errorList << QString("%1 at %2 s: %3 (code %4)")
+                        .arg(errorSubsystemName(subsystem))
+                        .arg(errors.t[i], 0, 'f', 1)
+                        .arg(errorSubsystemName(subsystem))
+                        .arg(code);
+    }
+  }
+
+  // Text messages are the other place a failsafe announces itself.
+  QStringList messages;
+  for (const LogSource::MessageLog& entry : ctx.log().logs())
+  {
+    const QString text = QString::fromStdString(entry.message);
+    if (text.contains("failsafe", Qt::CaseInsensitive) || text.contains("EKF", Qt::CaseSensitive) ||
+        text.contains("error", Qt::CaseInsensitive) || text.contains("critical", Qt::CaseInsensitive))
+    {
+      messages << QString("%1 s: %2").arg(entry.timestamp / 1e6, 0, 'f', 1).arg(text);
+    }
+  }
+
+  const int events = errorList.size() + (failsafeSamples > 0 ? 1 : 0);
+  if (events == 0 && messages.isEmpty())
+  {
+    section.severity = Severity::Ok;
+    section.summary = "No failsafe or error condition recorded.";
+    addMatrix(section, "Failsafe", "error log, failsafe flag", "event count", "any occurrence",
+              "RC, Battery, EKF", "Failsafe triggered", Severity::Ok);
+    return;
+  }
+
+  for (const QString& entry : errorList)
+  {
+    addText(section, "Error", entry);
+  }
+  for (const QString& message : messages.mid(0, 20))
+  {
+    addText(section, "Message", message);
+  }
+
+  const Severity outcome = errorList.isEmpty() && failsafeSamples == 0 ? Severity::Warning : Severity::Critical;
+  addFinding(section, outcome, "Failsafe triggered",
+              QString("%1 error records and %2 related messages.").arg(errorList.size()).arg(messages.size()),
+              errorList.isEmpty() ? messages.value(0) : errorList.first(), { "RC", "Battery", "EKF" },
+              "Work out which subsystem raised it and whether the trigger was real - a failsafe that "
+              "fires without cause is as dangerous as one that does not fire.");
+  addMatrix(section, "Failsafe", "error log, failsafe flag", "event count", "any occurrence", "RC, Battery, EKF",
+            "Failsafe triggered", outcome);
+  section.severity = worse(section.severity, outcome);
+  section.summary = QString("%1 errors, %2 messages.").arg(errorList.size()).arg(messages.size());
+}
+
+void analyzeParameters(Context& ctx, Section& section)
+{
+  const std::vector<LogSource::Parameter>& params = ctx.log().parameters();
+  if (params.empty())
+  {
+    section.summary = "No parameters logged.";
+    return;
+  }
+  addMetric(section, "Parameters logged", static_cast<double>(params.size()), 0);
+
+  // Safety-relevant settings worth stating outright in a report.
+  static const char* kNotable[] = { "BATT_LOW_VOLT",  "BATT_CRT_VOLT", "BATT_FS_LOW_ACT", "FS_THR_ENABLE",
+                                    "FS_GCS_ENABL",   "FENCE_ENABLE",  "ARMING_CHECK",    "INS_LOG_BAT_MASK",
+                                    "COM_LOW_BAT_ACT", "NAV_RCL_ACT",  "NAV_DLL_ACT",     "GF_ACTION",
+                                    "CBRK_IO_SAFETY", "MOT_SPIN_ARM",  "MOT_THST_HOVER" };
+  for (const char* name : kNotable)
+  {
+    if (ctx.hasParameter(name))
+    {
+      addMetric(section, name, ctx.parameter(name), 3);
+    }
+  }
+
+  // Arming checks disabled is the single most common "why did it crash"
+  // parameter, so it gets a finding of its own.
+  if (ctx.hasParameter("ARMING_CHECK") && ctx.parameter("ARMING_CHECK") == 0.0)
+  {
+    addFinding(section, Severity::Warning, "Arming checks disabled",
+                "ARMING_CHECK is 0, so the autopilot armed without validating its sensors.",
+                "ARMING_CHECK = 0", { "System Status", "Failsafe" },
+                "Re-enable arming checks; they exist to catch exactly the sensor faults a post-flight "
+                "report has to reconstruct.");
+  }
+  section.severity = worse(section.severity, Severity::Info);
+  section.summary = QString("%1 parameters recorded.").arg(params.size());
+}
+
+void analyzeEnvironment(Context& ctx, Section& section)
+{
+  const Signal baroTemp = ctx.signal({ { "BARO[0]", "/GndTemp", 1.0 }, { "vehicle_air_data", "/baro_temp_celcius", 1.0 } });
+  const Signal pressure = ctx.signal({ { "BARO[0]", "/Press", 1.0 }, { "vehicle_air_data", "/baro_pressure_pa", 1.0 } });
+  noteSource(section, baroTemp);
+  noteSource(section, pressure);
+  if (!baroTemp.valid() && !pressure.valid())
+  {
+    section.summary = "Nothing in this log describes the environment.";
+    return;
+  }
+  if (baroTemp.valid())
+  {
+    addMetric(section, "Ground temperature", statsOf(baroTemp.v).mean, 1, "degC");
+  }
+  if (pressure.valid())
+  {
+    const Stats stats = statsOf(pressure.v);
+    addMetric(section, "Pressure (mean)", stats.mean / 100.0, 1, "hPa");
+    // Density altitude drives available thrust; a rough field elevation
+    // from the pressure is enough to flag a high-altitude site.
+    const double approxAltitude = 44330.0 * (1.0 - std::pow(stats.mean / 101325.0, 0.1903));
+    addMetric(section, "Pressure altitude", approxAltitude, 0, "m", "ISA, from mean pressure");
+  }
+  section.severity = Severity::Info;
+  section.summary = "Ambient conditions from the barometer.";
+}
+
+void analyzeGpsTrack(Context& ctx, Section& section)
+{
+  const Signal lat =
+      ctx.signal({ { "GPS[0]", "/Lat", 1.0 }, { "GPS", "/Lat", 1.0 }, { "vehicle_gps_position", "/lat", 1e-7 } });
+  const Signal lon =
+      ctx.signal({ { "GPS[0]", "/Lng", 1.0 }, { "GPS", "/Lng", 1.0 }, { "vehicle_gps_position", "/lon", 1e-7 } });
+  const Signal alt =
+      ctx.signal({ { "GPS[0]", "/Alt", 1.0 }, { "GPS", "/Alt", 1.0 }, { "vehicle_gps_position", "/alt", 1e-3 } });
+  // Same fix-quality filter the map uses: a receiver still searching
+  // reports positions hundreds of kilometres away, which would otherwise
+  // dominate both the distance flown and the plot's scale.
+  const Signal fix = ctx.signal({ { "GPS[0]", "/Status", 1.0 }, { "GPS", "/Status", 1.0 },
+                                  { "vehicle_gps_position", "/fix_type", 1.0 } });
+  noteSource(section, lat);
+  noteSource(section, lon);
+  if (!lat.valid() || !lon.valid())
+  {
+    section.summary = "No GPS position in this log.";
+    return;
+  }
+
+  const size_t count = std::min(lat.v.size(), lon.v.size());
+  const auto usable = [&](size_t i) {
+    if (std::abs(lat.v[i]) < 1e-9 && std::abs(lon.v[i]) < 1e-9)
+    {
+      return false;  // null island: an uninitialised receiver
+    }
+    return !fix.valid() || i >= fix.v.size() || fix.v[i] >= 3.0;
+  };
+  double distanceKm = 0.0;
+  double maxFromStart = 0.0;
+  size_t previous = SIZE_MAX;
+  size_t origin = SIZE_MAX;
+  for (size_t i = 0; i < count; ++i)
+  {
+    if (!usable(i))
+    {
+      continue;
+    }
+    if (origin == SIZE_MAX)
+    {
+      origin = i;
+    }
+    if (previous != SIZE_MAX)
+    {
+      // Equirectangular approximation - plenty for a flight-sized path.
+      const double meanLat = (lat.v[i] + lat.v[previous]) / 2.0 * PI / 180.0;
+      const double dLat = (lat.v[i] - lat.v[previous]) * PI / 180.0;
+      const double dLon = (lon.v[i] - lon.v[previous]) * PI / 180.0 * std::cos(meanLat);
+      distanceKm += 6371.0 * std::sqrt(dLat * dLat + dLon * dLon);
+    }
+    // Measured from the first fix, not the previous one.
+    {
+      const double meanLat = (lat.v[i] + lat.v[origin]) / 2.0 * PI / 180.0;
+      const double dLat = (lat.v[i] - lat.v[origin]) * PI / 180.0;
+      const double dLon = (lon.v[i] - lon.v[origin]) * PI / 180.0 * std::cos(meanLat);
+      maxFromStart = std::max(maxFromStart, 6371000.0 * std::sqrt(dLat * dLat + dLon * dLon));
+    }
+    previous = i;
+  }
+
+  addMetric(section, "Ground track", distanceKm, 3, "km");
+  addMetric(section, "Maximum distance from first fix", maxFromStart, 0, "m");
+  if (alt.valid())
+  {
+    const Stats stats = statsOf(ctx.inFlight(alt));
+    addMetric(section, "GPS altitude range", stats.max - stats.min, 1, "m");
+    addChart(section, "GPS altitude", "m", { seriesFrom("altitude", alt) });
+  }
+  section.severity = Severity::Info;
+  section.summary = QString("%1 km flown, %2 m from the start point.")
+                        .arg(distanceKm, 0, 'f', 2)
+                        .arg(maxFromStart, 0, 'f', 0);
+}
+}  // namespace loganalysis
