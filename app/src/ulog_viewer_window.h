@@ -79,6 +79,7 @@ private slots:
   void onParamSearchChanged(const QString& text);
   void onExportParamsClicked();
   void onExportReportClicked();
+  void onExportWordClicked();
 
 protected:
   // Counts clicks on the file-name label to reveal the hidden Properties
@@ -144,6 +145,7 @@ private:
   // HTML, which is also what gets printed to the PDF.
   QTextBrowser* _reportView;
   QPushButton* _exportReportButton;
+  QPushButton* _exportWordButton;
   QLabel* _reportSummaryLabel;
   loganalysis::Report _report;
 

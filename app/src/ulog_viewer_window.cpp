@@ -360,6 +360,11 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   _exportReportButton->setEnabled(false);
   connect(_exportReportButton, &QPushButton::clicked, this, &ULogViewerWindow::onExportReportClicked);
   analysisToolbar->addWidget(_exportReportButton);
+  _exportWordButton = new QPushButton("Export Word Report...", analysisTab);
+  _exportWordButton->setToolTip("Export the same report as an editable .docx document.");
+  _exportWordButton->setEnabled(false);
+  connect(_exportWordButton, &QPushButton::clicked, this, &ULogViewerWindow::onExportWordClicked);
+  analysisToolbar->addWidget(_exportWordButton);
   _reportSummaryLabel = new QLabel("No log loaded.", analysisTab);
   analysisToolbar->addWidget(_reportSummaryLabel, /*stretch=*/1);
   analysisLayout->addLayout(analysisToolbar);
@@ -481,6 +486,7 @@ void ULogViewerWindow::loadFile(const QString& path)
   _reportView->clear();
   _report = loganalysis::Report();
   _exportReportButton->setEnabled(false);
+  _exportWordButton->setEnabled(false);
   _reportSummaryLabel->setText("No log loaded.");
 
   // The format is decided by the file's magic bytes rather than its
@@ -1098,6 +1104,7 @@ void ULogViewerWindow::populateAnalysis()
   _report = loganalysis::analyse(*_parser, _logStartUsec, QFileInfo(_fileLabel->text()).fileName());
   loganalysis::fillDocument(*_reportView->document(), _report);
   _exportReportButton->setEnabled(true);
+  _exportWordButton->setEnabled(true);
   _reportSummaryLabel->setText(QString("Overall: %1  |  %2 critical, %3 warning, %4 ok, %5 without data")
                                     .arg(loganalysis::severityName(_report.overall))
                                     .arg(_report.criticalCount)
@@ -1123,6 +1130,30 @@ void ULogViewerWindow::onExportReportClicked()
   QApplication::setOverrideCursor(Qt::WaitCursor);
   QString error;
   const bool ok = loganalysis::writeReportPdf(_report, path, &error);
+  QApplication::restoreOverrideCursor();
+  if (!ok)
+  {
+    QMessageBox::warning(this, "Export Failed", error);
+  }
+}
+
+void ULogViewerWindow::onExportWordClicked()
+{
+  if (_report.sections.isEmpty())
+  {
+    return;
+  }
+  const QString suggested = QFileInfo(_fileLabel->text()).completeBaseName() + "_report.docx";
+  const QString path =
+      QFileDialog::getSaveFileName(this, "Export analysis report", suggested, "Word document (*.docx)");
+  if (path.isEmpty())
+  {
+    return;
+  }
+
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  QString error;
+  const bool ok = loganalysis::writeReportDocx(_report, path, &error);
   QApplication::restoreOverrideCursor();
   if (!ok)
   {

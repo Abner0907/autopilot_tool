@@ -20,4 +20,9 @@ void fillDocument(QTextDocument& document, const Report& report);
 // Renders the report to `path` as a paginated A4 PDF. Returns false (with
 // `error` set) if the file could not be written.
 bool writeReportPdf(const Report& report, const QString& path, QString* error);
+
+// Same report as an editable Word document (.docx), with the charts
+// embedded, so a reviewer can amend the wording and add their own
+// conclusions - sections 51 and 52 exist precisely for that.
+bool writeReportDocx(const Report& report, const QString& path, QString* error);
 }  // namespace loganalysis

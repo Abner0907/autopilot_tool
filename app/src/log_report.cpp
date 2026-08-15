@@ -8,6 +8,7 @@
 #include <QTextDocument>
 #include <QUrl>
 
+#include "docx_writer.h"
 #include "log_report_charts.h"
 
 namespace loganalysis
@@ -269,5 +270,196 @@ bool writeReportPdf(const Report& report, const QString& path, QString* error)
     return false;
   }
   return true;
+}
+bool writeReportDocx(const Report& report, const QString& path, QString* error)
+{
+  DocxWriter docx;
+
+  const auto severityRun = [](Severity severity) {
+    DocxWriter::Run run;
+    run.text = severityName(severity);
+    run.bold = true;
+    run.colour = severityColour(severity).mid(1).toUpper();  // "#c0392b" -> "C0392B"
+    return run;
+  };
+
+  // --- cover ---------------------------------------------------------
+  docx.addHeading("Flight Log Analysis Report", 0);
+  docx.addParagraph(report.fileName, 20, "607D8B");
+
+  QVector<DocxWriter::Row> cover;
+  const auto coverRow = [&cover](const QString& name, const QString& value) {
+    if (!value.isEmpty())
+    {
+      cover.append(DocxWriter::Row{ { name, true, QString(), "ECEFF1" }, { value } });
+    }
+  };
+  coverRow("Generated", report.generated);
+  coverRow("Log format", report.logFormat);
+  coverRow("Duration", QString::number(report.durationSec, 'f', 1) + " s");
+  coverRow("Vehicle", report.vehicle);
+  coverRow("Firmware", report.firmware);
+  cover.append(DocxWriter::Row{ { "Overall", true, QString(), "ECEFF1" },
+                                { severityName(report.overall), true, severityColour(report.overall).mid(1).toUpper() } });
+  cover.append(DocxWriter::Row{ { "Sections", true, QString(), "ECEFF1" },
+                                { QString("%1 critical, %2 warning, %3 ok, %4 without data")
+                                      .arg(report.criticalCount)
+                                      .arg(report.warningCount)
+                                      .arg(report.okCount)
+                                      .arg(report.noDataCount) } });
+  docx.addTable(cover, { 28, 72}, /*headerRow=*/false);
+
+  // --- summary -------------------------------------------------------
+  docx.addHeading("Summary", 1);
+  bool anySerious = false;
+  for (const Finding& finding : report.findings)
+  {
+    if (finding.severity != Severity::Warning && finding.severity != Severity::Critical)
+    {
+      continue;
+    }
+    anySerious = true;
+
+    DocxWriter::Run title;
+    title.text = finding.title + "   ";
+    title.bold = true;
+    DocxWriter::Run section;
+    section.text = QString("   section %1").arg(finding.section);
+    section.colour = "78909C";
+    docx.addParagraph({ title, severityRun(finding.severity), section }, DocxWriter::Align::Left, "F5F6F8");
+    docx.addParagraph({ { finding.detail } }, DocxWriter::Align::Left, "F5F6F8");
+    if (!finding.evidence.isEmpty())
+    {
+      docx.addParagraph({ { "Evidence: ", false, true, "546E7A", 18 }, { finding.evidence, false, false, "546E7A", 18 } },
+                        DocxWriter::Align::Left, "F5F6F8");
+    }
+    if (!finding.related.isEmpty())
+    {
+      docx.addParagraph(
+          { { "Related: ", false, true, "546E7A", 18 }, { finding.related.join(", "), false, false, "546E7A", 18 } },
+          DocxWriter::Align::Left, "F5F6F8");
+    }
+    if (!finding.recommendation.isEmpty())
+    {
+      docx.addParagraph({ { "Recommendation: ", false, true, "546E7A", 18 },
+                          { finding.recommendation, false, false, "546E7A", 18 } },
+                        DocxWriter::Align::Left, "F5F6F8");
+    }
+    docx.addSpacer();
+  }
+  if (!anySerious)
+  {
+    docx.addParagraph("No warnings or critical findings.");
+  }
+
+  // --- contents ------------------------------------------------------
+  docx.addHeading("Contents", 1);
+  QVector<DocxWriter::Row> contents;
+  contents.append(DocxWriter::Row{ { "#" }, { "Section" }, { "Status" }, { "Summary" } });
+  for (const Section& section : report.sections)
+  {
+    contents.append(DocxWriter::Row{ { QString::number(section.number) },
+                                      { section.title },
+                                      { severityName(section.severity), true,
+                                        severityColour(section.severity).mid(1).toUpper() },
+                                      { section.summary } });
+  }
+  docx.addTable(contents, { 6, 26, 14, 54 });
+
+  // --- sections ------------------------------------------------------
+  for (const Section& section : report.sections)
+  {
+    DocxWriter::Run heading;
+    heading.text = QString("%1. %2   ").arg(section.number).arg(section.title);
+    heading.bold = true;
+    heading.halfPoints = 24;
+    heading.colour = "1F3864";
+    DocxWriter::Run status = severityRun(section.severity);
+    status.halfPoints = 20;
+    docx.addHeadingRuns({ heading, status }, 2);
+
+    if (!section.summary.isEmpty())
+    {
+      docx.addParagraph(section.summary);
+    }
+    if (!section.sources.isEmpty())
+    {
+      docx.addParagraph("Source: " + section.sources.join(", "), 18, "78909C");
+    }
+
+    if (!section.metrics.isEmpty())
+    {
+      QVector<DocxWriter::Row> table;
+      table.append(DocxWriter::Row{ { "Metric" }, { "Value" }, { "Note" } });
+      for (const Metric& metric : section.metrics)
+      {
+        table.append(DocxWriter::Row{ { metric.name },
+                                      { (metric.value + " " + metric.unit).trimmed() },
+                                      { metric.note, false, "607D8B" } });
+      }
+      docx.addTable(table, { 40, 20, 40 });
+    }
+
+    for (const Finding& finding : section.findings)
+    {
+      DocxWriter::Run title;
+      title.text = finding.title + "   ";
+      title.bold = true;
+      docx.addParagraph({ title, severityRun(finding.severity) }, DocxWriter::Align::Left, "F5F6F8");
+      docx.addParagraph({ { finding.detail } }, DocxWriter::Align::Left, "F5F6F8");
+      if (!finding.evidence.isEmpty())
+      {
+        docx.addParagraph({ { "Evidence: ", false, true, "546E7A", 18 },
+                            { finding.evidence, false, false, "546E7A", 18 } },
+                          DocxWriter::Align::Left, "F5F6F8");
+      }
+      if (!finding.recommendation.isEmpty())
+      {
+        docx.addParagraph({ { "Recommendation: ", false, true, "546E7A", 18 },
+                            { finding.recommendation, false, false, "546E7A", 18 } },
+                          DocxWriter::Align::Left, "F5F6F8");
+      }
+      docx.addSpacer();
+    }
+
+    for (const Chart& chart : section.charts)
+    {
+      docx.addImage(renderChart(chart), 6.0);
+    }
+  }
+
+  // --- matrix appendix -------------------------------------------------
+  docx.addHeading("Appendix: analysis matrix", 1);
+  docx.addParagraph("Every check in this report, in the form it was designed: from the raw data through a derived "
+                    "metric and a detection rule to a conclusion, with the components each result implicates.");
+  QVector<DocxWriter::Row> matrix;
+  matrix.append(DocxWriter::Row{ { "Information" },
+                                  { "Raw data" },
+                                  { "Derived metric" },
+                                  { "Detection" },
+                                  { "Related" },
+                                  { "Conclusion" },
+                                  { "Outcome" } });
+  for (const Section& section : report.sections)
+  {
+    for (const MatrixRow& row : section.matrix)
+    {
+      matrix.append(DocxWriter::Row{ { row.information },
+                                      { row.rawData },
+                                      { row.derivedMetric },
+                                      { row.detection },
+                                      { row.related },
+                                      { row.conclusion },
+                                      { severityName(row.outcome), true,
+                                        severityColour(row.outcome).mid(1).toUpper() } });
+    }
+  }
+  docx.addTable(matrix, { 11, 18, 17, 15, 14, 16, 9 });
+
+  docx.addParagraph("Generated by Autopilot Tools. Thresholds are general guidance, not airframe-specific limits: "
+                    "read the evidence, not just the verdict.",
+                    18, "90A4AE");
+
+  return docx.save(path, error);
 }
 }  // namespace loganalysis
