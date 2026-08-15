@@ -9,6 +9,7 @@
 #include "dataflash_parser.h"
 #include "log_source.h"
 #include "ulog_parser.h"
+#include "ulog_replay_track.h"
 #include "ulog_plot_widget.h"
 #include "ulog_map_widget.h"
 
@@ -18,6 +19,7 @@ class QLineEdit;
 class QPushButton;
 class ULogPlotGrid;
 class ULogPlotTabs;
+class ULogReplayPanel;
 class QComboBox;
 class QTabWidget;
 
@@ -127,6 +129,11 @@ private:
   ULogMapWidget* _map;
   QComboBox* _mapSourceCombo;
   QLabel* _trackInfoLabel;
+
+  // Replay tab, and the flight state it plays back. The track is built
+  // once per file and is also what the Trajectory map draws.
+  ULogReplayPanel* _replayPanel;
+  ULogReplayTrack _replayTrack;
 
   // Either a ULogParser (.ulg) or a DataflashParser (.bin), picked from
   // the file's magic bytes in loadFile().

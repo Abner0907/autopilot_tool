@@ -1,0 +1,84 @@
+#pragma once
+
+#include <QElapsedTimer>
+#include <QWidget>
+
+class QCheckBox;
+class QComboBox;
+class QLabel;
+class QPushButton;
+class QSlider;
+class QTimer;
+
+class ULogAttitudeWidget;
+class ULogMapWidget;
+class ULogReplayTrack;
+class ULogStickWidget;
+
+// Replay tab: the flight played back over the map, with the vehicle's
+// attitude and RC sticks alongside it.
+//
+// Modeled on flight_review's 3D view (app/plot_app/templates/3d.html): the
+// track is drawn on the map with the model moving along it, the sticks sit
+// in the bottom-right corner, and a transport bar underneath scrubs time
+// and sets the playback speed (0.25x .. 10x). The rendering is plain
+// QPainter rather than Cesium in a web view, matching the way the rest of
+// this app draws its map and plots.
+class ULogReplayPanel : public QWidget
+{
+  Q_OBJECT
+public:
+  explicit ULogReplayPanel(QWidget* parent = nullptr);
+
+  // The track is owned by the caller and must outlive the panel's use of
+  // it; pass nullptr to clear.
+  void setTrack(const ULogReplayTrack* track);
+
+signals:
+  // Current replay position, in seconds since the start of the log - the
+  // same axis the plots use.
+  void timeChanged(double seconds);
+
+protected:
+  // Keeps the overlays pinned to the map's corners as it resizes.
+  bool eventFilter(QObject* watched, QEvent* event) override;
+
+private slots:
+  void onPlayPause();
+  void onTick();
+  void onSliderMoved(int valueMs);
+  void onSpeedChanged(int index);
+  void onMapSourceChanged(int index);
+
+private:
+  void setPlaying(bool playing);
+  void setTime(double seconds);
+  void refreshState();
+  void layoutOverlays();
+  void updateSummary();
+
+  const ULogReplayTrack* _track = nullptr;
+
+  ULogMapWidget* _map;
+  ULogAttitudeWidget* _attitude;
+  ULogStickWidget* _leftStick;   // throttle / yaw
+  ULogStickWidget* _rightStick;  // pitch / roll
+  QLabel* _modeLabel;            // flight mode in force, under the sticks
+
+  QComboBox* _mapSourceCombo;
+  QCheckBox* _followCheck;
+  QSlider* _modelSizeSlider;
+  QLabel* _summaryLabel;
+
+  QPushButton* _playButton;
+  QPushButton* _restartButton;
+  QSlider* _timeSlider;
+  QLabel* _timeLabel;
+  QComboBox* _speedCombo;
+
+  QTimer* _timer;
+  QElapsedTimer _wallClock;
+  bool _playing = false;
+  double _time = 0.0;   // seconds into the log
+  double _speed = 1.0;  // playback rate
+};

@@ -4,6 +4,7 @@
 #include "ulog_plot_grid.h"
 #include "ulog_plot_tabs.h"
 #include "ulog_map_widget.h"
+#include "ulog_replay_panel.h"
 #include "math_constants.h"
 
 #include <QVBoxLayout>
@@ -333,6 +334,21 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   mapLayout->addWidget(_map, /*stretch=*/1);
   tabs->addTab(mapTab, "Trajectory");
 
+  // --- Replay tab ---------------------------------------------------
+  _replayPanel = new ULogReplayPanel(tabs);
+  // Scrubbing the replay drags the plots' shared time tracker with it, so
+  // the curves read out the same instant the model is showing.
+  connect(_replayPanel, &ULogReplayPanel::timeChanged, this, [this](double seconds) {
+    if (auto* grid = _plotTabs->currentGrid())
+    {
+      for (ULogPlotWidget* plot : grid->plots())
+      {
+        plot->setTrackerTime(seconds, true);
+      }
+    }
+  });
+  tabs->addTab(_replayPanel, "Replay");
+
   // --- Info tab -----------------------------------------------------
   auto* infoTab = new QWidget(tabs);
   auto* infoTabLayout = new QVBoxLayout(infoTab);
@@ -440,6 +456,8 @@ void ULogViewerWindow::loadFile(const QString& path)
   _logTable->setRowCount(0);
   _map->clearTrack();
   _trackInfoLabel->setText("No GPS track loaded.");
+  _replayPanel->setTrack(nullptr);
+  _replayTrack.clear();
 
   // The format is decided by the file's magic bytes rather than its
   // extension - ArduPilot logs come off the SD card as .BIN, but also as
@@ -490,6 +508,11 @@ void ULogViewerWindow::loadFile(const QString& path)
       haveStart = true;
     }
   }
+
+  // Built before the tabs are populated: the Trajectory map draws the
+  // fixes it collects, and the Replay tab plays them back.
+  _replayTrack.build(*_parser, _logStartUsec);
+  _replayPanel->setTrack(&_replayTrack);
 
   _fileLabel->setText(QFileInfo(path).fileName());
   populateCurveTree();
@@ -1047,95 +1070,18 @@ void ULogViewerWindow::populateTrajectory()
     return;
   }
 
-  // The two formats name the GPS topic and its columns differently, and
-  // log position in different units: PX4 stores raw int32 (1e-7 deg, mm),
-  // while DataflashParser already scales GPS.Lat/Lng to degrees and
-  // GPS.Alt to metres via the format-char multipliers.
-  struct GpsLayout
-  {
-    const char* topic;
-    const char* lat;
-    const char* lon;
-    const char* alt;
-    const char* fix;
-    double latLonScale;
-    double altScale;
-  };
-  static const GpsLayout kLayouts[] = {
-    { "vehicle_gps_position", "/lat", "/lon", "/alt", "/fix_type", 1e-7, 1e-3 },
-    { "GPS[0]", "/Lat", "/Lng", "/Alt", "/Status", 1.0, 1.0 },
-    { "GPS", "/Lat", "/Lng", "/Alt", "/Status", 1.0, 1.0 },
-  };
-
-  const GpsLayout* layout = nullptr;
-  auto tsIt = _parser->timeseries().end();
-  for (const GpsLayout& candidate : kLayouts)
-  {
-    tsIt = _parser->timeseries().find(candidate.topic);
-    if (tsIt != _parser->timeseries().end())
-    {
-      layout = &candidate;
-      break;
-    }
-  }
-  if (!layout)
-  {
-    _trackInfoLabel->setText("This log has no GPS topic.");
-    return;
-  }
-  const LogSource::Timeseries& ts = tsIt->second;
-
-  const std::vector<double>* lat = nullptr;
-  const std::vector<double>* lon = nullptr;
-  const std::vector<double>* alt = nullptr;
-  const std::vector<double>* fix = nullptr;
-  for (const auto& column : ts.data)
-  {
-    if (column.first == layout->lat) lat = &column.second;
-    else if (column.first == layout->lon) lon = &column.second;
-    else if (column.first == layout->alt) alt = &column.second;
-    else if (column.first == layout->fix) fix = &column.second;
-  }
-  if (!lat || !lon || !fix)
-  {
-    _trackInfoLabel->setText(QString("%1 is missing its lat/lon/fix columns.").arg(layout->topic));
-    return;
-  }
-
-  QVector<ULogGpsFix> track;
-  size_t count = std::min({ lat->size(), lon->size(), fix->size(), ts.timestamps.size() });
-  track.reserve(static_cast<int>(count));
-
-  int rejected = 0;
-  for (size_t i = 0; i < count; ++i)
-  {
-    // >= 3 is a 3D fix in both PX4's fix_type and ArduPilot's GPS.Status;
-    // 0-2 (no fix / dead reckoning / 2D) have no trustworthy position to
-    // draw.
-    if ((*fix)[i] < 3.0)
-    {
-      ++rejected;
-      continue;
-    }
-    ULogGpsFix f;
-    f.lat = (*lat)[i] * layout->latLonScale;
-    f.lon = (*lon)[i] * layout->latLonScale;
-    f.altMeters = (alt && i < alt->size()) ? (*alt)[i] * layout->altScale : 0.0;
-    f.timeSec = (static_cast<double>(ts.timestamps[i]) - _logStartUsec) / 1e6;
-
-    // A "valid" fix at exactly 0/0 is the null island artefact of an
-    // uninitialised receiver, not a real position.
-    if (std::abs(f.lat) < 1e-9 && std::abs(f.lon) < 1e-9)
-    {
-      ++rejected;
-      continue;
-    }
-    track.append(f);
-  }
+  // Both the map and the replay draw the same fixes, so the per-format
+  // GPS topic handling lives in ULogReplayTrack and is done once per file.
+  const QVector<ULogGpsFix>& track = _replayTrack.fixes();
+  const int rejected = _replayTrack.rejectedFixes();
 
   if (track.isEmpty())
   {
-    _trackInfoLabel->setText(QString("No 3D fixes in this log (%1 samples, all below fix_type 3).").arg(count));
+    _trackInfoLabel->setText(_replayTrack.positionTopic().isEmpty()
+                                  ? QString("This log has no GPS topic.")
+                                  : QString("No 3D fixes in %1 (%2 samples rejected).")
+                                        .arg(_replayTrack.positionTopic())
+                                        .arg(rejected));
     return;
   }
 

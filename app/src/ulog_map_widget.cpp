@@ -172,6 +172,39 @@ void ULogMapWidget::clearTrack()
   _track.clear();
   _projected.clear();
   _projectedValid = false;
+  _vehicleVisible = false;
+  update();
+}
+
+void ULogMapWidget::setVehicle(double lat, double lon, double yawDeg, bool visible)
+{
+  _vehicle.lat = lat;
+  _vehicle.lon = lon;
+  _vehicleYawDeg = yawDeg;
+  _vehicleVisible = visible;
+
+  if (visible && _followVehicle)
+  {
+    _centerTile = projected(_vehicle, _zoom);
+    _hasCenter = true;
+  }
+  update();
+}
+
+void ULogMapWidget::setVehicleIconSize(int pixels)
+{
+  _vehicleIconSize = std::max(8, std::min(120, pixels));
+  update();
+}
+
+void ULogMapWidget::setFollowVehicle(bool follow)
+{
+  _followVehicle = follow;
+  if (follow && _vehicleVisible)
+  {
+    _centerTile = projected(_vehicle, _zoom);
+    _hasCenter = true;
+  }
   update();
 }
 
@@ -393,6 +426,53 @@ void ULogMapWidget::paintEvent(QPaintEvent*)
       painter.setBrush(QColor(0xc9, 0x2b, 0x2b));
       painter.drawEllipse(path.last(), 6.0, 6.0);
     }
+  }
+
+  // Replay marker.
+  if (_vehicleVisible)
+  {
+    const QPointF tile = projected(_vehicle, _zoom);
+    const QPointF pos(origin.x() + tile.x() * kTileSize, origin.y() + tile.y() * kTileSize);
+
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.translate(pos);
+    painter.rotate(_vehicleYawDeg);  // 0 = north = up on a web-Mercator map
+
+    const double span = _vehicleIconSize / 2.0;
+    const double arm = span * 0.72;   // motor offset on each axis
+    const double rotor = span * 0.30;
+
+    // Halo, so the silhouette stays visible over dark satellite imagery.
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(0, 0, 0, 55));
+    painter.drawEllipse(QPointF(0, 0), span * 1.05, span * 1.05);
+
+    painter.setPen(QPen(QColor(0, 0, 0, 200), 3.0, Qt::SolidLine, Qt::RoundCap));
+    for (int i = 0; i < 4; ++i)
+    {
+      const double dx = (i == 0 || i == 1) ? arm : -arm;
+      const double dy = (i == 0 || i == 3) ? -arm : arm;
+      painter.drawLine(QPointF(0, 0), QPointF(dx, dy));
+    }
+    painter.setPen(QPen(QColor(0xff, 0xff, 0xff), 1.6, Qt::SolidLine, Qt::RoundCap));
+    for (int i = 0; i < 4; ++i)
+    {
+      const double dx = (i == 0 || i == 1) ? arm : -arm;
+      const double dy = (i == 0 || i == 3) ? -arm : arm;
+      const bool front = (dy < 0);
+      painter.setBrush(front ? QColor(0xff, 0x8a, 0x3d) : QColor(0xd8, 0xdc, 0xe4));
+      painter.drawLine(QPointF(0, 0), QPointF(dx, dy));
+      painter.drawEllipse(QPointF(dx, dy), rotor, rotor);
+    }
+
+    // Nose arrow.
+    painter.setPen(QPen(QColor(0, 0, 0, 200), 1.0));
+    painter.setBrush(QColor(0xff, 0x8a, 0x3d));
+    QPolygonF nose;
+    nose << QPointF(0, -span * 1.05) << QPointF(-span * 0.24, -span * 0.45) << QPointF(span * 0.24, -span * 0.45);
+    painter.drawPolygon(nose);
+    painter.restore();
   }
 
   // Scale/─attribution strip.

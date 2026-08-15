@@ -53,6 +53,14 @@ public:
   // Frames the whole track (or does nothing if there isn't one).
   void zoomToTrack();
 
+  // Replay marker: a top-down quadcopter silhouette drawn at `lat`/`lon`
+  // and rotated to `yawDeg` (0 = north, clockwise). With following on,
+  // the view re-centres on it as it moves.
+  void setVehicle(double lat, double lon, double yawDeg, bool visible);
+  void setVehicleIconSize(int pixels);
+  void setFollowVehicle(bool follow);
+  bool followVehicle() const { return _followVehicle; }
+
   // Google serves WGS-84 tiles, AMap serves GCJ-02 ("Mars coordinates")
   // ones. PX4 logs WGS-84, so a track drawn straight onto AMap tiles sits
   // a few hundred metres off inside China unless it is shifted first.
@@ -98,6 +106,12 @@ private:
   int _zoom = 16;
   QPointF _centerTile;  // view centre, in tile coordinates at _zoom
   bool _hasCenter = false;
+
+  ULogGpsFix _vehicle;
+  double _vehicleYawDeg = 0.0;
+  bool _vehicleVisible = false;
+  int _vehicleIconSize = 30;  // wingtip-to-wingtip, in pixels
+  bool _followVehicle = false;
 
   bool _panning = false;
   QPoint _panStart;
