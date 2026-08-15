@@ -1,5 +1,7 @@
 #include "ulog_replay_overlays.h"
 
+#include "math_constants.h"
+
 #include <QPainter>
 #include <QLinearGradient>
 #include <QPainterPath>
@@ -178,7 +180,7 @@ void buildModel(const Camera& camera, double rollRad, double pitchRad, double ya
     constexpr int kSegments = 20;
     for (int i = 0; i < kSegments; ++i)
     {
-      const double a = 2.0 * M_PI * i / kSegments;
+      const double a = 2.0 * PI * i / kSegments;
       double depth = 0.0;
       disc.polygon << toScreen({ m.x + kRotor * std::cos(a), m.y + kRotor * std::sin(a), kDeck - 0.06 }, &depth);
       depthSum += depth;

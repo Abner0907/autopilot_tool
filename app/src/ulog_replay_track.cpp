@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 
 namespace
 {
@@ -349,7 +350,7 @@ bool ULogReplayTrack::buildSticks(const LogSource& log, double logStartUsec)
 
     // Throttle is 0..1 in older logs and -1..1 in newer ones; the only
     // reliable tell is whether it ever goes negative.
-    const bool bipolarThrottle = std::any_of(throttle->begin(), throttle->begin() + static_cast<long>(count),
+    const bool bipolarThrottle = std::any_of(throttle->begin(), throttle->begin() + static_cast<std::ptrdiff_t>(count),
                                              [](double v) { return v < -0.05; });
 
     _sticksTopic = layout.topic;

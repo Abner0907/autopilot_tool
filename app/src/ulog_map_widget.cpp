@@ -387,7 +387,7 @@ void ULogMapWidget::paintEvent(QPaintEvent*)
   {
     info += QString("  |  3D tilt %1%2  |  alt x%3")
                 .arg(_tiltDeg, 0, 'f', 0)
-                .arg(QChar(0xB0))
+                .arg(QChar(ushort(0x00B0)))
                 .arg(_altScale, 0, 'f', 1);
     if (!_track.isEmpty())
     {
@@ -623,7 +623,7 @@ QPolygonF expandQuad(const QPolygonF& quad, double pixels)
   {
     centre += p;
   }
-  centre /= quad.size();
+  centre /= static_cast<double>(quad.size());
 
   QPolygonF out;
   for (const QPointF& p : quad)
@@ -803,7 +803,7 @@ void ULogMapWidget::paintTilted(QPainter& painter)
 
     // Every ~2 s of flight is enough to read the profile without turning
     // the view into a solid curtain.
-    const int postStep = std::max(1, _projected.size() / 120);
+    const int postStep = std::max(1, static_cast<int>(_projected.size() / 120));
     painter.setPen(QPen(QColor(0xff, 0xff, 0xff, 45), 1.0));
     for (int i = 0; i < air.size(); i += postStep)
     {
