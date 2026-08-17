@@ -102,6 +102,19 @@ struct Chart
   bool equalAxes = false;
 };
 
+// One entry of the flight/event timeline. Analyzers push these as they
+// find them; the report presents the flight ones (arm, takeoff, mode
+// changes, land) and the event ones (errors, failsafes, messages) as two
+// chronological tables.
+struct TimelineEntry
+{
+  double timeSec = 0.0;
+  bool isEvent = false;  // false = flight phase/mode, true = event/error
+  QString label;
+  QString detail;
+  Severity severity = Severity::Info;
+};
+
 struct Section
 {
   int number = 0;
@@ -113,6 +126,17 @@ struct Section
   QVector<Finding> findings;
   QVector<MatrixRow> matrix;
   QVector<Chart> charts;
+  QVector<TimelineEntry> timeline;
+};
+
+// The report's top-level structure. Sections stay individually numbered
+// (they are the unit of analysis), but they are presented grouped into
+// chapters, which is how a reader works through a report.
+struct Chapter
+{
+  int number = 0;
+  QString title;
+  QVector<int> sections;  // section numbers, in the order they appear
 };
 
 struct Report
@@ -125,7 +149,13 @@ struct Report
   double durationSec = 0.0;
 
   QVector<Section> sections;
+  QVector<Chapter> chapters;
   QVector<Finding> findings;  // every finding, worst first
+  QVector<TimelineEntry> timeline;  // every entry, in time order
+  // The ground track, lifted to the front of the report: the first thing
+  // a reader wants is where the aircraft actually went.
+  Chart headlineChart;
+  bool hasHeadlineChart = false;
   Severity overall = Severity::NoData;
   int criticalCount = 0;
   int warningCount = 0;
@@ -176,6 +206,12 @@ public:
 
   const LogSource& log() const { return _log; }
   double duration() const { return _duration; }
+  // Log timestamps are absolute microseconds; everything the report shows
+  // is seconds from the start of the log.
+  double toRelative(uint64_t timestampUsec) const
+  {
+    return (static_cast<double>(timestampUsec) - _logStartUsec) / 1e6;
+  }
   bool isDataflash() const { return _dataflash; }
 
   // First candidate that exists in this log, or an invalid Signal.

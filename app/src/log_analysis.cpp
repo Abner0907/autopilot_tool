@@ -3,6 +3,7 @@
 #include <QDateTime>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 #include "log_analyzers.h"
@@ -121,16 +122,74 @@ Context::Context(const LogSource& log, double logStartUsec) : _log(log), _logSta
   _flightEnd = 0.0;
 }
 
+namespace
+{
+// ArduPilot logs a message as "BAT" when its format declares no instance
+// field and as "BAT[0]" when it does, and which one a log carries depends
+// on the firmware version - the FMTU '#' unit marker arrived long after
+// the messages themselves. Every instanced message is affected (BAT, IMU,
+// MAG, BARO, GPS, VIBE, ESC, XKF*, ...), so the fallback belongs here
+// rather than in each analyzer's candidate list.
+std::map<std::string, LogSource::Timeseries>::const_iterator findTopic(
+    const std::map<std::string, LogSource::Timeseries>& topics, const std::string& name)
+{
+  auto it = topics.find(name);
+  if (it != topics.end())
+  {
+    return it;
+  }
+  // Only the *first* instance is interchangeable with the un-instanced
+  // name: "BAT[0]" and "BAT" are the same pack, but "BAT[1]" is a second
+  // one and must not fall back to the first, or every instance in a loop
+  // resolves to the same topic.
+  const auto baseIfFirstInstance = [](const std::string& text, char opener) -> std::string {
+    const size_t at = opener == '[' ? text.find('[') : text.rfind('.');
+    if (at == std::string::npos || at + 1 >= text.size())
+    {
+      return std::string();
+    }
+    size_t digits = at + 1;
+    int value = 0;
+    while (digits < text.size() && std::isdigit(static_cast<unsigned char>(text[digits])))
+    {
+      value = value * 10 + (text[digits] - '0');
+      ++digits;
+    }
+    const bool consumed = opener == '[' ? (digits < text.size() && text[digits] == ']' && digits + 1 == text.size())
+                                        : digits == text.size();
+    if (digits == at + 1 || !consumed || value != 0)
+    {
+      return std::string();
+    }
+    return text.substr(0, at);
+  };
+
+  // "BAT[0]" or "battery_status.00" asked for, plain "BAT" logged.
+  for (char opener : { '[', '.' })
+  {
+    const std::string base = baseIfFirstInstance(name, opener);
+    if (!base.empty())
+    {
+      return topics.find(base);
+    }
+  }
+
+  // "BAT" asked for, only "BAT[0]" or "battery_status.00" logged.
+  const auto instanced = topics.find(name + "[0]");
+  return instanced != topics.end() ? instanced : topics.find(name + ".00");
+}
+}  // namespace
+
 bool Context::hasTopic(const char* topic) const
 {
-  return _log.timeseries().count(topic) > 0;
+  return findTopic(_log.timeseries(), topic) != _log.timeseries().end();
 }
 
 Signal Context::signal(std::initializer_list<SignalRef> candidates) const
 {
   for (const SignalRef& ref : candidates)
   {
-    const auto it = _log.timeseries().find(ref.topic);
+    const auto it = findTopic(_log.timeseries(), ref.topic);
     if (it == _log.timeseries().end())
     {
       continue;
@@ -151,7 +210,8 @@ Signal Context::signal(std::initializer_list<SignalRef> candidates) const
         signal.t.push_back((static_cast<double>(it->second.timestamps[i]) - _logStartUsec) / 1e6);
         signal.v.push_back(column.second[i] * ref.scale);
       }
-      signal.source = QString::fromStdString(ref.topic) + QString::fromStdString(ref.column);
+      // Name the topic that was actually read, not the one asked for.
+      signal.source = QString::fromStdString(it->first) + QString::fromStdString(ref.column);
       return signal;
     }
   }
@@ -272,6 +332,41 @@ const SectionSpec kSections[] = {
   { 50, "Evidence", nullptr },      // synthesised below
   { 51, "Human Diagnosis", nullptr },
   { 52, "Historical Comparison", nullptr },
+};
+
+// How the report is presented. Sections keep their own numbering (they
+// are the unit of analysis and the matrix refers to them), but a reader
+// works through a report chapter by chapter.
+struct ChapterSpec
+{
+  int number;
+  const char* title;
+  std::initializer_list<int> sections;
+};
+
+const std::initializer_list<ChapterSpec> kChapters = {
+  { 0, "Flight Trajectory", {} },   // the headline ground track
+  { 1, "Executive Summary", {} },   // rendered from the findings
+  { 2, "Aircraft Configuration", { 1, 2 } },
+  { 3, "Firmware Information", { 3 } },
+  { 4, "Log Integrity Assessment", { 4 } },
+  { 5, "Flight Timeline", {} },     // rendered from the timeline
+  { 6, "Flight Phase Analysis", { 5, 6, 7 } },
+  { 7, "Navigation Performance", { 8, 9, 10, 44, 40, 41, 42 } },
+  { 8, "Sensor Health", { 13, 14, 15, 16, 17, 18, 19, 43 } },
+  { 9, "State Estimation (EKF)", { 20 } },
+  { 10, "Flight Control Performance", { 11, 12, 21, 22, 23, 24 } },
+  { 11, "Actuator & Propulsion", { 25, 26, 27 } },
+  { 12, "Power System", { 28, 29 } },
+  { 13, "Communication System", { 30, 31, 32 } },
+  { 14, "Flight Computer Health", { 33, 34, 35, 36 } },
+  { 15, "Event Timeline", { 37, 38 } },
+  { 16, "Anomaly Detection", { 45 } },
+  { 17, "Failure Analysis", { 46 } },
+  { 18, "Root Cause Analysis", { 47 } },
+  { 19, "Risk Assessment", { 48 } },
+  { 20, "Corrective Action", { 49 } },
+  { 21, "Appendix", { 39, 50, 51, 52 } },
 };
 
 int rankOf(Severity severity)
@@ -533,6 +628,39 @@ Report analyse(const LogSource& log, double logStartUsec, const QString& fileNam
                     [](const Finding& a, const Finding& b) { return rankOf(a.severity) < rankOf(b.severity); });
 
   synthesise(report);
+
+  // Chapters, and the timeline the two timeline chapters read from.
+  for (const ChapterSpec& spec : kChapters)
+  {
+    Chapter chapter;
+    chapter.number = spec.number;
+    chapter.title = spec.title;
+    for (int number : spec.sections)
+    {
+      chapter.sections.append(number);
+    }
+    report.chapters.append(chapter);
+  }
+
+  for (const Section& section : report.sections)
+  {
+    for (const TimelineEntry& entry : section.timeline)
+    {
+      report.timeline.append(entry);
+    }
+    // The ground track leads the report; it is drawn by the GPS Track
+    // analyzer, which marks it with equalAxes.
+    for (const Chart& chart : section.charts)
+    {
+      if (chart.equalAxes && !report.hasHeadlineChart)
+      {
+        report.headlineChart = chart;
+        report.hasHeadlineChart = true;
+      }
+    }
+  }
+  std::stable_sort(report.timeline.begin(), report.timeline.end(),
+                    [](const TimelineEntry& a, const TimelineEntry& b) { return a.timeSec < b.timeSec; });
 
   for (const Section& section : report.sections)
   {

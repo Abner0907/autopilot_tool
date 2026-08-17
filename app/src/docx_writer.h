@@ -32,8 +32,9 @@ public:
   {
     QString text;
     bool bold = false;
-    QString colour;   // text colour, "RRGGBB"
-    QString shading;  // cell background, "RRGGBB"
+    QString colour;       // text colour, "RRGGBB"
+    QString shading;      // cell background, "RRGGBB"
+    int halfPoints = 18;  // 18 = 9 pt
   };
 
   using Row = QVector<Cell>;

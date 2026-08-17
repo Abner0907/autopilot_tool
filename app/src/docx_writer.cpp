@@ -286,7 +286,7 @@ void DocxWriter::addTable(const QVector<Row>& rows, const QVector<int>& widths, 
       run.text = cell.text;
       run.bold = cell.bold || (headerRow && r == 0);
       run.colour = cell.colour;
-      run.halfPoints = 18;
+      run.halfPoints = cell.halfPoints;
       table += QString("<w:tc><w:tcPr>%1</w:tcPr><w:p><w:pPr><w:spacing w:after=\"0\"/></w:pPr>%2</w:p></w:tc>")
                     .arg(cellProperties)
                     .arg(runXml(run));
