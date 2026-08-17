@@ -11,6 +11,7 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QSplitter>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QHeaderView>
@@ -384,13 +385,10 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   _reportView->setOpenExternalLinks(false);
   analysisLayout->addWidget(_reportView, /*stretch=*/1);
 
-  // Clicks anywhere in the Replay tab count towards the unlock gesture,
-  // so the filter goes on the panel and everything inside it.
-  _replayPanel->installEventFilter(this);
-  for (QWidget* child : _replayPanel->findChildren<QWidget*>())
-  {
-    child->installEventFilter(this);
-  }
+  // The unlock gesture is on the "Replay" tab label itself, so the filter
+  // goes on the tab bar - clicks inside the tab's contents (the map, the
+  // transport bar) are ordinary interaction and must not count.
+  tabs->tabBar()->installEventFilter(this);
 
   // --- Info tab -----------------------------------------------------
   auto* infoTab = new QWidget(tabs);
@@ -950,8 +948,9 @@ void ULogViewerWindow::populateInfo()
 //  - Properties, once the file-name label of a loaded log has been
 //    clicked kPropertiesUnlockClicks times (counted only while a file is
 //    loaded, and restarted with every new file);
-//  - Analysis, once the Replay tab has been clicked kAnalysisUnlockClicks
-//    times in a row and the passphrase has been entered.
+//  - Analysis, once the "Replay" tab label has been clicked
+//    kAnalysisUnlockClicks times in a row and the passphrase has been
+//    entered.
 bool ULogViewerWindow::eventFilter(QObject* watched, QEvent* event)
 {
   if (watched == _fileLabel && event->type() == QEvent::MouseButtonRelease)
@@ -968,22 +967,22 @@ bool ULogViewerWindow::eventFilter(QObject* watched, QEvent* event)
     }
   }
 
-  if (!_analysisUnlocked && event->type() == QEvent::MouseButtonRelease)
+  if (!_analysisUnlocked && watched == _tabs->tabBar() && event->type() == QEvent::MouseButtonRelease)
   {
-    auto* widget = qobject_cast<QWidget*>(watched);
-    const bool inReplayTab = widget && (widget == _replayPanel || _replayPanel->isAncestorOf(widget));
     const auto* mouseEvent = static_cast<QMouseEvent*>(event);
-    if (inReplayTab && mouseEvent->button() == Qt::LeftButton)
+    const int replayIndex = _tabs->indexOf(_replayPanel);
+    if (mouseEvent->button() == Qt::LeftButton && replayIndex >= 0 &&
+        _tabs->tabBar()->tabAt(mouseEvent->pos()) == replayIndex)
     {
       // "In a row" is what makes this a deliberate gesture rather than
       // something normal use stumbles into: a pause restarts the count.
       const qint64 now = QDateTime::currentMSecsSinceEpoch();
-      _replayClicks = (now - _lastReplayClickMs > kAnalysisClickGapMs) ? 1 : _replayClicks + 1;
-      _lastReplayClickMs = now;
+      _replayTabClicks = (now - _lastReplayTabClickMs > kAnalysisClickGapMs) ? 1 : _replayTabClicks + 1;
+      _lastReplayTabClickMs = now;
 
-      if (_replayClicks >= kAnalysisUnlockClicks)
+      if (_replayTabClicks >= kAnalysisUnlockClicks)
       {
-        _replayClicks = 0;
+        _replayTabClicks = 0;
         bool accepted = false;
         const QString entered =
             QInputDialog::getText(this, "Analysis", "Password:", QLineEdit::Password, QString(), &accepted);
