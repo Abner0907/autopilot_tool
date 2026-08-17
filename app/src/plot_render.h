@@ -59,6 +59,13 @@ inline void plotNiceTicks(double lo, double hi, int maxTicks, QVector<double>& t
 // than one sample per pixel - callers use that to skip antialiasing and
 // use a cheap cosmetic pen for what would just be a dense zigzag.
 template <typename GetX, typename GetY, typename XToPix, typename YToPix>
+// Non-finite samples are dropped rather than plotted. A signal can be NaN
+// wherever the value was not available - PX4 writes NaN into
+// vehicle_gps_position.heading when the receiver has no heading - and a
+// QPolygonF containing NaN makes QPainter discard the whole polyline, so
+// leaving them in loses the entire curve. Dropping them draws the line
+// through the samples that do exist, which is how a curve with occasional
+// missing values is normally read.
 bool plotDecimateMinMax(size_t count, GetX getX, GetY getY, double xMin, double xMax, XToPix xToPix,
                         YToPix yToPix, int pixels, bool steps, QPolygonF& poly)
 {
@@ -127,7 +134,12 @@ bool plotDecimateMinMax(size_t count, GetX getX, GetY getY, double xMin, double 
     poly.reserve(static_cast<int>(visible) * (steps ? 2 : 1));
     for (size_t i = lo; i < hi; ++i)
     {
-      const QPointF pt(xToPix(getX(i)), yToPix(getY(i)));
+      const double v = getY(i);
+      if (!std::isfinite(v))
+      {
+        continue;
+      }
+      const QPointF pt(xToPix(getX(i)), yToPix(v));
       if (steps && !poly.isEmpty())
       {
         poly.append(QPointF(pt.x(), poly.last().y()));

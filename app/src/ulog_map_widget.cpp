@@ -536,9 +536,12 @@ void ULogMapWidget::paintVehicleIcon(QPainter& painter, const QPointF& pos, doub
 QPointF ULogMapWidget::Camera3D::project(double x, double y, double z, double* depth) const
 {
   // Bearing first: rotate the world so the chosen compass direction runs
-  // up the screen.
-  const double xr = x * cosBearing + y * sinBearing;
-  const double yr = -x * sinBearing + y * cosBearing;
+  // up the screen. A world direction d then appears at screen angle
+  // d - bearing, which is what the compass rose and the vehicle icon's
+  // heading both assume - rotating the world the other way leaves the
+  // map turning against them.
+  const double xr = x * cosBearing - y * sinBearing;
+  const double yr = x * sinBearing + y * cosBearing;
 
   // Camera sits `distance` from the view centre, tilted back from
   // straight down; forward = (0, sinTilt, -cosTilt), up = (0, cosTilt,
@@ -577,7 +580,8 @@ bool ULogMapWidget::Camera3D::groundAt(const QPointF& screen, QPointF* world) co
 
   const double yr = dy - distance * sinTilt;
   const double xr = a * forward;
-  *world = QPointF(xr * cosBearing - yr * sinBearing, xr * sinBearing + yr * cosBearing);
+  // Inverse of project()'s bearing rotation.
+  *world = QPointF(xr * cosBearing + yr * sinBearing, -xr * sinBearing + yr * cosBearing);
   return true;
 }
 
@@ -880,8 +884,8 @@ void ULogMapWidget::paintOffscreenHint(QPainter& painter)
   const double north = (_centerTile.y() - tile.y()) * kTileSize;
 
   const double bearing = (_viewMode == Tilted3D) ? _bearingDeg * kPi / 180.0 : 0.0;
-  const double xr = east * std::cos(bearing) + north * std::sin(bearing);
-  const double yr = -east * std::sin(bearing) + north * std::cos(bearing);
+  const double xr = east * std::cos(bearing) - north * std::sin(bearing);
+  const double yr = east * std::sin(bearing) + north * std::cos(bearing);
 
   const QRectF view(0, 0, width(), height() - 18);
   const QPointF centre = view.center();
@@ -1069,7 +1073,7 @@ void ULogMapWidget::recentreOnVehicle()
   const double bearing = _bearingDeg * kPi / 180.0;
   const double along = -height3D * std::tan(tilt);
 
-  const double east = -along * std::sin(bearing);
+  const double east = along * std::sin(bearing);
   const double north = along * std::cos(bearing);
   _centerTile -= QPointF(east / kTileSize, -north / kTileSize);
 }
