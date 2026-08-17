@@ -452,6 +452,11 @@ void synthesise(Report& report)
       const char* companion;  // empty when the trigger alone is enough
       const char* conclusion;
       const char* explanation;
+      // A chain that explains why a control loop performed badly. Once
+      // one of them has fired, the catch-all "nothing else explains it,
+      // so it is the tuning" must not: they contradict each other.
+      bool explainsControl = false;
+      bool isControlFallback = false;
     };
     // Ordered most-specific first: the first chain that matches is the
     // one reported, so "vibration -> estimator" wins over "estimator" alone.
@@ -461,7 +466,7 @@ void synthesise(Report& report)
         "degrades the position/velocity estimate." },
       { "vibration", "Control", "Vibration is the likely root cause of the control anomaly",
         "Vibration corrupts the rate estimate the controller closes the loop on, which shows up as "
-        "tracking error before it shows up as an attitude excursion." },
+        "tracking error before it shows up as an attitude excursion.", true, false },
       { "GPS", "Estimation", "GPS quality is the likely root cause of the estimator anomaly",
         "Loss of fix or a degraded solution removes the position aiding the EKF depends on." },
       { "Voltage sag", "Propulsion", "Power delivery is the likely root cause of the propulsion anomaly",
@@ -472,12 +477,31 @@ void synthesise(Report& report)
         "consequence, so the attitude excursion is where to start reading." },
       { "clipping", "Control", "Accelerometer saturation is the likely root cause of the control anomaly",
         "Clipped accelerometer samples are lost data: the controller and estimator both work from a "
-        "corrupted picture of the airframe for as long as it lasts." },
+        "corrupted picture of the airframe for as long as it lasts.", true, false },
+      { "No control margin", "control anomaly", "Saturated actuators are the likely root cause of the control anomaly",
+        "The loop was already demanding everything the mixer could give, so its error is a shortage of "
+        "authority rather than a tuning problem - gains cannot buy thrust that is not there.", true, false },
+      { "Voltage sag", "control anomaly", "Power delivery is the likely root cause of the control anomaly",
+        "Voltage collapsing under load takes away the thrust the controller is asking for, and the loop "
+        "reports the shortfall as tracking error.", true, false },
+      { "Excessive vibration", "Rate control", "Vibration is the likely root cause of the rate loop's error",
+        "The rate loop closes on the gyro signal: vibration in that signal is fed straight back into the "
+        "motors, so the loop chases noise instead of the command.", true, false },
+      { "Control lag", "", "The loop is limited by actuator response, not by its gains",
+        "The response arrives late rather than wrong, which points at motor and ESC response time or at "
+        "gyro filtering, not at the PID values.", true, false },
+      { "Control oscillation", "", "Loop gains are too high for this airframe",
+        "Sustained ringing with real amplitude and no vibration behind it is the classic signature of too "
+        "much P or D in the loop that is ringing.", true, false },
+      { "control anomaly", "", "Control tuning is the remaining explanation",
+        "The loop tracks poorly while vibration, saturation and power delivery are all within limits, "
+        "which leaves the gains themselves - most often set too conservatively for the airframe.", false, true },
       { "Motor imbalance", "", "Airframe or propulsion asymmetry",
         "A persistent output imbalance means the airframe needs asymmetric thrust to hold level - a "
         "bent arm, a damaged propeller, or a centre-of-gravity offset." },
     };
 
+    bool explainedControl = false;
     for (const Chain& chain : kChains)
     {
       if (!has(chain.trigger, Severity::Warning))
@@ -488,6 +512,11 @@ void synthesise(Report& report)
       {
         continue;
       }
+      if (chain.isControlFallback && explainedControl)
+      {
+        continue;  // something more specific already accounted for it
+      }
+      explainedControl = explainedControl || chain.explainsControl;
       Finding finding;
       finding.severity = Severity::Warning;
       finding.section = 47;

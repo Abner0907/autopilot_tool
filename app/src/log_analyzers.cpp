@@ -250,6 +250,181 @@ void addChart(Section& section, const QString& title, const QString& yLabel, QVe
   section.charts.append(chart);
 }
 
+// A control loop's behaviour, not just its error: how well it tracks, how
+// much it rings, how far it overshoots a step, and how late it answers.
+struct TrackingStats
+{
+  bool valid = false;
+  double rmse = 0.0;
+  double peak = 0.0;
+  double lagSec = 0.0;              // best cross-correlation lag
+  double oscillationHz = 0.0;       // dominant frequency of the error
+  double oscillationAmplitude = 0.0;  // RMS of the detrended error
+  double overshootPercent = 0.0;    // median overshoot on setpoint steps
+  int steps = 0;                    // setpoint steps the overshoot came from
+};
+
+TrackingStats analyseTracking(const Signal& actual, const Signal& setpoint, double from, double to, bool wrapAngle,
+                              double stepThreshold)
+{
+  TrackingStats stats;
+  if (!actual.valid() || !setpoint.valid())
+  {
+    return stats;
+  }
+
+  // Pair the two on the actual signal's timestamps, holding the setpoint
+  // between its own samples - they are logged at different rates.
+  std::vector<double> time;
+  std::vector<double> value;
+  std::vector<double> target;
+  size_t j = 0;
+  for (size_t i = 0; i < actual.v.size(); ++i)
+  {
+    const double t = actual.t[i];
+    if (to > from && (t < from || t > to))
+    {
+      continue;
+    }
+    while (j + 1 < setpoint.t.size() && setpoint.t[j + 1] <= t)
+    {
+      ++j;
+    }
+    time.push_back(t);
+    value.push_back(actual.v[i]);
+    target.push_back(setpoint.v[j]);
+  }
+  if (time.size() < 20)
+  {
+    return stats;
+  }
+
+  std::vector<double> error(time.size());
+  double sumSquares = 0.0;
+  double sum = 0.0;
+  for (size_t i = 0; i < time.size(); ++i)
+  {
+    double e = value[i] - target[i];
+    if (wrapAngle)
+    {
+      e = std::fmod(e + 540.0, 360.0) - 180.0;
+    }
+    error[i] = e;
+    sumSquares += e * e;
+    sum += e;
+    stats.peak = std::max(stats.peak, std::abs(e));
+  }
+  stats.rmse = std::sqrt(sumSquares / static_cast<double>(error.size()));
+
+  // Oscillation: how often the error crosses its own mean, and how big it
+  // is when it does. A loop that rings crosses often with real amplitude;
+  // one that is merely noisy crosses often with none.
+  const double mean = sum / static_cast<double>(error.size());
+  size_t crossings = 0;
+  double detrendedSquares = 0.0;
+  for (size_t i = 1; i < error.size(); ++i)
+  {
+    const double a = error[i - 1] - mean;
+    const double b = error[i] - mean;
+    if ((a < 0.0) != (b < 0.0))
+    {
+      ++crossings;
+    }
+    detrendedSquares += b * b;
+  }
+  const double span = time.back() - time.front();
+  if (span > 0.0)
+  {
+    stats.oscillationHz = static_cast<double>(crossings) / (2.0 * span);
+  }
+  stats.oscillationAmplitude = std::sqrt(detrendedSquares / static_cast<double>(error.size() - 1));
+
+  // Response lag: the shift that best lines the response up with the
+  // command, found by cross-correlation over the first half second.
+  {
+    std::vector<double> intervals;
+    intervals.reserve(time.size());
+    for (size_t i = 1; i < time.size(); ++i)
+    {
+      intervals.push_back(time[i] - time[i - 1]);
+    }
+    const double dt = percentile(intervals, 0.5);
+    const int maxLag = dt > 0.0 ? static_cast<int>(0.5 / dt) : 0;
+    double best = -2.0;
+    int bestLag = 0;
+    for (int lag = 0; lag <= maxLag; ++lag)
+    {
+      double covariance = 0.0;
+      double energyA = 0.0;
+      double energyB = 0.0;
+      for (size_t i = static_cast<size_t>(lag); i < value.size(); ++i)
+      {
+        const double a = value[i];
+        const double b = target[i - static_cast<size_t>(lag)];
+        covariance += a * b;
+        energyA += a * a;
+        energyB += b * b;
+      }
+      const double denominator = std::sqrt(energyA * energyB);
+      const double correlation = denominator > 0.0 ? covariance / denominator : 0.0;
+      if (correlation > best)
+      {
+        best = correlation;
+        bestLag = lag;
+      }
+    }
+    stats.lagSec = bestLag * dt;
+  }
+
+  // Overshoot: on each step in the command, how far past the new target
+  // the response went, as a share of the step.
+  //
+  // Only steps the command then holds are usable. A vehicle being flown
+  // manually never stops moving, and measuring against a target that is
+  // still changing charges the next manoeuvre to this step's overshoot -
+  // which is how a normal flight ends up "overshooting by 300%".
+  {
+    constexpr double kSettleSeconds = 1.0;
+    std::vector<double> overshoots;
+    for (size_t i = 1; i < target.size(); ++i)
+    {
+      const double step = target[i] - target[i - 1];
+      if (std::abs(step) < stepThreshold)
+      {
+        continue;
+      }
+
+      double excursion = 0.0;
+      bool held = true;
+      size_t k = i;
+      for (; k < target.size() && time[k] - time[i] < kSettleSeconds; ++k)
+      {
+        if (std::abs(target[k] - target[i]) > 0.2 * std::abs(step))
+        {
+          held = false;  // the command moved on; this is not a step response
+          break;
+        }
+        const double beyond = (step > 0.0) ? (value[k] - target[i]) : (target[i] - value[k]);
+        excursion = std::max(excursion, beyond);
+      }
+      if (!held || k == i)
+      {
+        continue;
+      }
+      overshoots.push_back(100.0 * excursion / std::abs(step));
+      i = k;  // one measurement per step, not per sample of it
+    }
+    stats.steps = static_cast<int>(overshoots.size());
+    if (!overshoots.empty())
+    {
+      stats.overshootPercent = percentile(overshoots, 0.5);
+    }
+  }
+
+  stats.valid = true;
+  return stats;
+}
+
 // Longest gap between consecutive samples, which is how a dropout shows
 // up in a log: the topic simply stops being written.
 double longestGap(const Signal& signal)
@@ -1227,12 +1402,262 @@ void analyzeEkf(Context& ctx, Section& section)
   }
   // 1.0 is where the filter starts rejecting a measurement outright.
   addChart(section, "EKF innovation test ratios", "ratio", chartSeries, { 1.0 });
+
+  // --- health, beyond the innovations themselves --------------------
+
+  // Consistency: how much of the flight the filter spent actually
+  // rejecting a measurement rather than merely straining.
+  {
+    const Signal worst = ctx.signal({ { "XKF4[0]", "/SV", 1.0 }, { "estimator_status", "/vel_test_ratio", 1.0 } });
+    const std::vector<double> inFlight = ctx.inFlight(worst);
+    size_t rejected = 0;
+    for (double v : inFlight)
+    {
+      if (v >= 1.0)
+      {
+        ++rejected;
+      }
+    }
+    const double share = inFlight.empty() ? 0.0 : 100.0 * static_cast<double>(rejected) / static_cast<double>(inFlight.size());
+    addMetric(section, "Innovations above the rejection limit", share, 2, "%");
+    const Severity consistency = gradeAbove(share, 1.0, 10.0);
+    outcome = worse(outcome, consistency);
+    if (consistency != Severity::Ok)
+    {
+      addFinding(section, consistency, "Estimation anomaly",
+                  QString("The filter was rejecting velocity measurements for %1% of the flight.")
+                      .arg(share, 0, 'f', 2),
+                  QString("%1% of in-flight samples with a test ratio at or above 1.0").arg(share, 0, 'f', 2),
+                  { "GPS", "IMU", "Vibration" },
+                  "A filter that rejects its aiding source is dead-reckoning through those moments; find "
+                  "the sensor at fault before trusting the position estimate.");
+    }
+  }
+
+  // Covariance: the filter's own stated accuracy. PX4 logs it directly;
+  // ArduPilot does not, so this is one of the places the two formats do
+  // not carry the same information.
+  {
+    const Signal horizontal = ctx.signal({ { "estimator_status", "/pos_horiz_accuracy", 1.0 } });
+    const Signal vertical = ctx.signal({ { "estimator_status", "/pos_vert_accuracy", 1.0 } });
+    if (horizontal.valid())
+    {
+      noteSource(section, horizontal);
+      const Stats stats = statsOf(ctx.inFlight(horizontal));
+      addMetric(section, "Horizontal position accuracy (mean)", stats.mean, 2, "m", "the filter's own estimate");
+      addMetric(section, "Horizontal position accuracy (worst)", stats.max, 2, "m");
+      if (vertical.valid())
+      {
+        addMetric(section, "Vertical position accuracy (worst)", statsOf(ctx.inFlight(vertical)).max, 2, "m");
+      }
+      const Severity covariance = gradeAbove(stats.max, 5.0, 15.0);
+      outcome = worse(outcome, covariance);
+      if (covariance != Severity::Ok)
+      {
+        addFinding(section, covariance, "Estimator confidence degraded",
+                    QString("The filter's own horizontal accuracy fell to %1 m.").arg(stats.max, 0, 'f', 1),
+                    QString("worst %1 m, mean %2 m").arg(stats.max, 0, 'f', 2).arg(stats.mean, 0, 'f', 2),
+                    { "GPS", "Position" },
+                    "Growing covariance means the filter is losing confidence in its own position - check "
+                    "what its aiding sensors were doing at that point.");
+      }
+    }
+  }
+
+  // Lane switching: the autopilot moving to a different EKF instance is
+  // its own verdict on the one it left.
+  {
+    const Signal lane = ctx.signal({ { "estimator_selector_status", "/instance_changed_count", 1.0 },
+                                      { "XKF4[0]", "/PI", 1.0 } });
+    if (lane.valid())
+    {
+      noteSource(section, lane);
+      int switches = 0;
+      if (lane.source.contains("instance_changed_count"))
+      {
+        const Stats stats = statsOf(lane.v);
+        switches = static_cast<int>(stats.max - stats.min);  // a running counter
+      }
+      else
+      {
+        for (size_t i = 1; i < lane.v.size(); ++i)  // the primary core's index
+        {
+          if (lane.v[i] != lane.v[i - 1])
+          {
+            ++switches;
+          }
+        }
+      }
+      addMetric(section, "EKF lane switches", switches, 0);
+      const Severity laneOutcome = gradeAbove(switches, 1.0, 3.0);
+      outcome = worse(outcome, laneOutcome);
+      if (laneOutcome != Severity::Ok)
+      {
+        addFinding(section, laneOutcome, "EKF lane switching",
+                    QString("The autopilot changed its primary estimator %1 times.").arg(switches),
+                    QString("%1 switches on %2").arg(switches).arg(lane.source), { "IMU", "Compass", "GPS" },
+                    "Lane changes mean one instance was healthier than another: compare the per-sensor "
+                    "instances (IMU, compass) to find which hardware the filter was rejecting.");
+      }
+    }
+  }
+
+  // GPS fusion quality: what the estimator makes of its position aiding.
+  {
+    const Signal drift = ctx.signal({ { "ekf_gps_drift", "/hpos_drift_rate", 1.0 } });
+    const Signal blocked = ctx.signal({ { "ekf_gps_drift", "/blocked", 1.0 } });
+    const Signal checks = ctx.signal({ { "XKF4[0]", "/GPS", 1.0 } });
+    if (drift.valid())
+    {
+      noteSource(section, drift);
+      const Stats stats = statsOf(drift.v);
+      addMetric(section, "GPS horizontal drift rate (worst)", stats.max, 3, "m/s",
+                "estimator's own measure of GPS position drift");
+      if (blocked.valid())
+      {
+        const Stats blockedStats = statsOf(blocked.v);
+        addMetric(section, "GPS fusion blocked", blockedStats.mean * 100.0, 1, "%");
+      }
+      const Severity fusion = gradeAbove(stats.max, 0.5, 1.0);
+      outcome = worse(outcome, fusion);
+      if (fusion != Severity::Ok)
+      {
+        addFinding(section, fusion, "GPS fusion quality",
+                    QString("GPS position drifted at up to %1 m/s relative to the filter.").arg(stats.max, 0, 'f', 2),
+                    QString("worst drift %1 m/s").arg(stats.max, 0, 'f', 3), { "GPS", "Position" },
+                    "Drift at this rate is what triggers the estimator's GPS checks; look at satellite "
+                    "count and multipath at that point in the flight.");
+      }
+    }
+    else if (checks.valid())
+    {
+      noteSource(section, checks);
+      size_t failing = 0;
+      for (double v : ctx.inFlight(checks))
+      {
+        if (v != 0.0)  // a bitmask of the GPS checks currently failing
+        {
+          ++failing;
+        }
+      }
+      const double share = checks.v.empty() ? 0.0 : 100.0 * static_cast<double>(failing) / static_cast<double>(checks.v.size());
+      addMetric(section, "GPS checks failing", share, 1, "%", "share of the flight with a failing EKF GPS check");
+      const Severity fusion = gradeAbove(share, 5.0, 25.0);
+      outcome = worse(outcome, fusion);
+      if (fusion != Severity::Ok)
+      {
+        addFinding(section, fusion, "GPS fusion quality",
+                    QString("An EKF GPS check was failing for %1% of the flight.").arg(share, 0, 'f', 1),
+                    QString("%1% of samples with a non-zero GPS check mask").arg(share, 0, 'f', 1),
+                    { "GPS", "Position" },
+                    "The estimator was not fully trusting GPS; check satellite count, HDOP and the "
+                    "receiver's mounting.");
+      }
+    }
+  }
+
+  addText(section, "Estimator health",
+          outcome == Severity::Ok
+              ? QString("Reliable throughout")
+              : (outcome == Severity::Critical ? QString("Unreliable") : QString("Degraded")));
   addMatrix(section, "EKF", "innovation test ratios", "95th percentile per sensor", "threshold 0.5 / 1.0",
             "GPS, IMU, Vibration", "Estimation anomaly", outcome);
   section.severity = worse(section.severity, outcome);
   section.summary = evidence.isEmpty() ? "All innovation test ratios stayed well inside the rejection limit."
                                         : evidence.join(", ");
 }
+
+namespace
+{
+// A loop's verdict, in the terms an engineer would write in a report.
+QString controlVerdict(Severity severity)
+{
+  switch (severity)
+  {
+    case Severity::Ok: return "Good";
+    case Severity::Warning: return "Marginal";
+    case Severity::Critical: return "Insufficient";
+    default: return "Not assessed";
+  }
+}
+
+// The metrics every control loop gets, beyond the tracking error itself.
+void addControlMetrics(Section& section, const QString& prefix, const TrackingStats& stats, const QString& unit)
+{
+  addMetric(section, prefix + " tracking RMSE", stats.rmse, 2, unit);
+  addMetric(section, prefix + " peak error", stats.peak, 1, unit);
+  addMetric(section, prefix + " response lag", stats.lagSec * 1000.0, 0, "ms",
+            "cross-correlation of response against command");
+  addMetric(section, prefix + " oscillation frequency", stats.oscillationHz, 2, "Hz",
+            "dominant frequency of the tracking error");
+  addMetric(section, prefix + " oscillation amplitude", stats.oscillationAmplitude, 2, unit);
+  if (stats.steps > 0)
+  {
+    addMetric(section, prefix + " overshoot", stats.overshootPercent, 0, "%",
+              QString("median over %1 setpoint steps").arg(stats.steps));
+  }
+}
+
+// Oscillation, overshoot and lag each get their own judgement, because
+// they point at different things: ringing is usually too much gain, lag
+// too little authority or too much filtering.
+Severity gradeControlBehaviour(Section& section, const QString& loop, const TrackingStats& stats,
+                                double oscillationLimit, const QString& unit)
+{
+  Severity outcome = Severity::Ok;
+
+  // Sustained ringing: frequent crossings with real amplitude behind them.
+  if (stats.oscillationHz > 1.0 && stats.oscillationAmplitude > oscillationLimit)
+  {
+    const Severity severity =
+        stats.oscillationAmplitude > oscillationLimit * 2.0 ? Severity::Critical : Severity::Warning;
+    outcome = worse(outcome, severity);
+    addFinding(section, severity, "Control oscillation",
+                QString("The %1 loop is ringing at %2 Hz with %3 %4 RMS amplitude.")
+                    .arg(loop)
+                    .arg(stats.oscillationHz, 0, 'f', 1)
+                    .arg(stats.oscillationAmplitude, 0, 'f', 2)
+                    .arg(unit),
+                QString("%1 Hz, amplitude %2 %3, limit %4")
+                    .arg(stats.oscillationHz, 0, 'f', 2)
+                    .arg(stats.oscillationAmplitude, 0, 'f', 2)
+                    .arg(unit)
+                    .arg(oscillationLimit, 0, 'f', 2),
+                { "Motor", "Vibration", "PID tuning" },
+                "Ringing at this amplitude is usually too much P or D gain for the airframe - reduce the "
+                "rate gains a step at a time, after ruling out vibration.");
+  }
+
+  // Overshoot on a step: too much gain, or an integrator winding up.
+  if (stats.steps >= 3 && stats.overshootPercent > 25.0)
+  {
+    const Severity severity = stats.overshootPercent > 50.0 ? Severity::Warning : Severity::Info;
+    outcome = worse(outcome, severity);
+    addFinding(section, severity, "Control overshoot",
+                QString("The %1 loop overshoots a step command by %2% (median).")
+                    .arg(loop)
+                    .arg(stats.overshootPercent, 0, 'f', 0),
+                QString("%1% median overshoot over %2 steps").arg(stats.overshootPercent, 0, 'f', 0).arg(stats.steps),
+                { "PID tuning" },
+                "Overshoot this large means the loop is over-driven: reduce P, or add D to damp the "
+                "approach.");
+  }
+
+  // Lag: the response arriving late is a margin problem, not a gain one.
+  if (stats.lagSec > 0.12)
+  {
+    const Severity severity = stats.lagSec > 0.25 ? Severity::Warning : Severity::Info;
+    outcome = worse(outcome, severity);
+    addFinding(section, severity, "Control lag",
+                QString("The %1 loop answers its command %2 ms late.").arg(loop).arg(stats.lagSec * 1000.0, 0, 'f', 0),
+                QString("best correlation at %1 ms").arg(stats.lagSec * 1000.0, 0, 'f', 0),
+                { "Motor", "ESC", "Filtering" },
+                "Lag of this size comes from the actuators or from heavy filtering, not from the gains - "
+                "check motor and ESC response and the gyro filter cutoffs before retuning.");
+  }
+  return outcome;
+}
+}  // namespace
 
 void analyzeAttitudeControl(Context& ctx, Section& section)
 {
@@ -1245,81 +1670,142 @@ void analyzeAttitudeControl(Context& ctx, Section& section)
   noteSource(section, rollSp);
   noteSource(section, pitchSp);
 
-  double rollRmse = 0.0;
-  double rollPeak = 0.0;
-  double pitchRmse = 0.0;
-  double pitchPeak = 0.0;
-  const bool haveRoll = trackingError(roll, rollSp, ctx.flightStart(), ctx.flightEnd(), false, &rollRmse, &rollPeak);
-  const bool havePitch =
-      trackingError(pitch, pitchSp, ctx.flightStart(), ctx.flightEnd(), false, &pitchRmse, &pitchPeak);
-  if (!haveRoll && !havePitch)
+  const TrackingStats rollStats = analyseTracking(roll, rollSp, ctx.flightStart(), ctx.flightEnd(), false, 5.0);
+  const TrackingStats pitchStats = analyseTracking(pitch, pitchSp, ctx.flightStart(), ctx.flightEnd(), false, 5.0);
+  if (!rollStats.valid && !pitchStats.valid)
   {
     section.summary = "No attitude setpoint to compare against.";
     return;
   }
 
-  addMetric(section, "Roll tracking RMSE", rollRmse, 2, "deg");
-  addMetric(section, "Roll tracking peak error", rollPeak, 1, "deg");
-  addMetric(section, "Pitch tracking RMSE", pitchRmse, 2, "deg");
-  addMetric(section, "Pitch tracking peak error", pitchPeak, 1, "deg");
-
-  const double worstRmse = std::max(rollRmse, pitchRmse);
-  const Severity outcome = gradeAbove(worstRmse, 5.0, 12.0);
-  if (outcome != Severity::Ok)
+  if (rollStats.valid)
   {
-    addFinding(section, outcome, "Control anomaly",
-                QString("The vehicle tracked its attitude setpoint with %1 deg RMS error.").arg(worstRmse, 0, 'f', 1),
-                QString("roll RMSE %1 deg (peak %2), pitch RMSE %3 deg (peak %4)")
-                    .arg(rollRmse, 0, 'f', 2)
-                    .arg(rollPeak, 0, 'f', 1)
-                    .arg(pitchRmse, 0, 'f', 2)
-                    .arg(pitchPeak, 0, 'f', 1),
-                { "Motor", "Rate Control", "Vibration" },
-                "Poor tracking is either not enough control authority (check motor saturation in section "
-                "25) or gains that do not suit the airframe - tune rate loops before attitude loops.");
+    addControlMetrics(section, "Roll", rollStats, "deg");
+  }
+  if (pitchStats.valid)
+  {
+    addControlMetrics(section, "Pitch", pitchStats, "deg");
   }
   addChart(section, "Roll tracking", "deg",
             { seriesFrom("roll", roll), seriesFrom("roll setpoint", rollSp, ChartStyle::Dashed) });
   addChart(section, "Pitch tracking", "deg",
             { seriesFrom("pitch", pitch), seriesFrom("pitch setpoint", pitchSp, ChartStyle::Dashed) });
-  addMatrix(section, "Attitude", "actual vs setpoint", "RMSE and peak error", "tracking performance 5 / 12 deg",
-            "Motor, Rate Control", "Control anomaly", outcome);
+
+  const double worstRmse = std::max(rollStats.rmse, pitchStats.rmse);
+  Severity outcome = gradeAbove(worstRmse, 5.0, 12.0);
+  if (outcome != Severity::Ok)
+  {
+    addFinding(section, outcome, "Control anomaly",
+                QString("The vehicle tracked its attitude setpoint with %1 deg RMS error.").arg(worstRmse, 0, 'f', 1),
+                QString("roll RMSE %1 deg (peak %2), pitch RMSE %3 deg (peak %4)")
+                    .arg(rollStats.rmse, 0, 'f', 2)
+                    .arg(rollStats.peak, 0, 'f', 1)
+                    .arg(pitchStats.rmse, 0, 'f', 2)
+                    .arg(pitchStats.peak, 0, 'f', 1),
+                { "Motor", "Rate Control", "Vibration" },
+                "Poor tracking is either not enough control authority (check motor saturation in the "
+                "propulsion chapter) or gains that do not suit the airframe - tune rate loops before "
+                "attitude loops.");
+  }
+  outcome = worse(outcome, gradeControlBehaviour(section, "attitude", rollStats.valid ? rollStats : pitchStats,
+                                                  2.0, "deg"));
+
+  addText(section, "Attitude loop assessment", controlVerdict(outcome));
+  addMatrix(section, "Attitude", "actual vs setpoint", "RMSE, overshoot, lag, oscillation",
+            "tracking 5 / 12 deg, ringing, overshoot, lag", "Motor, Rate Control", "Control anomaly", outcome);
   section.severity = worse(section.severity, outcome);
-  section.summary = QString("Attitude RMSE %1 deg.").arg(worstRmse, 0, 'f', 2);
+  section.summary = QString("%1: RMSE %2 deg, lag %3 ms, overshoot %4%.")
+                        .arg(controlVerdict(outcome))
+                        .arg(worstRmse, 0, 'f', 2)
+                        .arg(std::max(rollStats.lagSec, pitchStats.lagSec) * 1000.0, 0, 'f', 0)
+                        .arg(rollStats.overshootPercent, 0, 'f', 0);
 }
 
 void analyzeRateControl(Context& ctx, Section& section)
 {
   const Signal roll = ctx.signal({ { "vehicle_angular_velocity", "/xyz.00", kRadToDeg }, { "RATE", "/R", 1.0 } });
   const Signal rollSp = ctx.signal({ { "vehicle_rates_setpoint", "/roll", kRadToDeg }, { "RATE", "/RDes", 1.0 } });
+  const Signal pitch = ctx.signal({ { "vehicle_angular_velocity", "/xyz.01", kRadToDeg }, { "RATE", "/P", 1.0 } });
+  const Signal pitchSp = ctx.signal({ { "vehicle_rates_setpoint", "/pitch", kRadToDeg }, { "RATE", "/PDes", 1.0 } });
   noteSource(section, rollSp);
 
-  double rmse = 0.0;
-  double peak = 0.0;
-  if (!trackingError(roll, rollSp, ctx.flightStart(), ctx.flightEnd(), false, &rmse, &peak))
+  const TrackingStats rollStats = analyseTracking(roll, rollSp, ctx.flightStart(), ctx.flightEnd(), false, 20.0);
+  const TrackingStats pitchStats = analyseTracking(pitch, pitchSp, ctx.flightStart(), ctx.flightEnd(), false, 20.0);
+  if (!rollStats.valid)
   {
     section.summary = "No rate setpoint to compare against.";
     return;
   }
-  addMetric(section, "Roll rate tracking RMSE", rmse, 2, "deg/s");
-  addMetric(section, "Roll rate peak error", peak, 1, "deg/s");
 
-  const Severity outcome = gradeAbove(rmse, 15.0, 40.0);
-  if (outcome != Severity::Ok)
+  addControlMetrics(section, "Roll rate", rollStats, "deg/s");
+  if (pitchStats.valid)
   {
-    addFinding(section, outcome, "Rate control anomaly",
-                QString("Roll rate tracking RMS error was %1 deg/s.").arg(rmse, 0, 'f', 1),
-                QString("RMSE %1 deg/s, peak %2 deg/s").arg(rmse, 0, 'f', 2).arg(peak, 0, 'f', 1),
-                { "Motor", "Vibration", "Attitude Control" },
-                "Retune the rate loop, and rule out vibration first - a noisy rate estimate makes the "
-                "inner loop chase noise.");
+    addControlMetrics(section, "Pitch rate", pitchStats, "deg/s");
   }
   addChart(section, "Roll rate tracking", "deg/s",
             { seriesFrom("roll rate", roll), seriesFrom("setpoint", rollSp, ChartStyle::Dashed) });
-  addMatrix(section, "Rate", "body rate vs setpoint", "RMSE", "tracking performance 15 / 40 deg/s",
-            "Motor, Vibration", "Rate control anomaly", outcome);
+
+  // Control margin: how much of the loop's authority was left. ArduPilot
+  // logs the mixer's demand per axis (-1..1); PX4 the same as actuator
+  // controls.
+  const Signal rollOut = ctx.signal({ { "RATE", "/ROut", 1.0 }, { "actuator_controls_0", "/control.00", 1.0 } });
+  double saturatedShare = 0.0;
+  if (rollOut.valid())
+  {
+    noteSource(section, rollOut);
+    const std::vector<double> inFlight = ctx.inFlight(rollOut);
+    size_t saturated = 0;
+    for (double v : inFlight)
+    {
+      if (std::abs(v) > 0.95)
+      {
+        ++saturated;
+      }
+    }
+    saturatedShare = inFlight.empty() ? 0.0 : 100.0 * static_cast<double>(saturated) / static_cast<double>(inFlight.size());
+    addMetric(section, "Roll demand at saturation", saturatedShare, 2, "%",
+              "share of the flight with the axis demanding full authority");
+  }
+
+  Severity outcome = gradeAbove(rollStats.rmse, 15.0, 40.0);
+  if (outcome != Severity::Ok)
+  {
+    addFinding(section, outcome, "Rate control anomaly",
+                QString("Roll rate tracking RMS error was %1 deg/s.").arg(rollStats.rmse, 0, 'f', 1),
+                QString("RMSE %1 deg/s, peak %2 deg/s, lag %3 ms")
+                    .arg(rollStats.rmse, 0, 'f', 2)
+                    .arg(rollStats.peak, 0, 'f', 1)
+                    .arg(rollStats.lagSec * 1000.0, 0, 'f', 0),
+                { "Motor", "Vibration", "Attitude Control", "Battery" },
+                "Retune the rate loop only after ruling out the alternatives: vibration corrupting the rate "
+                "estimate, motors already saturated, or voltage sag taking away the thrust the loop is "
+                "asking for.");
+  }
+  outcome = worse(outcome, gradeControlBehaviour(section, "rate", rollStats, 8.0, "deg/s"));
+
+  const Severity marginOutcome = gradeAbove(saturatedShare, 2.0, 10.0);
+  outcome = worse(outcome, marginOutcome);
+  if (marginOutcome != Severity::Ok)
+  {
+    addFinding(section, marginOutcome, "No control margin",
+                QString("The roll axis was demanding full authority for %1% of the flight.")
+                    .arg(saturatedShare, 0, 'f', 1),
+                QString("%1% of in-flight samples at |demand| > 0.95").arg(saturatedShare, 0, 'f', 2),
+                { "Motor", "Battery", "Airframe" },
+                "A loop with no margin cannot answer a disturbance. Reduce weight, fit more capable "
+                "propulsion, or check whether voltage sag is limiting available thrust.");
+  }
+
+  addText(section, "Rate loop assessment", controlVerdict(outcome));
+  addMatrix(section, "Rate", "body rate vs setpoint, mixer demand", "RMSE, overshoot, lag, saturation share",
+            "tracking 15 / 40 deg/s, margin 2 / 10 %", "Motor, Vibration, Battery", "Rate control anomaly",
+            outcome);
   section.severity = worse(section.severity, outcome);
-  section.summary = QString("Rate RMSE %1 deg/s.").arg(rmse, 0, 'f', 2);
+  section.summary = QString("%1: RMSE %2 deg/s, lag %3 ms, ringing %4 Hz.")
+                        .arg(controlVerdict(outcome))
+                        .arg(rollStats.rmse, 0, 'f', 2)
+                        .arg(rollStats.lagSec * 1000.0, 0, 'f', 0)
+                        .arg(rollStats.oscillationHz, 0, 'f', 1);
 }
 
 void analyzePositionControl(Context& ctx, Section& section)
@@ -1392,6 +1878,78 @@ void analyzeMotor(Context& ctx, Section& section)
   addMetric(section, "Motors", static_cast<double>(outputs.size()), 0);
 
   Severity outcome = gradeAbove(imbalance, 100.0, 200.0);
+
+  // Thrust distribution: each motor's average as a share of the output
+  // range, and how far it sits from the group. On a trimmed airframe they
+  // are equal; a motor consistently above the others is carrying the
+  // vehicle's asymmetry, and one below it may be losing thrust.
+  double rangeLow = 1e9;
+  double rangeHigh = -1e9;
+  for (const Signal& out : outputs)
+  {
+    const Stats stats = statsOf(ctx.inFlight(out));
+    rangeLow = std::min(rangeLow, stats.min);
+    rangeHigh = std::max(rangeHigh, stats.max);
+  }
+  const double range = std::max(1.0, rangeHigh - rangeLow);
+
+  QVector<double> percentages;
+  for (const Signal& out : outputs)
+  {
+    percentages.append(100.0 * (statsOf(ctx.inFlight(out)).mean - rangeLow) / range);
+  }
+  const Stats groupStats = statsOf(std::vector<double>(percentages.begin(), percentages.end()));
+  for (int i = 0; i < percentages.size(); ++i)
+  {
+    addMetric(section, QString("Motor %1 output").arg(i + 1), percentages[i], 1, "%",
+              QString("%1 points from the group average").arg(percentages[i] - groupStats.mean, 0, 'f', 1));
+  }
+  addMetric(section, "Thrust spread", groupStats.max - groupStats.min, 1, "%",
+            "hardest-working motor minus easiest");
+
+  {
+    // One motor away from the pack matters more than the overall spread:
+    // it names the corner of the airframe to look at.
+    int worstMotor = 0;
+    double worstDeviation = 0.0;
+    for (int i = 0; i < percentages.size(); ++i)
+    {
+      const double deviation = percentages[i] - groupStats.mean;
+      if (std::abs(deviation) > std::abs(worstDeviation))
+      {
+        worstDeviation = deviation;
+        worstMotor = i;
+      }
+    }
+    const Severity consistency = gradeAbove(std::abs(worstDeviation), 5.0, 10.0);
+    if (consistency != Severity::Ok)
+    {
+      addFinding(section, consistency, "Motor imbalance",
+                  QString("Motor %1 runs %2 percentage points %3 the others (%4% against a %5% average).")
+                      .arg(worstMotor + 1)
+                      .arg(std::abs(worstDeviation), 0, 'f', 1)
+                      .arg(worstDeviation > 0 ? "above" : "below")
+                      .arg(percentages[worstMotor], 0, 'f', 1)
+                      .arg(groupStats.mean, 0, 'f', 1),
+                  QString("per-motor output %1")
+                      .arg([&percentages]() {
+                        QStringList parts;
+                        for (int i = 0; i < percentages.size(); ++i)
+                        {
+                          parts << QString("M%1 %2%").arg(i + 1).arg(percentages[i], 0, 'f', 0);
+                        }
+                        return parts.join(", ");
+                      }()),
+                  { "Airframe", "Attitude", "ESC" },
+                  worstDeviation > 0
+                      ? "That corner is carrying more than its share: check for a heavy or twisted arm, a "
+                        "damaged propeller, or a centre-of-gravity offset towards it."
+                      : "That motor is doing less work than the others: check it and its propeller for "
+                        "degradation, and the arm for a mounting angle error.");
+      outcome = worse(outcome, consistency);
+    }
+  }
+
   if (outcome != Severity::Ok)
   {
     addFinding(section, outcome, "Motor imbalance",
@@ -1588,20 +2146,65 @@ void analyzeEsc(Context& ctx, Section& section)
 
     if (esc.temperature.valid())
     {
-      const Stats tempStats = statsOf(ctx.inFlight(esc.temperature));
+      const std::vector<double> inFlight = ctx.inFlight(esc.temperature);
+      const Stats tempStats = statsOf(inFlight);
       if (tempStats.max > 0.0)
       {
+        // Thermal behaviour, not just the peak: how hot it ran, how fast
+        // it got there, and whether it had stopped climbing by the end.
+        constexpr double kEscLimit = 90.0;  // typical MOSFET-limited ESC rating
+        const double start = inFlight.empty() ? tempStats.min : inFlight.front();
+        const double rise = tempStats.max - start;
+        const double minutes = std::max(1.0 / 60.0, (ctx.flightEnd() - ctx.flightStart()) / 60.0);
+
+        // Slope over the last fifth of the flight: still climbing there
+        // means the flight ended before the ESC found its equilibrium.
+        double tailSlope = 0.0;
+        if (inFlight.size() > 10)
+        {
+          const size_t tail = inFlight.size() / 5;
+          const double tailStart = inFlight[inFlight.size() - tail];
+          tailSlope = (tempStats.max > 0.0) ? (inFlight.back() - tailStart) / (minutes / 5.0) : 0.0;
+        }
+
+        addMetric(section, name + " temperature (start)", start, 0, "degC");
         addMetric(section, name + " temperature (max)", tempStats.max, 0, "degC");
+        addMetric(section, name + " temperature rise", rise, 0, "degC");
+        addMetric(section, name + " rise rate", rise / minutes, 2, "degC/min", "averaged over the flight");
+        addMetric(section, name + " margin to limit", kEscLimit - tempStats.max, 0, "degC",
+                  QString("against a %1 degC rating").arg(kEscLimit, 0, 'f', 0));
+
         const Severity tempOutcome = gradeAbove(tempStats.max, 80.0, 100.0);
         outcome = worse(outcome, tempOutcome);
         if (tempOutcome != Severity::Ok)
         {
           addFinding(section, tempOutcome, "ESC overheating",
-                      QString("%1 reached %2 degC.").arg(name).arg(tempStats.max, 0, 'f', 0),
-                      QString("max %1 degC (%2)").arg(tempStats.max, 0, 'f', 0).arg(esc.temperature.source),
+                      QString("%1 reached %2 degC, %3 degC from its rating, rising %4 degC/min.")
+                          .arg(name)
+                          .arg(tempStats.max, 0, 'f', 0)
+                          .arg(kEscLimit - tempStats.max, 0, 'f', 0)
+                          .arg(rise / minutes, 0, 'f', 1),
+                      QString("start %1 degC, max %2 degC, rise %3 degC over %4 min (%5)")
+                          .arg(start, 0, 'f', 0)
+                          .arg(tempStats.max, 0, 'f', 0)
+                          .arg(rise, 0, 'f', 0)
+                          .arg(minutes, 0, 'f', 1)
+                          .arg(esc.temperature.source),
+                      { "Motor", "Airframe", "Battery" },
+                      "Improve cooling airflow over the ESCs or reduce the load; a hot ESC de-rates, and "
+                      "sustained thermal stress shortens its life well before it cuts out.");
+        }
+        else if (tailSlope > 2.0 && tempStats.max > 60.0)
+        {
+          addFinding(section, Severity::Info, "ESC still heating at landing",
+                      QString("%1 was still climbing at %2 degC/min when the flight ended, at %3 degC.")
+                          .arg(name)
+                          .arg(tailSlope, 0, 'f', 1)
+                          .arg(tempStats.max, 0, 'f', 0),
+                      QString("tail slope %1 degC/min, max %2 degC").arg(tailSlope, 0, 'f', 1).arg(tempStats.max, 0, 'f', 0),
                       { "Motor", "Airframe" },
-                      "Improve cooling airflow over the ESCs or reduce the load; hot ESCs de-rate and "
-                      "eventually cut out.");
+                      "It had not reached equilibrium: a longer flight of the same kind would have ended "
+                      "hotter than this one did.");
         }
       }
     }
