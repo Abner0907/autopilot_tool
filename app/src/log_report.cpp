@@ -673,7 +673,10 @@ bool writeReportDocx(const Report& report, const QString& path, QString* error)
       // 8 pt across seven columns, as in the PDF: at the body size the
       // columns are narrower than words like "Scheduler".
       constexpr int kMatrixPoints = 16;
-      const auto matrixCell = [](const QString& text) {
+      // Captured explicitly: reading an enclosing constexpr from a
+      // captureless lambda is legal (it is not odr-used), but MSVC
+      // rejects it - C3493.
+      const auto matrixCell = [kMatrixPoints](const QString& text) {
         return DocxWriter::Cell{ text, false, QString(), QString(), kMatrixPoints };
       };
       QVector<DocxWriter::Row> matrix;
