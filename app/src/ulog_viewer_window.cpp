@@ -241,9 +241,8 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   leftLayout->addWidget(_curveSearch);
 
   _curveTree = new ULogCurveTree(leftPane);
-  _curveTree->setHeaderLabels({ "Timeseries", "Samples" });
+  _curveTree->setHeaderLabels({ "Timeseries" });
   _curveTree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-  _curveTree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
   connect(_curveTree, &QTreeWidget::itemDoubleClicked, this, &ULogViewerWindow::onCurveActivated);
   leftLayout->addWidget(_curveTree, /*stretch=*/1);
 
@@ -605,7 +604,9 @@ void ULogViewerWindow::populateCurveTree()
 
     auto* topicItem = new QTreeWidgetItem(_curveTree);
     topicItem->setText(0, topic);
-    topicItem->setText(1, QString::number(ts.timestamps.size()));
+    // The sample count is in the tooltip rather than a column of its own:
+    // the pane is narrow and the names are what it is for.
+    topicItem->setToolTip(0, QString("%1 samples").arg(ts.timestamps.size()));
     topicItem->setFlags(topicItem->flags() & ~Qt::ItemIsDragEnabled);
 
     for (const auto& [fieldName, values] : ts.data)
@@ -615,7 +616,7 @@ void ULogViewerWindow::populateCurveTree()
       // Field names carry a leading '/', so strip it for display but keep
       // the full "topic/field" as the curve's identity.
       fieldItem->setText(0, field.startsWith('/') ? field.mid(1) : field);
-      fieldItem->setText(1, QString::number(values.size()));
+      fieldItem->setToolTip(0, QString("%1\n%2 samples").arg(topic + field).arg(values.size()));
       fieldItem->setData(0, kRoleCurveName, topic + field);
       fieldItem->setFlags(fieldItem->flags() | Qt::ItemIsDragEnabled);
     }
