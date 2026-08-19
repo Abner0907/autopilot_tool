@@ -5,6 +5,7 @@
 #include "screen_scaling.h"
 
 #include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
@@ -48,6 +49,28 @@ QString headlineStyle()
       .arg(ScreenScaling::scaled(16))
       .arg(ScreenScaling::scaled(2))
       .arg(ScreenScaling::scaled(6));
+}
+
+// Each tool window gets its own colour, so the five buttons are told
+// apart by where they are and what colour they are rather than by reading
+// five similar labels. Firmware Upgrade is the red one deliberately: it is
+// the only button here that can leave the vehicle unable to fly.
+QString toolTileStyle(const QString& color)
+{
+  const QColor base(color);
+  return QString("QPushButton { background-color: %1; color: #ffffff; border: none;"
+                  " border-radius: %4px; padding: %5px %6px; font-size: %7px; font-weight: bold;"
+                  " min-height: %8px; }"
+                  "QPushButton:hover { background-color: %2; }"
+                  "QPushButton:pressed { background-color: %3; }")
+      .arg(base.name())
+      .arg(base.lighter(118).name())
+      .arg(base.darker(118).name())
+      .arg(ScreenScaling::scaled(4))
+      .arg(ScreenScaling::scaled(8))
+      .arg(ScreenScaling::scaled(12))
+      .arg(ScreenScaling::scaled(13))
+      .arg(ScreenScaling::scaled(20));
 }
 
 QString linkStatusStyle(const QString& color = QString())
@@ -120,28 +143,48 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   topRow->addWidget(outline(vehicleInfoWidget, central));
 
   auto* toolsWidget = new QWidget(central);
-  auto* toolsLayout = new QBoxLayout(rowDirection, toolsWidget);
+  // Two columns rather than one long strip of identical buttons: five
+  // side by side made each one narrow and all of them look the same, so
+  // finding the one you want meant reading every label.
+  auto* toolsLayout = new QGridLayout(toolsWidget);
   toolsLayout->setContentsMargins(0, 0, 0, 0);
+  toolsLayout->setHorizontalSpacing(ScreenScaling::scaled(6));
+  toolsLayout->setVerticalSpacing(ScreenScaling::scaled(6));
 
-  auto* openInspectorButton = new QPushButton("MAVLink Inspector...", toolsWidget);
-  connect(openInspectorButton, &QPushButton::clicked, this, &MainWindow::onOpenInspectorClicked);
-  toolsLayout->addWidget(openInspectorButton);
+  struct ToolEntry
+  {
+    const char* label;
+    const char* color;
+    void (MainWindow::*slot)();
+  };
+  static const ToolEntry kTools[] = {
+    { "MAVLink Inspector", "#1565c0", &MainWindow::onOpenInspectorClicked },
+    { "Parameter Viewer", "#00695c", &MainWindow::onOpenParameterViewerClicked },
+    { "Log Download", "#4527a0", &MainWindow::onOpenLogDownloadClicked },
+    { "ULog Viewer", "#ef6c00", &MainWindow::onOpenULogViewerClicked },
+    { "Firmware Upgrade", "#c62828", &MainWindow::onOpenFirmwareUpgradeClicked },
+  };
 
-  auto* openParamViewerButton = new QPushButton("Parameter Viewer...", toolsWidget);
-  connect(openParamViewerButton, &QPushButton::clicked, this, &MainWindow::onOpenParameterViewerClicked);
-  toolsLayout->addWidget(openParamViewerButton);
-
-  auto* openLogDownloadButton = new QPushButton("Log Download...", toolsWidget);
-  connect(openLogDownloadButton, &QPushButton::clicked, this, &MainWindow::onOpenLogDownloadClicked);
-  toolsLayout->addWidget(openLogDownloadButton);
-
-  auto* openULogViewerButton = new QPushButton("ULog Viewer...", toolsWidget);
-  connect(openULogViewerButton, &QPushButton::clicked, this, &MainWindow::onOpenULogViewerClicked);
-  toolsLayout->addWidget(openULogViewerButton);
-
-  auto* openFirmwareUpgradeButton = new QPushButton("Firmware Upgrade...", toolsWidget);
-  connect(openFirmwareUpgradeButton, &QPushButton::clicked, this, &MainWindow::onOpenFirmwareUpgradeClicked);
-  toolsLayout->addWidget(openFirmwareUpgradeButton);
+  // Stacked on a phone-shaped screen, side by side otherwise.
+  const int columns = (rowDirection == QBoxLayout::TopToBottom) ? 1 : 2;
+  int index = 0;
+  for (const ToolEntry& tool : kTools)
+  {
+    auto* button = new QPushButton(tool.label, toolsWidget);
+    button->setStyleSheet(toolTileStyle(tool.color));
+    button->setCursor(Qt::PointingHandCursor);
+    button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    connect(button, &QPushButton::clicked, this, tool.slot);
+    toolsLayout->addWidget(button, index / columns, index % columns);
+    ++index;
+  }
+  // The odd one out spans the empty cell beside it, so the block ends on a
+  // straight edge instead of a gap.
+  if (columns == 2 && (index % columns) != 0)
+  {
+    toolsLayout->addWidget(toolsLayout->itemAtPosition((index - 1) / columns, (index - 1) % columns)->widget(),
+                            (index - 1) / columns, 0, 1, columns);
+  }
 
   topRow->addWidget(outline(toolsWidget, central));
 
