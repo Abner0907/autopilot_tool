@@ -351,11 +351,16 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   // Scrubbing the replay drags the plots' shared time tracker with it, so
   // the curves read out the same instant the model is showing.
   connect(_replayPanel, &ULogReplayPanel::timeChanged, this, [this](double seconds) {
-    if (auto* grid = _plotTabs->currentGrid())
+    // Every tab, not just the visible one: switching tabs mid-replay
+    // should not leave the marker behind.
+    for (int i = 0; i < _plotTabs->tabCount(); ++i)
     {
-      for (ULogPlotWidget* plot : grid->plots())
+      if (ULogPlotGrid* grid = _plotTabs->gridAt(i))
       {
-        plot->setTrackerTime(seconds, true);
+        for (ULogPlotWidget* plot : grid->plots())
+        {
+          plot->setReplayMarker(seconds, true);
+        }
       }
     }
   });
@@ -484,9 +489,13 @@ void ULogViewerWindow::loadFile(const QString& path)
 
   _fileBytes.assign(bytes.begin(), bytes.end());
 
-  // Drop every plot and cached curve before the parser goes away - the
-  // cached ULogCurveData own their samples, but the tree/plots must not
-  // keep showing curves that belong to the previous file.
+  // Keep the plot layout across the load: the cached ULogCurveData belong
+  // to the parser that is about to go away, so the plots have to be torn
+  // down, but the arrangement and the curve names are re-applied against
+  // the new log once it is open. Switching logs to compare the same
+  // signals is the common case, and rebuilding the plots by hand each
+  // time is the tedious part of it.
+  const QJsonArray previousLayout = captureLayout();
   _plotTabs->resetToSingleTab();
   _curveCache.clear();
   _curveTree->clear();
@@ -529,6 +538,11 @@ void ULogViewerWindow::loadFile(const QString& path)
     QApplication::restoreOverrideCursor();
     _parser.reset();
     _fileBytes.clear();
+    // The plots were torn down before the load; put the arrangement back
+    // so a file that fails to open does not also cost the user their
+    // layout. The curves cannot be resolved without a log, so the plots
+    // come back empty.
+    applyLayout(previousLayout, /*refit=*/false);
     QMessageBox::warning(this, "Parse Failed",
                          QString("Failed to parse %1 file:\n%2")
                              .arg(isDataflash ? "dataflash" : "ULog")
@@ -562,6 +576,7 @@ void ULogViewerWindow::loadFile(const QString& path)
 
   _fileLabel->setText(QFileInfo(path).fileName());
   populateCurveTree();
+  applyLayout(previousLayout, /*refit=*/true);
   populateInfo();
   populateParameters();
   populateLogs();
@@ -788,15 +803,8 @@ void ULogViewerWindow::addXYCurveToPlot(ULogPlotWidget* plot, const QStringList&
   plot->setXYCurve(curveNames[1] + "  vs  " + curveNames[0], xy);
 }
 
-void ULogViewerWindow::onSaveLayoutClicked()
+QJsonArray ULogViewerWindow::captureLayout() const
 {
-  const QString path =
-      QFileDialog::getSaveFileName(this, "Save plot layout", QString(), "Plot layout (*.json)");
-  if (path.isEmpty())
-  {
-    return;
-  }
-
   QJsonArray tabs;
   for (int i = 0; i < _plotTabs->tabCount(); ++i)
   {
@@ -809,6 +817,55 @@ void ULogViewerWindow::onSaveLayoutClicked()
     tab["name"] = _plotTabs->tabName(i);
     tabs.append(tab);
   }
+  return tabs;
+}
+
+void ULogViewerWindow::applyLayout(const QJsonArray& tabs, bool refit)
+{
+  if (tabs.isEmpty())
+  {
+    return;
+  }
+
+  // Curve names are resolved against whatever file is currently loaded, so
+  // a layout survives both a saved-layout file and a change of log; names
+  // the current log does not have are simply skipped.
+  auto resolver = [this](const QString& name) { return curveData(name); };
+
+  _plotTabs->resetToSingleTab();
+  for (int i = 0; i < tabs.size(); ++i)
+  {
+    const QJsonObject tabObj = tabs[i].toObject();
+    ULogPlotGrid* grid = (i == 0) ? _plotTabs->gridAt(0) : _plotTabs->addTab(tabObj["name"].toString());
+    if (i == 0)
+    {
+      // gridAt(0) already exists after the reset; rename it to match.
+      _plotTabs->setTabName(0, tabObj["name"].toString());
+    }
+    if (!grid)
+    {
+      continue;
+    }
+    grid->restoreLayout(tabObj, resolver);
+    if (refit)
+    {
+      // A different log covers a different time span, so the ranges saved
+      // with the layout would leave the curves off screen.
+      grid->zoomAllToFit();
+    }
+  }
+}
+
+void ULogViewerWindow::onSaveLayoutClicked()
+{
+  const QString path =
+      QFileDialog::getSaveFileName(this, "Save plot layout", QString(), "Plot layout (*.json)");
+  if (path.isEmpty())
+  {
+    return;
+  }
+
+  const QJsonArray tabs = captureLayout();
 
   QJsonObject root;
   root["version"] = 1;
@@ -847,32 +904,7 @@ void ULogViewerWindow::onLoadLayoutClicked()
     return;
   }
 
-  const QJsonArray tabs = doc.object()["tabs"].toArray();
-  if (tabs.isEmpty())
-  {
-    return;
-  }
-
-  // Curve names are resolved against whatever file is currently loaded, so
-  // a layout can be reused across logs; names that don't exist in this log
-  // are simply skipped.
-  auto resolver = [this](const QString& name) { return curveData(name); };
-
-  _plotTabs->resetToSingleTab();
-  for (int i = 0; i < tabs.size(); ++i)
-  {
-    const QJsonObject tabObj = tabs[i].toObject();
-    ULogPlotGrid* grid = (i == 0) ? _plotTabs->gridAt(0) : _plotTabs->addTab(tabObj["name"].toString());
-    if (i == 0)
-    {
-      // gridAt(0) already exists after the reset; rename it to match.
-      _plotTabs->setTabName(0, tabObj["name"].toString());
-    }
-    if (grid)
-    {
-      grid->restoreLayout(tabObj, resolver);
-    }
-  }
+  applyLayout(doc.object()["tabs"].toArray(), /*refit=*/false);
 }
 
 void ULogViewerWindow::onCurveActivated(QTreeWidgetItem* item, int)

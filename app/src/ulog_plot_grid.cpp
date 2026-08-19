@@ -265,6 +265,7 @@ QJsonObject ULogPlotGrid::nodeToJson(QWidget* node) const
     {
       QJsonObject c;
       c["name"] = name;
+      c["color"] = plot->curveColor(name).name();
       const ULogTransformSpec spec = plot->curveTransform(name);
       if (spec.type != ULogTransformSpec::None)
       {
@@ -374,6 +375,10 @@ QWidget* ULogPlotGrid::nodeFromJson(const QJsonObject& obj, const CurveResolver&
       if (auto data = resolver(name))
       {
         plot->addCurve(name, data);
+        if (c.contains("color"))
+        {
+          plot->setCurveColor(name, QColor(c["color"].toString()));
+        }
         if (c.contains("filter"))
         {
           ULogTransformSpec spec;

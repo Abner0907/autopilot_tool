@@ -80,6 +80,10 @@ public:
 
   void addCurve(const QString& name, const std::shared_ptr<const ULogCurveData>& data);
   void removeCurve(const QString& name);
+  // Curve colours are assigned automatically as curves are added; this
+  // overrides one, and the choice is kept in the saved layout.
+  void setCurveColor(const QString& name, const QColor& color);
+  QColor curveColor(const QString& name) const;
   void clearCurves();
   bool hasCurve(const QString& name) const;
   int curveCount() const { return _curves.size(); }
@@ -98,6 +102,11 @@ public:
 
   // Vertical time cursor, shared across plots by the owning grid.
   void setTrackerTime(double t, bool visible);
+  // The replay position, which is a different thing from the mouse
+  // tracker: it is driven by playback rather than by the pointer, so it
+  // is drawn as a thick red line that cannot be confused with the thin
+  // dashed line following the cursor.
+  void setReplayMarker(double t, bool visible);
 
   void setSelected(bool selected);
 
@@ -165,6 +174,10 @@ private:
   // denser than the canvas), which the painter uses to decide whether
   // antialiasing is worth its cost.
   bool decimate(const ULogCurveData& data, const QRectF& canvas, QPolygonF& out) const;
+  // Asks for a colour and applies it - from the context menu, or from a
+  // click on the curve's legend row.
+  void pickCurveColor(const QString& name);
+  int legendRowAt(const QPoint& pos) const;
 
   static QColor colorForIndex(int index);
   static void niceTicks(double lo, double hi, int maxTicks, QVector<double>& ticks);
@@ -184,6 +197,8 @@ private:
 
   double _trackerTime = 0.0;
   bool _trackerVisible = false;
+  double _replayTime = 0.0;
+  bool _replayVisible = false;
 
   bool _selected = false;
   CurveStyle _style = Lines;

@@ -16,8 +16,17 @@ namespace
 constexpr int kMarginLeft = 58;
 constexpr int kMarginRight = 8;
 constexpr int kMarginTop = 6;
-constexpr int kMarginBottom = 18;
-constexpr int kLegendRowHeight = 14;
+// The strip under the canvas holding the x-axis tick labels, and one
+// legend row below it - derived from the font so the two cannot overlap.
+int tickBandHeight(const QFontMetrics& metrics)
+{
+  return metrics.height() + 5;
+}
+
+int legendRowHeight(const QFontMetrics& metrics)
+{
+  return metrics.height() + 3;
+}
 constexpr const char* kInspectorCurveMime = "application/x-mavlink-inspector-curve";
 }  // namespace
 
@@ -117,12 +126,13 @@ void PlotWidget::pushSample(const QString& name, double value)
 
 QRectF PlotWidget::canvasRect() const
 {
+  const QFontMetrics metrics(font());
   const int legendRows = _series.isEmpty() ? 0 : _series.size();
-  const int bottom = kMarginBottom + legendRows * kLegendRowHeight;
+  const int bottom = tickBandHeight(metrics) + legendRows * legendRowHeight(metrics) + 4;
   QRectF r = QRectF(rect()).adjusted(kMarginLeft, kMarginTop, -kMarginRight, -bottom);
   if (r.width() < 10 || r.height() < 10)
   {
-    r = QRectF(rect()).adjusted(kMarginLeft, kMarginTop, -kMarginRight, -kMarginBottom);
+    r = QRectF(rect()).adjusted(kMarginLeft, kMarginTop, -kMarginRight, -tickBandHeight(metrics));
   }
   return r;
 }
@@ -369,10 +379,13 @@ void PlotWidget::paintEvent(QPaintEvent*)
   for (auto it = _series.constBegin(); it != _series.constEnd(); ++it)
   {
     const Series& series = it.value();
-    const int y = static_cast<int>(canvas.bottom()) + kMarginBottom + row * kLegendRowHeight - 2;
+    const QFontMetrics metrics(painter.font());
+    const int y = static_cast<int>(canvas.bottom()) + tickBandHeight(metrics) + row * legendRowHeight(metrics) +
+                  metrics.ascent();
 
     painter.setPen(QPen(series.color, 2));
-    painter.drawLine(static_cast<int>(canvas.left()), y - 4, static_cast<int>(canvas.left()) + 14, y - 4);
+    const int swatch = y - metrics.ascent() / 2 + 1;
+    painter.drawLine(static_cast<int>(canvas.left()), swatch, static_cast<int>(canvas.left()) + 14, swatch);
 
     QString label = it.key();
     if (!series.samples.isEmpty())

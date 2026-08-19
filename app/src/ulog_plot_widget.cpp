@@ -9,7 +9,10 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QMimeData>
+#include <QColorDialog>
+#include <QIcon>
 #include <QMenu>
+#include <QPixmap>
 #include <QFontMetrics>
 #include <algorithm>
 #include <cmath>
@@ -25,8 +28,20 @@ constexpr const char* kXYMimeType = "application/x-ulog-xy";
 constexpr int kMarginLeft = 62;
 constexpr int kMarginRight = 10;
 constexpr int kMarginTop = 8;
-constexpr int kMarginBottom = 22;
-constexpr int kLegendRowHeight = 15;
+
+// The strip under the canvas holding the x-axis tick labels, and the
+// height of one legend row below it. Both are derived from the font
+// rather than fixed, so the legend cannot land on top of the tick labels
+// at whatever point size the platform gives us.
+int tickBandHeight(const QFontMetrics& metrics)
+{
+  return metrics.height() + 6;
+}
+
+int legendRowHeight(const QFontMetrics& metrics)
+{
+  return metrics.height() + 3;
+}
 }  // namespace
 
 const char* ulogCurveMimeType()
@@ -105,6 +120,35 @@ void ULogPlotWidget::addCurve(const QString& name, const std::shared_ptr<const U
     recomputeYRange();
     update();
   }
+}
+
+void ULogPlotWidget::setCurveColor(const QString& name, const QColor& color)
+{
+  if (!color.isValid())
+  {
+    return;
+  }
+  for (Curve& curve : _curves)
+  {
+    if (curve.name == name)
+    {
+      curve.color = color;
+      update();
+      return;
+    }
+  }
+}
+
+QColor ULogPlotWidget::curveColor(const QString& name) const
+{
+  for (const Curve& curve : _curves)
+  {
+    if (curve.name == name)
+    {
+      return curve.color;
+    }
+  }
+  return QColor();
 }
 
 void ULogPlotWidget::removeCurve(const QString& name)
@@ -249,6 +293,17 @@ void ULogPlotWidget::recomputeYRange()
   _yMax = yMax;
 }
 
+void ULogPlotWidget::setReplayMarker(double t, bool visible)
+{
+  if (_replayTime == t && _replayVisible == visible)
+  {
+    return;  // playback repaints every frame; do not repaint for nothing
+  }
+  _replayTime = t;
+  _replayVisible = visible;
+  update();
+}
+
 void ULogPlotWidget::setTrackerTime(double t, bool visible)
 {
   _trackerTime = t;
@@ -267,12 +322,14 @@ void ULogPlotWidget::setSelected(bool selected)
 
 QRectF ULogPlotWidget::canvasRect() const
 {
+  const QFontMetrics metrics(font());
   const int legendRows = _curves.isEmpty() ? 0 : _curves.size();
-  const int bottom = kMarginBottom + legendRows * kLegendRowHeight;
+  const int bottom = tickBandHeight(metrics) + legendRows * legendRowHeight(metrics) + 4;
   QRectF r = QRectF(rect()).adjusted(kMarginLeft, kMarginTop, -kMarginRight, -bottom);
   if (r.width() < 10 || r.height() < 10)
   {
-    r = QRectF(rect()).adjusted(kMarginLeft, kMarginTop, -kMarginRight, -kMarginBottom);
+    // Too small for the legend; keep the plot itself usable.
+    r = QRectF(rect()).adjusted(kMarginLeft, kMarginTop, -kMarginRight, -tickBandHeight(metrics));
   }
   return r;
 }
@@ -528,6 +585,47 @@ void ULogPlotWidget::paintEvent(QPaintEvent*)
   }
   p.restore();
 
+  // Replay position: thick and red, so that during playback it reads as
+  // the flight's current time rather than as another cursor line.
+  if (_replayVisible && _replayTime >= _xMin && _replayTime <= _xMax)
+  {
+    const double px = xToPixel(_replayTime, canvas);
+    // An opaque casing under a dark red line: the default curve palette
+    // contains a red of its own, and a thin marker in a similar red
+    // disappears into it exactly when the plot is busiest.
+    const QColor markerColour(0xb7, 0x1c, 0x1c);
+    p.setPen(QPen(Qt::white, 6.0));
+    p.drawLine(QPointF(px, canvas.top()), QPointF(px, canvas.bottom()));
+    p.setPen(QPen(markerColour, 3.0));
+    p.drawLine(QPointF(px, canvas.top()), QPointF(px, canvas.bottom()));
+
+    // Playhead arrows at both ends, which read as a position marker
+    // whatever the curves underneath are doing.
+    p.setPen(Qt::NoPen);
+    p.setBrush(markerColour);
+    QPolygonF top;
+    top << QPointF(px - 6, canvas.top()) << QPointF(px + 6, canvas.top()) << QPointF(px, canvas.top() + 8);
+    p.drawPolygon(top);
+    QPolygonF bottom;
+    bottom << QPointF(px - 6, canvas.bottom()) << QPointF(px + 6, canvas.bottom())
+            << QPointF(px, canvas.bottom() - 8);
+    p.drawPolygon(bottom);
+
+    // A small tab at the top carrying the time, so the marker says what
+    // it is even in a plot the reader has just glanced at.
+    const QString label = QString::number(_replayTime, 'f', 1) + " s";
+    const QFontMetrics metrics(p.font());
+    // Inside the canvas: the top margin is only a few pixels, so a tab
+    // above it would be clipped by the widget edge.
+    const QRectF tab(px - metrics.horizontalAdvance(label) / 2.0 - 4, canvas.top() + 2,
+                      metrics.horizontalAdvance(label) + 8, metrics.height() + 2);
+    p.setPen(Qt::NoPen);
+    p.setBrush(markerColour);
+    p.drawRect(tab);
+    p.setPen(Qt::white);
+    p.drawText(tab, Qt::AlignCenter, label);
+  }
+
   // Time tracker + per-curve value readout at that time.
   if (_trackerVisible && _trackerTime >= _xMin && _trackerTime <= _xMax)
   {
@@ -564,9 +662,13 @@ void ULogPlotWidget::paintEvent(QPaintEvent*)
   int row = 0;
   for (const Curve& c : _curves)
   {
-    const int y = static_cast<int>(canvas.bottom()) + kMarginBottom + row * kLegendRowHeight - 2;
+    // Below the tick-label strip, not across it.
+    const QFontMetrics metrics(p.font());
+    const int y = static_cast<int>(canvas.bottom()) + tickBandHeight(metrics) + row * legendRowHeight(metrics) +
+                  metrics.ascent();
     p.setPen(QPen(c.color, 2));
-    p.drawLine(static_cast<int>(canvas.left()), y - 4, static_cast<int>(canvas.left()) + 14, y - 4);
+    const int swatch = y - metrics.ascent() / 2 + 1;
+    p.drawLine(static_cast<int>(canvas.left()), swatch, static_cast<int>(canvas.left()) + 14, swatch);
 
     QString label = c.name;
     if (_trackerVisible)
@@ -628,6 +730,19 @@ void ULogPlotWidget::wheelEvent(QWheelEvent* event)
 
 void ULogPlotWidget::mousePressEvent(QMouseEvent* event)
 {
+  // A click on a curve's legend row picks its colour - the legend is
+  // where the eye already is when the colours need sorting out.
+  if (event->button() == Qt::LeftButton)
+  {
+    const int row = legendRowAt(event->pos());
+    if (row >= 0)
+    {
+      pickCurveColor(_curves[row].name);
+      event->accept();
+      return;
+    }
+  }
+
   emit selected();
 
   if (_curves.isEmpty())
@@ -778,6 +893,19 @@ void ULogPlotWidget::contextMenuEvent(QContextMenuEvent* event)
   QAction* clear = menu.addAction("Remove All Curves");
   clear->setEnabled(!_curves.isEmpty());
 
+  QMenu* colourMenu = menu.addMenu("Curve Colour");
+  colourMenu->setEnabled(!_curves.isEmpty());
+  QVector<QAction*> colourActions;
+  for (const Curve& c : _curves)
+  {
+    // A swatch of the curve's own colour, so the menu reads like the
+    // legend it corresponds to.
+    QPixmap swatch(12, 12);
+    swatch.fill(c.color);
+    QAction* action = colourMenu->addAction(QIcon(swatch), c.name);
+    colourActions.append(action);
+  }
+
   QMenu* removeMenu = menu.addMenu("Remove Curve");
   removeMenu->setEnabled(!_curves.isEmpty());
   QVector<QAction*> removeActions;
@@ -846,12 +974,44 @@ void ULogPlotWidget::contextMenuEvent(QContextMenuEvent* event)
   }
   else
   {
+    const int colourIdx = colourActions.indexOf(chosen);
+    if (colourIdx >= 0)
+    {
+      pickCurveColor(colourActions[colourIdx]->text());
+      return;
+    }
     const int idx = removeActions.indexOf(chosen);
     if (idx >= 0)
     {
       removeCurve(removeActions[idx]->text());
     }
   }
+}
+
+void ULogPlotWidget::pickCurveColor(const QString& name)
+{
+  const QColor current = curveColor(name);
+  const QColor chosen = QColorDialog::getColor(current.isValid() ? current : Qt::white, this,
+                                                QString("Colour for %1").arg(name));
+  setCurveColor(name, chosen);
+}
+
+// Which legend row, if any, a point below the canvas falls on.
+int ULogPlotWidget::legendRowAt(const QPoint& pos) const
+{
+  if (_curves.isEmpty())
+  {
+    return -1;
+  }
+  const QRectF canvas = canvasRect();
+  const QFontMetrics metrics(font());
+  const int top = static_cast<int>(canvas.bottom()) + tickBandHeight(metrics);
+  if (pos.y() < top || pos.x() < canvas.left())
+  {
+    return -1;
+  }
+  const int row = (pos.y() - top) / legendRowHeight(metrics);
+  return row < _curves.size() ? row : -1;
 }
 
 void ULogPlotWidget::dragEnterEvent(QDragEnterEvent* event)

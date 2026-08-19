@@ -3,6 +3,7 @@
 #include <QWidget>
 #include <QTreeWidget>
 #include <QHash>
+#include <QJsonArray>
 #include <memory>
 #include <vector>
 
@@ -99,6 +100,11 @@ private:
   // Runs the analysis framework over the loaded log and shows the report.
   void populateAnalysis();
   void applyLogFilter(const QString& text);
+  // The plot layout - tabs, tiling, curves, styles - as JSON. Used by the
+  // Save/Load Layout buttons and to carry the layout across a file load,
+  // since curve names are resolved against whatever log is open.
+  QJsonArray captureLayout() const;
+  void applyLayout(const QJsonArray& tabs, bool refit);
   void addCurvesToPlot(ULogPlotWidget* plot, const QStringList& curveNames);
   void addXYCurveToPlot(ULogPlotWidget* plot, const QStringList& curveNames);
   // Pairs two time series into one XY curve by matching each sample of the
