@@ -4,6 +4,7 @@
 #include <QWidget>
 
 class QCheckBox;
+class QSplitter;
 class QComboBox;
 class QLabel;
 class QPushButton;
@@ -34,10 +35,19 @@ public:
   // it; pass nullptr to clear.
   void setTrack(const ULogReplayTrack* track);
 
+  // Shows the viewer's plot area underneath the replay, so the curves can
+  // be read at the instant the model is showing. The widget is owned by
+  // the caller and is only reparented here; nullptr hands it back.
+  void setPlotArea(QWidget* plots);
+  bool showsPlots() const;
+
 signals:
   // Current replay position, in seconds since the start of the log - the
   // same axis the plots use.
   void timeChanged(double seconds);
+  // The "Show plots" checkbox; the viewer owns the plot area, so it does
+  // the moving.
+  void plotAreaRequested(bool visible);
 
 protected:
   // Keeps the overlays pinned to the map's corners as it resizes.
@@ -64,6 +74,10 @@ private:
   ULogStickWidget* _leftStick;   // throttle / yaw
   ULogStickWidget* _rightStick;  // pitch / roll
   QLabel* _modeLabel;            // flight mode in force, under the sticks
+
+  QSplitter* _splitter;
+  QWidget* _plotArea = nullptr;
+  QCheckBox* _showPlotsCheck;
 
   QComboBox* _mapSourceCombo;
   QCheckBox* _followCheck;

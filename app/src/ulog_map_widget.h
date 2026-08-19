@@ -159,11 +159,23 @@ private:
   QString tileUrl(int x, int y, int zoom) const;
   QString tileKey(int x, int y, int zoom) const;
   void requestTile(int x, int y, int zoom);
+  // Highest zoom the current provider actually serves imagery for. Above
+  // it there is nothing to fetch, so the view upscales what it has.
+  int maxTileZoom() const;
+  // The tile itself if it is cached, otherwise the matching part of an
+  // already-cached tile from a lower zoom - which is what keeps the map
+  // on screen while a new zoom level loads.
+  bool cachedTile(int x, int y, int zoom, QPixmap* pixmap, QRectF* source) const;
   void rebuildProjectedTrack();
 
   QNetworkAccessManager* _network;
   QHash<QString, QPixmap> _tiles;
+  QVector<QString> _tileOrder;  // insertion order, for eviction
   QSet<QString> _pending;
+  // Tiles the server said do not exist. Without this every repaint asks
+  // again, which is how a few missing tiles turn into a rate-limited
+  // provider and an empty map.
+  QSet<QString> _missing;
 
   QVector<ULogGpsFix> _track;
   QVector<QPointF> _projected;  // track in tile coords at _zoom

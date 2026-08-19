@@ -7,11 +7,14 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QShortcut>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QTimer>
 #include <QVBoxLayout>
 
 #include <cmath>
+
+#include <QSplitter>
 
 #include "ulog_map_widget.h"
 #include "ulog_replay_overlays.h"
@@ -41,7 +44,17 @@ QString formatTime(double seconds)
 
 ULogReplayPanel::ULogReplayPanel(QWidget* parent) : QWidget(parent)
 {
-  auto* layout = new QVBoxLayout(this);
+  // The replay content sits in a splitter so the viewer's plot area can
+  // be dropped in underneath it - watching the model and reading the
+  // curves at the same instant is the point of the replay.
+  auto* outer = new QVBoxLayout(this);
+  outer->setContentsMargins(0, 0, 0, 0);
+  _splitter = new QSplitter(Qt::Vertical, this);
+  outer->addWidget(_splitter);
+
+  auto* content = new QWidget(_splitter);
+  _splitter->addWidget(content);
+  auto* layout = new QVBoxLayout(content);
 
   // --- top toolbar ---------------------------------------------------
   auto* toolbar = new QHBoxLayout;
@@ -57,6 +70,11 @@ ULogReplayPanel::ULogReplayPanel(QWidget* parent) : QWidget(parent)
 
   _followCheck = new QCheckBox("Camera tracks vehicle", this);
   toolbar->addWidget(_followCheck);
+
+  _showPlotsCheck = new QCheckBox("Show plots", this);
+  _showPlotsCheck->setToolTip("Show the Plot tab's curves under the replay, with the playback marker on them.");
+  connect(_showPlotsCheck, &QCheckBox::toggled, this, &ULogReplayPanel::plotAreaRequested);
+  toolbar->addWidget(_showPlotsCheck);
 
   // Zooming and panning can leave the flight off screen - especially in
   // 3D, where there is no obvious "back" - so both ways home are one
@@ -198,6 +216,33 @@ ULogReplayPanel::ULogReplayPanel(QWidget* parent) : QWidget(parent)
   connect(playShortcut, &QShortcut::activated, this, &ULogReplayPanel::onPlayPause);
 
   setTrack(nullptr);
+}
+
+void ULogReplayPanel::setPlotArea(QWidget* plots)
+{
+  if (_plotArea == plots)
+  {
+    return;
+  }
+  _plotArea = plots;
+  if (plots)
+  {
+    _splitter->addWidget(plots);
+    plots->show();
+    // Two thirds replay, one third plots: the replay is what is being
+    // watched, the curves are the detail alongside it.
+    _splitter->setSizes({ height() * 2 / 3, height() / 3 });
+  }
+  if (_showPlotsCheck->isChecked() != (plots != nullptr))
+  {
+    const QSignalBlocker blocker(_showPlotsCheck);
+    _showPlotsCheck->setChecked(plots != nullptr);
+  }
+}
+
+bool ULogReplayPanel::showsPlots() const
+{
+  return _plotArea != nullptr;
 }
 
 void ULogReplayPanel::setTrack(const ULogReplayTrack* track)

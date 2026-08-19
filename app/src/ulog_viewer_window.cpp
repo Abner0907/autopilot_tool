@@ -229,6 +229,8 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
 
   auto* splitter = new QSplitter(Qt::Horizontal, plotTab);
   plotLayout->addWidget(splitter, /*stretch=*/1);
+  _plotPane = splitter;
+  _plotHostLayout = plotLayout;
 
   auto* leftPane = new QWidget(splitter);
   auto* leftLayout = new QVBoxLayout(leftPane);
@@ -281,6 +283,7 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
 
   _plotTabs = new ULogPlotTabs(rightPane);
   rightLayout->addWidget(_plotTabs, /*stretch=*/1);
+
   splitter->addWidget(rightPane);
   splitter->setStretchFactor(0, 0);
   splitter->setStretchFactor(1, 1);
@@ -315,6 +318,17 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
           [this](ULogPlotWidget* target, const QStringList& names) { addCurvesToPlot(target, names); });
   connect(_plotTabs, &ULogPlotTabs::xyCurveDropped, this,
           [this](ULogPlotWidget* target, const QStringList& names) { addXYCurveToPlot(target, names); });
+
+  // Shown in the pane's place while it is being displayed under the
+  // replay - an empty tab with no explanation is worse than the sentence
+  // that explains it.
+  _plotMovedLabel = new QLabel("The plots are shown under the replay.\n"
+                                "Untick \"Show plots\" in the Replay tab to bring them back here.",
+                                plotTab);
+  _plotMovedLabel->setAlignment(Qt::AlignCenter);
+  _plotMovedLabel->setWordWrap(true);
+  _plotMovedLabel->hide();
+  plotLayout->addWidget(_plotMovedLabel, /*stretch=*/1);
 
   tabs->addTab(plotTab, "Plot");
 
@@ -363,6 +377,7 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
       }
     }
   });
+  connect(_replayPanel, &ULogReplayPanel::plotAreaRequested, this, &ULogViewerWindow::setPlotsUnderReplay);
   tabs->addTab(_replayPanel, "Replay");
 
   // --- Analysis tab (hidden until unlocked - see eventFilter()) -----
@@ -459,6 +474,25 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   _logTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
   logsTabLayout->addWidget(_logTable);
   tabs->addTab(logsTab, "Message Logs");
+}
+
+void ULogViewerWindow::setPlotsUnderReplay(bool underReplay)
+{
+  if (underReplay)
+  {
+    // One plot area, moved rather than duplicated: the curves, tabs and
+    // tiling are the same ones, so nothing has to be set up twice and the
+    // two views cannot drift apart.
+    _replayPanel->setPlotArea(_plotPane);
+    _plotMovedLabel->show();
+  }
+  else
+  {
+    _replayPanel->setPlotArea(nullptr);
+    _plotHostLayout->insertWidget(0, _plotPane, /*stretch=*/1);
+    _plotPane->show();
+    _plotMovedLabel->hide();
+  }
 }
 
 void ULogViewerWindow::onOpenFileClicked()

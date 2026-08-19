@@ -235,7 +235,9 @@ void ULogMapWidget::setMapSource(MapSource source)
   _source = source;
   // Cached tiles belong to the previous provider.
   _tiles.clear();
+  _tileOrder.clear();
   _pending.clear();
+  _missing.clear();
   // Switching between WGS-84 and GCJ-02 providers moves every point.
   if (datumChanged != sourceUsesGcj02())
   {
@@ -301,10 +303,53 @@ QString ULogMapWidget::tileKey(int x, int y, int zoom) const
   return QString("%1/%2/%3/%4").arg(static_cast<int>(_source)).arg(zoom).arg(x).arg(y);
 }
 
+int ULogMapWidget::maxTileZoom() const
+{
+  // Beyond these the providers return an error rather than imagery.
+  return sourceUsesGcj02() ? 18 : 21;
+}
+
+bool ULogMapWidget::cachedTile(int x, int y, int zoom, QPixmap* pixmap, QRectF* source) const
+{
+  const auto exact = _tiles.constFind(tileKey(x, y, zoom));
+  if (exact != _tiles.constEnd())
+  {
+    *pixmap = *exact;
+    *source = QRectF(0, 0, kTileSize, kTileSize);
+    return true;
+  }
+
+  // Walk up the pyramid: one tile at zoom-n covers 2^n tiles here, so the
+  // matching quarter (or sixteenth, ...) of it can stand in - blurry, but
+  // continuous. This is what stops the map blanking out on every zoom
+  // change, and what keeps something on screen past the provider's own
+  // maximum zoom.
+  for (int up = 1; up <= 8 && zoom - up >= kMinZoom; ++up)
+  {
+    const int factor = 1 << up;
+    const int ancestorX = (x >= 0 ? x : x - factor + 1) / factor;
+    const int ancestorY = (y >= 0 ? y : y - factor + 1) / factor;
+    const auto it = _tiles.constFind(tileKey(ancestorX, ancestorY, zoom - up));
+    if (it == _tiles.constEnd())
+    {
+      continue;
+    }
+    const double part = static_cast<double>(kTileSize) / factor;
+    *source = QRectF((x - ancestorX * factor) * part, (y - ancestorY * factor) * part, part, part);
+    *pixmap = *it;
+    return true;
+  }
+  return false;
+}
+
 void ULogMapWidget::requestTile(int x, int y, int zoom)
 {
+  if (zoom > maxTileZoom())
+  {
+    return;  // nothing to fetch up here; cachedTile() upscales instead
+  }
   const QString key = tileKey(x, y, zoom);
-  if (_tiles.contains(key) || _pending.contains(key))
+  if (_tiles.contains(key) || _pending.contains(key) || _missing.contains(key))
   {
     return;
   }
@@ -332,7 +377,16 @@ void ULogMapWidget::onTileFetched(QNetworkReply* reply)
 
   if (reply->error() != QNetworkReply::NoError)
   {
-    return;  // leave the tile blank; the grid still shows where it belongs
+    // "This tile does not exist" is permanent - remember it, or every
+    // repaint asks for it again. A timeout or a dropped connection is
+    // not, so those stay retryable.
+    if (reply->error() == QNetworkReply::ContentNotFoundError ||
+        reply->error() == QNetworkReply::ContentAccessDenied ||
+        reply->error() == QNetworkReply::ContentGoneError)
+    {
+      _missing.insert(key);
+    }
+    return;
   }
 
   QPixmap pixmap;
@@ -341,13 +395,20 @@ void ULogMapWidget::onTileFetched(QNetworkReply* reply)
     return;
   }
 
-  // Crude cap: once full, drop everything and start over rather than
-  // tracking per-tile age - panning refetches only what's on screen.
-  if (_tiles.size() > kMaxCachedTiles)
-  {
-    _tiles.clear();
-  }
+  // Evict oldest-first. Clearing the whole cache (which is what this did)
+  // threw away the lower-zoom tiles the fallback needs, so a busy view -
+  // the tilted 3D one asks for hundreds of tiles at once - spent its time
+  // refetching what it had just discarded.
   _tiles.insert(key, pixmap);
+  _tileOrder.append(key);
+  while (_tileOrder.size() > kMaxCachedTiles)
+  {
+    const QString oldest = _tileOrder.takeFirst();
+    if (oldest != key)
+    {
+      _tiles.remove(oldest);
+    }
+  }
   update();
 }
 
@@ -432,19 +493,19 @@ void ULogMapWidget::paintFlat(QPainter& painter)
       }
 
       const QRectF dest(origin.x() + tx * kTileSize, origin.y() + ty * kTileSize, kTileSize, kTileSize);
-      const QString key = tileKey(wrappedX, ty, _zoom);
-      const auto it = _tiles.constFind(key);
-      if (it != _tiles.constEnd())
+      QPixmap pixmap;
+      QRectF source;
+      if (cachedTile(wrappedX, ty, _zoom, &pixmap, &source))
       {
-        painter.drawPixmap(dest, *it, QRectF(0, 0, kTileSize, kTileSize));
+        painter.drawPixmap(dest, pixmap, source);
       }
       else
       {
         painter.fillRect(dest, QColor(0x2b, 0x2b, 0x2b));
         painter.setPen(QColor(0x3a, 0x3a, 0x3a));
         painter.drawRect(dest);
-        requestTile(wrappedX, ty, _zoom);
       }
+      requestTile(wrappedX, ty, _zoom);
     }
   }
 
@@ -745,27 +806,29 @@ void ULogMapWidget::paintTilted(QPainter& painter)
       }
 
       ++drawn;
-      const QString key = tileKey(wrappedX, ty, _zoom);
-      const auto it = _tiles.constFind(key);
-      if (it == _tiles.constEnd())
+      requestTile(wrappedX, ty, _zoom);
+
+      QPixmap pixmap;
+      QRectF source;
+      if (!cachedTile(wrappedX, ty, _zoom, &pixmap, &source))
       {
         painter.setPen(Qt::NoPen);
         painter.setBrush(QColor(0x2b, 0x2b, 0x2b));
         painter.drawPolygon(quad);
-        requestTile(wrappedX, ty, _zoom);
         continue;
       }
 
       QTransform transform;
-      QPolygonF source;
-      source << QPointF(0, 0) << QPointF(kTileSize, 0) << QPointF(kTileSize, kTileSize) << QPointF(0, kTileSize);
-      if (!QTransform::quadToQuad(source, expandQuad(quad, 0.6), transform))
+      QPolygonF sourceQuad;
+      sourceQuad << QPointF(0, 0) << QPointF(kTileSize, 0) << QPointF(kTileSize, kTileSize)
+                  << QPointF(0, kTileSize);
+      if (!QTransform::quadToQuad(sourceQuad, expandQuad(quad, 0.6), transform))
       {
         continue;
       }
       painter.save();
       painter.setTransform(transform, /*combine=*/true);
-      painter.drawPixmap(QRectF(0, 0, kTileSize, kTileSize), *it, QRectF(0, 0, kTileSize, kTileSize));
+      painter.drawPixmap(QRectF(0, 0, kTileSize, kTileSize), pixmap, source);
       painter.restore();
     }
   }

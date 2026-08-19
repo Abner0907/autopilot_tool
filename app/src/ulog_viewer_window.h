@@ -4,6 +4,8 @@
 #include <QTreeWidget>
 #include <QHash>
 #include <QJsonArray>
+
+class QVBoxLayout;
 #include <memory>
 #include <vector>
 
@@ -121,6 +123,13 @@ private:
   QLineEdit* _curveSearch;
   ULogCurveTree* _curveTree;
   ULogPlotTabs* _plotTabs;
+  // The whole plot pane - curve tree and plots - can be shown under the
+  // replay instead of in the Plot tab. These remember where it belongs
+  // and stand in while it is away.
+  QWidget* _plotPane;
+  QVBoxLayout* _plotHostLayout;
+  QLabel* _plotMovedLabel;
+  void setPlotsUnderReplay(bool underReplay);
 
   QTableWidget* _infoTable;
 
