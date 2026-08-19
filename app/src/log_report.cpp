@@ -4,11 +4,18 @@
 #include <QMarginsF>
 #include <QPageLayout>
 #include <QPageSize>
+#include <QPainter>
 #include <QPdfWriter>
+#include <QAbstractTextDocumentLayout>
+#include <QTextBlock>
 #include <QTextDocument>
+#include <QTextFrame>
 #include <QUrl>
 
+#include <memory>
+
 #include "docx_writer.h"
+#include "pdf_outline.h"
 #include "log_report_charts.h"
 
 namespace loganalysis
@@ -128,15 +135,18 @@ QString findingBlock(const Finding& finding, const QString& whereLabel)
 }
 }  // namespace
 
-QString reportToHtml(const Report& report)
+QString reportToHtml(const Report& report, const QVector<int>& chapterPages)
 {
+  const bool showPages = !chapterPages.isEmpty();
   QString html;
   html += "<html><body style=\"font-family: sans-serif; font-size: 10pt; color: #263238;\">";
 
   // --- cover -------------------------------------------------------
   html += "<h1 style=\"margin-bottom:2px;\">Flight Data Analysis Report</h1>";
   html += QString("<div style=\"color:#607d8b;\">%1</div>").arg(escape(report.fileName));
-  html += "<table width=\"100%\" cellpadding=\"4\" cellspacing=\"0\" border=\"0\">";
+  // Every data table is ruled. Without a grid the eye cannot tell which
+  // value belongs to which row once a cell wraps onto a second line.
+  html += "<table width=\"100%\" cellpadding=\"4\" cellspacing=\"0\" border=\"1\">";
   const auto coverRow = [&html](const QString& name, const QString& value) {
     if (!value.isEmpty())
     {
@@ -161,9 +171,13 @@ QString reportToHtml(const Report& report)
 
   // --- contents ----------------------------------------------------
   html += "<h2>Contents</h2>";
-  html += "<table width=\"100%\" cellpadding=\"3\" cellspacing=\"0\" border=\"0\">";
-  html += "<tr bgcolor=\"#eceff1\"><td width=\"6%\"><b>#</b></td><td width=\"34%\"><b>Chapter</b></td>"
-          "<td width=\"12%\"><b>Status</b></td><td><b>Summary</b></td></tr>";
+  html += "<table width=\"100%\" cellpadding=\"3\" cellspacing=\"0\" border=\"1\">";
+  html += showPages ? "<tr bgcolor=\"#eceff1\"><td width=\"6%\"><b>#</b></td><td width=\"32%\"><b>Chapter</b></td>"
+                      "<td width=\"11%\"><b>Status</b></td><td width=\"8%\"><b>Page</b></td>"
+                      "<td><b>Summary</b></td></tr>"
+                    : "<tr bgcolor=\"#eceff1\"><td width=\"6%\"><b>#</b></td><td width=\"34%\"><b>Chapter</b></td>"
+                      "<td width=\"12%\"><b>Status</b></td><td><b>Summary</b></td></tr>";
+  int chapterIndex = 0;
   for (const Chapter& chapter : report.chapters)
   {
     Severity chapterSeverity = Severity::NoData;
@@ -185,11 +199,25 @@ QString reportToHtml(const Report& report)
     {
       summary = QString("%1 checks").arg(chapter.sections.size());
     }
-    html += QString("<tr><td>%1</td><td><b>%2</b></td><td>%3</td><td>%4</td></tr>")
-                .arg(chapter.number)
-                .arg(escape(chapter.title))
-                .arg(chapter.sections.isEmpty() ? QString("-") : badge(chapterSeverity))
-                .arg(escape(summary));
+    if (showPages)
+    {
+      const int page = chapterPages.value(chapterIndex, 0);
+      html += QString("<tr><td>%1</td><td><b>%2</b></td><td>%3</td><td>%4</td><td>%5</td></tr>")
+                  .arg(chapter.number)
+                  .arg(escape(chapter.title))
+                  .arg(chapter.sections.isEmpty() ? QString("-") : badge(chapterSeverity))
+                  .arg(page > 0 ? QString::number(page) : QString("-"))
+                  .arg(escape(summary));
+    }
+    else
+    {
+      html += QString("<tr><td>%1</td><td><b>%2</b></td><td>%3</td><td>%4</td></tr>")
+                  .arg(chapter.number)
+                  .arg(escape(chapter.title))
+                  .arg(chapter.sections.isEmpty() ? QString("-") : badge(chapterSeverity))
+                  .arg(escape(summary));
+    }
+    ++chapterIndex;
   }
   html += "</table>";
 
@@ -242,7 +270,7 @@ QString reportToHtml(const Report& report)
     if (chapter.number == 5 || chapter.number == 15)
     {
       const bool events = chapter.number == 15;
-      html += "<table width=\"100%\" cellpadding=\"3\" cellspacing=\"0\" border=\"0\">";
+      html += "<table width=\"100%\" cellpadding=\"3\" cellspacing=\"0\" border=\"1\">";
       html += "<tr bgcolor=\"#eceff1\"><td width=\"12%\"><b>Time</b></td><td width=\"34%\"><b>Entry</b></td>"
               "<td width=\"14%\"><b>Severity</b></td><td><b>Detail</b></td></tr>";
       int rows = 0;
@@ -300,7 +328,7 @@ QString reportToHtml(const Report& report)
 
       if (!section->metrics.isEmpty())
       {
-        html += "<table width=\"100%\" cellpadding=\"3\" cellspacing=\"0\" border=\"0\">";
+        html += "<table width=\"100%\" cellpadding=\"3\" cellspacing=\"0\" border=\"1\">";
         html += "<tr bgcolor=\"#eceff1\"><td width=\"32%\"><b>Metric</b></td><td width=\"44%\"><b>Value</b></td>"
                 "<td><b>Note</b></td></tr>";
         for (const Metric& metric : section->metrics)
@@ -407,21 +435,136 @@ void fillDocument(QTextDocument& document, const Report& report)
   document.setHtml(reportToHtml(report));
 }
 
+namespace
+{
+// Content is inset from the page's printable area by 2 cm, which is what
+// QTextDocument::print() does for a document it has to paginate itself.
+// Doing the pagination here instead of calling print() is what makes the
+// page numbers knowable: page N is exactly floor(y / pageHeight), so the
+// contents table and the bookmarks can name pages before they exist.
+double contentInset(const QPdfWriter& writer)
+{
+  return static_cast<int>((2.0 / 2.54) * writer.logicalDpiY());
+}
+
+// Where a chapter heading lands once the document is paginated.
+struct HeadingPosition
+{
+  QString title;
+  int page = 0;          // 0-based
+  double yPixels = 0.0;  // from the top of that page's content, in device pixels
+};
+
+QVector<HeadingPosition> measureHeadings(const QTextDocument& document, const QStringList& headings)
+{
+  QVector<HeadingPosition> found;
+  const double pageHeight = document.pageSize().height();
+  if (pageHeight <= 0.0)
+  {
+    return found;
+  }
+  int next = 0;
+  for (QTextBlock block = document.begin(); block.isValid() && next < headings.size(); block = block.next())
+  {
+    if (block.text().trimmed() != headings[next])
+    {
+      continue;
+    }
+    const double top = document.documentLayout()->blockBoundingRect(block).top();
+    HeadingPosition position;
+    position.title = headings[next];
+    position.page = static_cast<int>(top / pageHeight);
+    position.yPixels = top - position.page * pageHeight;
+    found.append(position);
+    ++next;
+  }
+  return found;
+}
+
+void printPaginated(QTextDocument& document, QPdfWriter& writer)
+{
+  const double inset = contentInset(writer);
+  const double pageHeight = document.pageSize().height();
+  QPainter painter(&writer);
+  for (int page = 0; page < document.pageCount(); ++page)
+  {
+    if (page > 0)
+    {
+      writer.newPage();
+    }
+    painter.save();
+    painter.translate(inset, inset - page * pageHeight);
+    QAbstractTextDocumentLayout::PaintContext context;
+    context.clip = QRectF(0, page * pageHeight, document.pageSize().width(), pageHeight);
+    document.documentLayout()->draw(&painter, context);
+    painter.restore();
+  }
+}
+}  // namespace
+
 bool writeReportPdf(const Report& report, const QString& path, QString* error)
 {
-  QPdfWriter writer(path);
-  writer.setPageSize(QPageSize(QPageSize::A4));
-  writer.setTitle("Flight Log Analysis Report");
-  writer.setCreator("Autopilot Tools");
+  QVector<HeadingPosition> positions;
+  double pageHeightPoints = 0.0;
+  double topMarginPoints = 0.0;
+  double pixelsPerPoint = 1.0;
+  double inset = 0.0;
+
+  // The writer holds the file open until it is destroyed, so it lives in
+  // a scope of its own: the outline below appends to the finished file.
+  {
+    QPdfWriter writer(path);
+    writer.setPageSize(QPageSize(QPageSize::A4));
+    writer.setTitle("Flight Log Analysis Report");
+    writer.setCreator("Autopilot Tools");
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
-  writer.setPageMargins(QMarginsF(14, 14, 14, 14), QPageLayout::Millimeter);
+    writer.setPageMargins(QMarginsF(14, 14, 14, 14), QPageLayout::Millimeter);
 #else
-  writer.setMargins({ 14, 14, 14, 14 });
+    writer.setMargins({ 14, 14, 14, 14 });
 #endif
 
-  QTextDocument document;
-  fillDocument(document, report);
-  document.print(&writer);
+    inset = contentInset(writer);
+    const QPageLayout layout = writer.pageLayout();
+    pageHeightPoints = layout.fullRectPoints().height();
+    topMarginPoints = layout.marginsPoints().top();
+    pixelsPerPoint = writer.resolution() / 72.0;
+
+    // The layout has to know the device and the page before the HTML is
+    // set: changing either afterwards discards the pagination.
+    QTextDocument document;
+    document.documentLayout()->setPaintDevice(&writer);
+    document.setPageSize(QSizeF(writer.width() - 2 * inset, writer.height() - 2 * inset));
+    fillDocument(document, report);
+
+    // The contents can only carry page numbers once the document has been
+    // laid out, and filling them in can move what comes after. So:
+    // measure, rewrite, measure again, until the numbers stop changing.
+    // The column is there from the first pass (as "-") so that filling it
+    // cannot change the table's geometry.
+    QStringList headings;
+    for (const Chapter& chapter : report.chapters)
+    {
+      headings << QString("%1. %2").arg(chapter.number).arg(chapter.title);
+    }
+    QVector<int> pages(report.chapters.size(), 0);
+    for (int pass = 0; pass < 4; ++pass)
+    {
+      document.setHtml(reportToHtml(report, pages));
+      positions = measureHeadings(document, headings);
+      QVector<int> measured(report.chapters.size(), 0);
+      for (int i = 0; i < positions.size() && i < measured.size(); ++i)
+      {
+        measured[i] = positions[i].page + 1;
+      }
+      if (measured == pages)
+      {
+        break;
+      }
+      pages = measured;
+    }
+
+    printPaginated(document, writer);
+  }
 
   const QFileInfo info(path);
   if (!info.exists() || info.size() == 0)
@@ -432,8 +575,31 @@ bool writeReportPdf(const Report& report, const QString& path, QString* error)
     }
     return false;
   }
+
+  // Bookmarks, so the report can be navigated from a viewer's sidebar
+  // rather than only by page number. Qt cannot write them, so they are
+  // appended to the finished file - see pdf_outline.h.
+  QVector<PdfOutlineEntry> outline;
+  for (const HeadingPosition& position : positions)
+  {
+    PdfOutlineEntry entry;
+    entry.title = position.title;
+    entry.page = position.page;
+    // Device pixels run down from the top of the content area; PDF points
+    // run up from the bottom of the whole page.
+    entry.yPoints = pageHeightPoints - topMarginPoints - (inset + position.yPixels) / pixelsPerPoint;
+    outline.append(entry);
+  }
+  // A report without bookmarks is still a report, so a failure here is
+  // reported through `error` but does not fail the export.
+  QString outlineError;
+  if (!addPdfOutline(path, outline, &outlineError) && error)
+  {
+    *error = outlineError;
+  }
   return true;
 }
+
 bool writeReportDocx(const Report& report, const QString& path, QString* error)
 {
   DocxWriter docx;

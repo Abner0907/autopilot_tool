@@ -232,7 +232,7 @@ ChartSeries seriesFrom(const QString& name, const Signal& signal, ChartStyle sty
 }
 
 void addChart(Section& section, const QString& title, const QString& yLabel, QVector<ChartSeries> series,
-              QVector<double> thresholds = {})
+              QVector<double> thresholds = {}, const QString& xLabel = "time (s)")
 {
   // A chart of nothing is worse than no chart.
   series.erase(std::remove_if(series.begin(), series.end(),
@@ -244,10 +244,218 @@ void addChart(Section& section, const QString& title, const QString& yLabel, QVe
   }
   Chart chart;
   chart.title = title;
+  chart.xLabel = xLabel;
   chart.yLabel = yLabel;
   chart.series = series;
   chart.thresholds = thresholds;
   section.charts.append(chart);
+}
+
+// ---------------------------------------------------------------------
+// Vibration spectrum
+//
+// The vibration levels the firmware logs say how much the airframe is
+// shaking; they cannot say at what frequency, which is what identifies
+// the source. A propeller tone sits at the rotation rate, its blade
+// harmonics above that, and a frame resonance stays put while the motors
+// change speed. So the raw IMU stream gets a spectrum of its own.
+// ---------------------------------------------------------------------
+
+// In-place radix-2 FFT. Size must be a power of two.
+void fftRadix2(std::vector<double>& real, std::vector<double>& imag)
+{
+  const size_t n = real.size();
+  for (size_t i = 1, j = 0; i < n; ++i)
+  {
+    size_t bit = n >> 1;
+    for (; j & bit; bit >>= 1)
+    {
+      j ^= bit;
+    }
+    j ^= bit;
+    if (i < j)
+    {
+      std::swap(real[i], real[j]);
+      std::swap(imag[i], imag[j]);
+    }
+  }
+  for (size_t len = 2; len <= n; len <<= 1)
+  {
+    const double angle = -2.0 * PI / static_cast<double>(len);
+    const double wReal = std::cos(angle);
+    const double wImag = std::sin(angle);
+    for (size_t i = 0; i < n; i += len)
+    {
+      double curReal = 1.0;
+      double curImag = 0.0;
+      for (size_t k = 0; k < len / 2; ++k)
+      {
+        const double uReal = real[i + k];
+        const double uImag = imag[i + k];
+        const double vReal = real[i + k + len / 2] * curReal - imag[i + k + len / 2] * curImag;
+        const double vImag = real[i + k + len / 2] * curImag + imag[i + k + len / 2] * curReal;
+        real[i + k] = uReal + vReal;
+        imag[i + k] = uImag + vImag;
+        real[i + k + len / 2] = uReal - vReal;
+        imag[i + k + len / 2] = uImag - vImag;
+        const double nextReal = curReal * wReal - curImag * wImag;
+        curImag = curReal * wImag + curImag * wReal;
+        curReal = nextReal;
+      }
+    }
+  }
+}
+
+struct Spectrum
+{
+  std::vector<double> frequency;  // Hz
+  std::vector<double> amplitude;  // peak amplitude per bin, input units
+  double sampleRate = 0.0;
+  double peakFrequency = 0.0;
+  double peakAmplitude = 0.0;
+  double noiseFloor = 0.0;  // median bin, for "is that peak real"
+
+  bool valid() const { return !frequency.empty(); }
+};
+
+// Welch's method: half-overlapping Hann-windowed segments, averaged in
+// power. Averaging is what separates a real tone from the noise floor - a
+// single FFT of a whole flight is mostly leakage and drift.
+Spectrum computeSpectrum(const Signal& signal, double from, double to)
+{
+  Spectrum spectrum;
+  std::vector<double> time;
+  std::vector<double> value;
+  for (size_t i = 0; i < signal.v.size(); ++i)
+  {
+    if (to > from && (signal.t[i] < from || signal.t[i] > to))
+    {
+      continue;
+    }
+    if (!std::isfinite(signal.v[i]))
+    {
+      continue;
+    }
+    time.push_back(signal.t[i]);
+    value.push_back(signal.v[i]);
+  }
+  constexpr size_t kSegment = 1024;
+  if (time.size() < kSegment * 2)
+  {
+    return spectrum;
+  }
+
+  std::vector<double> intervals;
+  intervals.reserve(time.size() - 1);
+  for (size_t i = 1; i < time.size(); ++i)
+  {
+    intervals.push_back(time[i] - time[i - 1]);
+  }
+  const double dt = percentile(intervals, 0.5);
+  if (dt <= 0.0)
+  {
+    return spectrum;
+  }
+  spectrum.sampleRate = 1.0 / dt;
+
+  // Resample onto an even grid. The IMU stream is nominally even already,
+  // but a dropped packet would otherwise shift every later sample and
+  // smear the spectrum.
+  const double span = time.back() - time.front();
+  const size_t uniformCount = static_cast<size_t>(span / dt) + 1;
+  if (uniformCount < kSegment * 2)
+  {
+    return spectrum;
+  }
+  std::vector<double> uniform(uniformCount);
+  {
+    size_t j = 0;
+    for (size_t i = 0; i < uniformCount; ++i)
+    {
+      const double t = time.front() + static_cast<double>(i) * dt;
+      while (j + 2 < time.size() && time[j + 1] < t)
+      {
+        ++j;
+      }
+      const double t0 = time[j];
+      const double t1 = time[j + 1];
+      const double f = (t1 > t0) ? (t - t0) / (t1 - t0) : 0.0;
+      uniform[i] = value[j] + (value[j + 1] - value[j]) * std::min(std::max(f, 0.0), 1.0);
+    }
+  }
+
+  std::vector<double> window(kSegment);
+  double windowSum = 0.0;
+  for (size_t i = 0; i < kSegment; ++i)
+  {
+    window[i] = 0.5 * (1.0 - std::cos(2.0 * PI * static_cast<double>(i) / static_cast<double>(kSegment - 1)));
+    windowSum += window[i];
+  }
+
+  // Spread a bounded number of segments across the whole record, so a
+  // long flight costs the same as a short one and still gets sampled end
+  // to end.
+  constexpr size_t kMaxSegments = 64;
+  const size_t available = (uniformCount - kSegment) / (kSegment / 2) + 1;
+  const size_t segments = std::min(available, kMaxSegments);
+  const size_t stride = available > segments ? (uniformCount - kSegment) / (segments - 1) : kSegment / 2;
+
+  const size_t bins = kSegment / 2;
+  std::vector<double> power(bins, 0.0);
+  for (size_t s = 0; s < segments; ++s)
+  {
+    const size_t offset = std::min(s * stride, uniformCount - kSegment);
+    double mean = 0.0;
+    for (size_t i = 0; i < kSegment; ++i)
+    {
+      mean += uniform[offset + i];
+    }
+    mean /= static_cast<double>(kSegment);
+
+    std::vector<double> real(kSegment);
+    std::vector<double> imag(kSegment, 0.0);
+    for (size_t i = 0; i < kSegment; ++i)
+    {
+      real[i] = (uniform[offset + i] - mean) * window[i];
+    }
+    fftRadix2(real, imag);
+    for (size_t k = 0; k < bins; ++k)
+    {
+      const double magnitude = std::hypot(real[k], imag[k]);
+      power[k] += magnitude * magnitude;
+    }
+  }
+
+  spectrum.frequency.reserve(bins);
+  spectrum.amplitude.reserve(bins);
+  for (size_t k = 0; k < bins; ++k)
+  {
+    // 2/sum(window) turns the one-sided magnitude back into the peak
+    // amplitude of a sinusoid at that bin.
+    const double amplitude = 2.0 * std::sqrt(power[k] / static_cast<double>(segments)) / windowSum;
+    spectrum.frequency.push_back(static_cast<double>(k) * spectrum.sampleRate / static_cast<double>(kSegment));
+    spectrum.amplitude.push_back(amplitude);
+  }
+
+  // The peak, ignoring the lowest bins: below a couple of hertz this is
+  // the vehicle manoeuvring, not vibration.
+  const double lowCut = 3.0;
+  std::vector<double> aboveCut;
+  for (size_t k = 0; k < bins; ++k)
+  {
+    if (spectrum.frequency[k] < lowCut)
+    {
+      continue;
+    }
+    aboveCut.push_back(spectrum.amplitude[k]);
+    if (spectrum.amplitude[k] > spectrum.peakAmplitude)
+    {
+      spectrum.peakAmplitude = spectrum.amplitude[k];
+      spectrum.peakFrequency = spectrum.frequency[k];
+    }
+  }
+  spectrum.noiseFloor = percentile(aboveCut, 0.5);
+  return spectrum;
 }
 
 // A control loop's behaviour, not just its error: how well it tracks, how
@@ -264,8 +472,13 @@ struct TrackingStats
   int steps = 0;                    // setpoint steps the overshoot came from
 };
 
+// maxHoldSec bounds how long a setpoint sample may be held forward. It
+// matters when the setpoint has gaps - PX4 logs NaN on an axis it is not
+// driving, and once those samples are dropped the last real command must
+// not be compared against a response it never asked for. 0 = hold
+// indefinitely, which is right for a setpoint logged continuously.
 TrackingStats analyseTracking(const Signal& actual, const Signal& setpoint, double from, double to, bool wrapAngle,
-                              double stepThreshold)
+                              double stepThreshold, double maxHoldSec = 0.0)
 {
   TrackingStats stats;
   if (!actual.valid() || !setpoint.valid())
@@ -289,6 +502,10 @@ TrackingStats analyseTracking(const Signal& actual, const Signal& setpoint, doub
     while (j + 1 < setpoint.t.size() && setpoint.t[j + 1] <= t)
     {
       ++j;
+    }
+    if (maxHoldSec > 0.0 && (t - setpoint.t[j]) > maxHoldSec)
+    {
+      continue;
     }
     time.push_back(t);
     value.push_back(actual.v[i]);
@@ -1120,6 +1337,166 @@ void analyzeImu(Context& ctx, Section& section)
   }
 }
 
+// One spectrum per IMU axis, each on its own chart: six axes on one set
+// of shared scales would hide the small ones, and the whole point is to
+// see which axis carries which tone.
+Severity analyseVibrationSpectra(Context& ctx, Section& section)
+{
+  struct Channel
+  {
+    const char* label;
+    SignalRef px4;
+    SignalRef dataflash;
+    const char* unit;
+    double warn;
+    double critical;
+  };
+
+  // Peak-amplitude limits are per tone, not overall level: a single
+  // sinusoid this big is either an unbalanced prop or a resonance, both of
+  // which the estimator sees as noise long before the total vibration
+  // metric moves.
+  const Channel channels[] = {
+    { "Accel X", { "sensor_combined", "/accelerometer_m_s2.00", 1.0 }, { "IMU[0]", "/AccX", 1.0 }, "m/s2", 3.0, 8.0 },
+    { "Accel Y", { "sensor_combined", "/accelerometer_m_s2.01", 1.0 }, { "IMU[0]", "/AccY", 1.0 }, "m/s2", 3.0, 8.0 },
+    { "Accel Z", { "sensor_combined", "/accelerometer_m_s2.02", 1.0 }, { "IMU[0]", "/AccZ", 1.0 }, "m/s2", 3.0, 8.0 },
+    { "Gyro X", { "sensor_combined", "/gyro_rad.00", kRadToDeg }, { "IMU[0]", "/GyrX", kRadToDeg }, "deg/s", 20.0, 50.0 },
+    { "Gyro Y", { "sensor_combined", "/gyro_rad.01", kRadToDeg }, { "IMU[0]", "/GyrY", kRadToDeg }, "deg/s", 20.0, 50.0 },
+    { "Gyro Z", { "sensor_combined", "/gyro_rad.02", kRadToDeg }, { "IMU[0]", "/GyrZ", kRadToDeg }, "deg/s", 20.0, 50.0 },
+  };
+
+  // Below this the logged IMU stream cannot reach the frequencies that
+  // matter, so no spectrum is produced at all.
+  constexpr double kMinSpectrumRate = 100.0;
+
+  Severity outcome = Severity::Ok;
+  bool any = false;
+  bool nearNyquist = false;
+  double slowRate = 0.0;
+  double sampleRate = 0.0;
+  QString worstLabel;
+  double worstFrequency = 0.0;
+  double worstRatio = 0.0;
+  for (const Channel& channel : channels)
+  {
+    const Signal raw = ctx.signal({ channel.px4, channel.dataflash });
+    if (!raw.valid())
+    {
+      continue;
+    }
+    const Spectrum spectrum = computeSpectrum(raw, ctx.flightStart(), ctx.flightEnd());
+    if (!spectrum.valid())
+    {
+      continue;
+    }
+    // Airframe vibration lives between the motor rate and its blade
+    // harmonics - tens to hundreds of hertz. A stream logged too slowly
+    // to reach that band cannot answer the question, and a spectrum of it
+    // would only invite the wrong notch filter. ArduPilot's own FFT/ISBH
+    // logging is the route to a real spectrum there.
+    if (spectrum.sampleRate < kMinSpectrumRate)
+    {
+      slowRate = spectrum.sampleRate;
+      continue;
+    }
+    noteSource(section, raw);
+    any = true;
+    sampleRate = spectrum.sampleRate;
+
+    ChartSeries series;
+    series.name = channel.label;
+    series.x = spectrum.frequency;
+    series.y = spectrum.amplitude;
+    addChart(section, QString("%1 spectrum").arg(channel.label), channel.unit, { series }, {}, "frequency (Hz)");
+
+    addMetric(section, QString("%1 peak frequency").arg(channel.label), spectrum.peakFrequency, 1, "Hz",
+              "strongest tone above 3 Hz");
+    addMetric(section, QString("%1 peak amplitude").arg(channel.label), spectrum.peakAmplitude, 2, channel.unit);
+
+    // How far the tone stands above the broadband floor. A peak only
+    // slightly above it is noise; one many times above it is a source.
+    const double ratio = spectrum.noiseFloor > 0.0 ? spectrum.peakAmplitude / spectrum.noiseFloor : 0.0;
+    if (ratio > worstRatio)
+    {
+      worstRatio = ratio;
+      worstLabel = channel.label;
+      worstFrequency = spectrum.peakFrequency;
+    }
+
+    // A peak jammed against the top of the band is usually not really
+    // there: the logged stream is decimated, so anything faster than half
+    // its rate folds back down into it. Worth reporting, not worth
+    // naming a frequency for.
+    const bool foldedDown = spectrum.peakFrequency > 0.45 * spectrum.sampleRate;
+    nearNyquist = nearNyquist || foldedDown;
+
+    const Severity peakOutcome = gradeAbove(spectrum.peakAmplitude, channel.warn, channel.critical);
+    if (peakOutcome != Severity::Ok && ratio > 4.0)
+    {
+      outcome = worse(outcome, peakOutcome);
+      addFinding(section, peakOutcome, "Vibration resonance",
+                  QString("%1 carries a %2 Hz tone of %3 %4.")
+                      .arg(channel.label)
+                      .arg(spectrum.peakFrequency, 0, 'f', 1)
+                      .arg(spectrum.peakAmplitude, 0, 'f', 2)
+                      .arg(channel.unit),
+                  QString("peak %1 %2 at %3 Hz, %4x the broadband floor (%5 %2)")
+                      .arg(spectrum.peakAmplitude, 0, 'f', 2)
+                      .arg(channel.unit)
+                      .arg(spectrum.peakFrequency, 0, 'f', 1)
+                      .arg(ratio, 0, 'f', 1)
+                      .arg(spectrum.noiseFloor, 0, 'f', 3),
+                  { "IMU", "Motor", "Airframe", "EKF" },
+                  QString(foldedDown ? "This peak sits at the top of the logged band, so the real vibration is "
+                                        "probably faster than it and has aliased down - log the raw IMU at a "
+                                        "higher rate before tuning a filter to this frequency. "
+                                      : "") +
+                  "Divide the tone by the number of blades to get the rotation rate it implies: at the "
+                  "motor rate it is prop or motor balance, at a blade harmonic it is the propellers, and a "
+                  "frequency that does not move with throttle is the frame or the mount resonating. Set the "
+                  "notch filter to whichever it turns out to be rather than filtering blind.");
+    }
+  }
+
+  if (!any)
+  {
+    if (slowRate > 0.0)
+    {
+      addText(section, "Spectrum", QString("not computed - the IMU is logged at %1 Hz, which only reaches %2 Hz "
+                                            "and cannot show the frequencies airframe vibration lives at")
+                                        .arg(slowRate, 0, 'f', 0)
+                                        .arg(slowRate / 2.0, 0, 'f', 0));
+    }
+    return Severity::NoData;
+  }
+
+  addText(section, "Spectrum sample rate", QString("%1 Hz (usable to %2 Hz)")
+                                                .arg(sampleRate, 0, 'f', 0)
+                                                .arg(sampleRate / 2.0, 0, 'f', 0),
+          "Welch spectrum, 1024-point Hann segments averaged over the flight");
+  if (nearNyquist)
+  {
+    addText(section, "Spectrum caveat",
+            QString("The strongest tones sit close to %1 Hz, the highest frequency this log can represent. "
+                    "Vibration faster than that folds down into the band, so the peak frequency is a lower "
+                    "bound rather than the source's real frequency.")
+                .arg(sampleRate / 2.0, 0, 'f', 0));
+  }
+  if (!worstLabel.isEmpty())
+  {
+    addText(section, "Strongest tone",
+            QString("%1 at %2 Hz, %3x the broadband floor")
+                .arg(worstLabel)
+                .arg(worstFrequency, 0, 'f', 1)
+                .arg(worstRatio, 0, 'f', 1));
+  }
+  addMatrix(section, "IMU spectrum", "raw accelerometer and gyro samples",
+            "per-axis amplitude spectrum, peak tone and its margin over the noise floor",
+            "peak 3 / 8 m/s2, 20 / 50 deg/s, 4x floor", "IMU, Motor, Airframe, EKF", "Vibration resonance",
+            outcome);
+  return outcome;
+}
+
 void analyzeVibration(Context& ctx, Section& section)
 {
   const Signal x = ctx.signal({ { "VIBE[0]", "/VibeX", 1.0 }, { "estimator_status", "/vibe.00", 1.0 } });
@@ -1180,6 +1557,8 @@ void analyzeVibration(Context& ctx, Section& section)
             { 30.0, 60.0 });
   addMatrix(section, "IMU / airframe", "accel vibration levels", "per-axis mean and 95th percentile",
             "threshold 30 / 60 m/s2", "EKF, IMU, Motor", "Excessive vibration", outcome);
+
+  outcome = worse(outcome, analyseVibrationSpectra(ctx, section));
   section.severity = worse(section.severity, outcome);
   section.summary = evidence;
 }
@@ -1843,6 +2222,179 @@ void analyzePositionControl(Context& ctx, Section& section)
   section.summary = QString("Altitude RMSE %1 m.").arg(rmse, 0, 'f', 2);
 }
 
+// PX4 logs a NaN on every axis of vehicle_local_position_setpoint it is
+// not velocity-controlling that cycle, so the setpoint has to be filtered
+// before anything can be compared against it - and the share that
+// survives is itself the answer to "was the velocity loop even driving
+// this flight".
+// Typical spacing between a signal's samples, used to tell "the next
+// sample has not arrived yet" from "this signal stopped".
+double medianInterval(const Signal& signal)
+{
+  if (signal.t.size() < 3)
+  {
+    return 0.0;
+  }
+  std::vector<double> intervals;
+  intervals.reserve(signal.t.size() - 1);
+  for (size_t i = 1; i < signal.t.size(); ++i)
+  {
+    intervals.push_back(signal.t[i] - signal.t[i - 1]);
+  }
+  return percentile(intervals, 0.5);
+}
+
+Signal finiteSamples(const Signal& signal, double* validShare = nullptr)
+{
+  Signal filtered;
+  filtered.source = signal.source;
+  for (size_t i = 0; i < signal.v.size(); ++i)
+  {
+    if (std::isfinite(signal.v[i]))
+    {
+      filtered.t.push_back(signal.t[i]);
+      filtered.v.push_back(signal.v[i]);
+    }
+  }
+  if (validShare)
+  {
+    *validShare = signal.v.empty()
+                      ? 0.0
+                      : 100.0 * static_cast<double>(filtered.v.size()) / static_cast<double>(signal.v.size());
+  }
+  return filtered;
+}
+
+void analyzeVelocityControl(Context& ctx, Section& section)
+{
+  // The measured velocity is the estimator's, the commanded one the
+  // controller's. ArduPilot logs both sides of each axis in one message
+  // (PSCN/PSCE/PSCD), PX4 in two topics.
+  const Signal north = ctx.signal({ { "vehicle_local_position", "/vx", 1.0 }, { "PSCN", "/VN", 1.0 } });
+  const Signal east = ctx.signal({ { "vehicle_local_position", "/vy", 1.0 }, { "PSCE", "/VE", 1.0 } });
+  const Signal down = ctx.signal({ { "vehicle_local_position", "/vz", 1.0 }, { "PSCD", "/VD", 1.0 } });
+  const Signal northSpRaw = ctx.signal({ { "vehicle_local_position_setpoint", "/vx", 1.0 }, { "PSCN", "/TVN", 1.0 } });
+  const Signal eastSpRaw = ctx.signal({ { "vehicle_local_position_setpoint", "/vy", 1.0 }, { "PSCE", "/TVE", 1.0 } });
+  const Signal downSpRaw = ctx.signal({ { "vehicle_local_position_setpoint", "/vz", 1.0 }, { "PSCD", "/TVD", 1.0 } });
+  noteSource(section, north);
+  noteSource(section, northSpRaw);
+  noteSource(section, eastSpRaw);
+  noteSource(section, downSpRaw);
+
+  if (!north.valid() || (!northSpRaw.valid() && !downSpRaw.valid()))
+  {
+    section.summary = "No velocity setpoint to compare against.";
+    return;
+  }
+
+  double horizontalShare = 0.0;
+  double verticalShare = 0.0;
+  const Signal northSp = finiteSamples(northSpRaw, &horizontalShare);
+  const Signal eastSp = finiteSamples(eastSpRaw);
+  const Signal downSp = finiteSamples(downSpRaw, &verticalShare);
+
+  // Compare only where a command was actually in force: a few sample
+  // periods after the last one, the axis is being driven by something
+  // else and the old value says nothing about the loop.
+  const double horizontalHold = 4.0 * medianInterval(northSp);
+  const double verticalHold = 4.0 * medianInterval(downSp);
+  const TrackingStats northStats =
+      analyseTracking(north, northSp, ctx.flightStart(), ctx.flightEnd(), false, 1.0, horizontalHold);
+  const TrackingStats eastStats =
+      analyseTracking(east, eastSp, ctx.flightStart(), ctx.flightEnd(), false, 1.0, 4.0 * medianInterval(eastSp));
+  const TrackingStats downStats =
+      analyseTracking(down, downSp, ctx.flightStart(), ctx.flightEnd(), false, 0.5, verticalHold);
+  if (!northStats.valid && !downStats.valid)
+  {
+    section.summary = "The velocity setpoint carries no commanded axis in this log.";
+    return;
+  }
+
+  addMetric(section, "Horizontal velocity commanded", horizontalShare, 1, "%",
+            "share of setpoint samples carrying a horizontal velocity command");
+  addMetric(section, "Vertical velocity commanded", verticalShare, 1, "%",
+            "share of setpoint samples carrying a vertical velocity command");
+
+  Severity outcome = Severity::Ok;
+  double horizontalRmse = 0.0;
+  if (northStats.valid)
+  {
+    addControlMetrics(section, "North velocity", northStats, "m/s");
+  }
+  if (eastStats.valid)
+  {
+    addControlMetrics(section, "East velocity", eastStats, "m/s");
+  }
+  if (northStats.valid || eastStats.valid)
+  {
+    // The two axes are independent errors, so their RMS values combine
+    // into the RMS of the horizontal error vector.
+    horizontalRmse = std::hypot(northStats.rmse, eastStats.rmse);
+    addMetric(section, "Horizontal velocity RMSE", horizontalRmse, 2, "m/s",
+              "north and east tracking errors combined");
+
+    const Severity horizontalOutcome = gradeAbove(horizontalRmse, 0.5, 1.5);
+    outcome = worse(outcome, horizontalOutcome);
+    if (horizontalOutcome != Severity::Ok)
+    {
+      addFinding(section, horizontalOutcome, "Velocity control anomaly",
+                  QString("Horizontal velocity tracking RMS error was %1 m/s.").arg(horizontalRmse, 0, 'f', 2),
+                  QString("north RMSE %1 m/s (peak %2), east RMSE %3 m/s (peak %4), lag %5 ms")
+                      .arg(northStats.rmse, 0, 'f', 2)
+                      .arg(northStats.peak, 0, 'f', 1)
+                      .arg(eastStats.rmse, 0, 'f', 2)
+                      .arg(eastStats.peak, 0, 'f', 1)
+                      .arg(std::max(northStats.lagSec, eastStats.lagSec) * 1000.0, 0, 'f', 0),
+                  { "Position Control", "Attitude Control", "EKF", "Wind" },
+                  "The velocity loop sits between position and attitude: check the estimator's velocity "
+                  "innovations and whether the attitude loop delivered the lean it was asked for before "
+                  "changing MPC_XY_VEL gains.");
+    }
+  }
+  if (downStats.valid)
+  {
+    addControlMetrics(section, "Vertical velocity", downStats, "m/s");
+    const Severity verticalOutcome = gradeAbove(downStats.rmse, 0.4, 1.0);
+    outcome = worse(outcome, verticalOutcome);
+    if (verticalOutcome != Severity::Ok)
+    {
+      addFinding(section, verticalOutcome, "Vertical velocity control anomaly",
+                  QString("Climb-rate tracking RMS error was %1 m/s.").arg(downStats.rmse, 0, 'f', 2),
+                  QString("RMSE %1 m/s, peak %2 m/s, lag %3 ms")
+                      .arg(downStats.rmse, 0, 'f', 2)
+                      .arg(downStats.peak, 0, 'f', 1)
+                      .arg(downStats.lagSec * 1000.0, 0, 'f', 0),
+                  { "Motor", "Battery", "Barometer", "EKF" },
+                  "A climb rate that will not follow its command is usually thrust, not tuning - check "
+                  "motor saturation and voltage sag before the vertical velocity gains.");
+    }
+  }
+  outcome = worse(outcome, gradeControlBehaviour(section, "velocity", northStats.valid ? northStats : downStats, 0.3,
+                                                  "m/s"));
+
+  if (northStats.valid)
+  {
+    addChart(section, "North velocity tracking", "m/s",
+              { seriesFrom("vx", north), seriesFrom("setpoint", northSp, ChartStyle::Dashed) });
+  }
+  if (downStats.valid)
+  {
+    addChart(section, "Vertical velocity tracking", "m/s",
+              { seriesFrom("vz", down), seriesFrom("setpoint", downSp, ChartStyle::Dashed) });
+  }
+
+  addText(section, "Velocity loop assessment", controlVerdict(outcome));
+  addMatrix(section, "Velocity", "vx / vy / vz vs their setpoints",
+            "RMSE, overshoot, lag, oscillation, commanded share",
+            "horizontal 0.5 / 1.5 m/s, vertical 0.4 / 1.0 m/s", "Position Control, Attitude Control, EKF",
+            "Velocity control anomaly", outcome);
+  section.severity = worse(section.severity, outcome);
+  section.summary = QString("%1: horizontal RMSE %2 m/s, vertical RMSE %3 m/s.")
+                        .arg(controlVerdict(outcome))
+                        .arg(horizontalRmse, 0, 'f', 2)
+                        .arg(downStats.rmse, 0, 'f', 2);
+}
+
 // ---------------------------------------------------------------------
 // 25-29  propulsion and power
 // ---------------------------------------------------------------------
@@ -2104,6 +2656,16 @@ void analyzeEsc(Context& ctx, Section& section)
       // An ESC that is being commanded but is not turning has either lost
       // its telemetry link or stopped driving the motor; both matter, and
       // the log cannot tell them apart.
+      //
+      // esc_setpoint_raw is the raw PWM-scale command, and below about
+      // 1200 us the ESC is at or under its idle threshold: zero RPM there
+      // is the correct report, not a stall. A setpoint that never reaches
+      // 1200 is not on the PWM scale at all, and the only floor that can
+      // be trusted for it is "commanded at all".
+      constexpr double kIdleSetpoint = 1200.0;
+      const bool pwmScale = statsOf(ctx.inFlight(esc.setpoint)).max > kIdleSetpoint;
+      const double commandFloor = pwmScale ? kIdleSetpoint : 0.0;
+
       const size_t count = std::min(esc.rpm.v.size(), esc.setpoint.v.size());
       size_t commanded = 0;
       size_t stalled = 0;
@@ -2113,7 +2675,7 @@ void analyzeEsc(Context& ctx, Section& section)
         {
           continue;
         }
-        if (esc.setpoint.v[i] <= 0.0)
+        if (esc.setpoint.v[i] <= 0.0 || esc.setpoint.v[i] < commandFloor)
         {
           continue;
         }
@@ -2125,7 +2687,11 @@ void analyzeEsc(Context& ctx, Section& section)
       }
       const double stalledShare =
           commanded > 0 ? 100.0 * static_cast<double>(stalled) / static_cast<double>(commanded) : 0.0;
-      addMetric(section, name + " commanded but not turning", stalledShare, 1, "%");
+      addMetric(section, name + " commanded but not turning", stalledShare, 1, "%",
+                pwmScale ? QString("of samples commanded above %1 us; below that the ESC is idling and zero "
+                                    "RPM is normal")
+                              .arg(kIdleSetpoint, 0, 'f', 0)
+                          : QString("of samples with any command; the setpoint is not on the PWM scale"));
       const Severity stallOutcome = gradeAbove(stalledShare, 5.0, 25.0);
       outcome = worse(outcome, stallOutcome);
       if (stallOutcome != Severity::Ok)
@@ -2134,9 +2700,10 @@ void analyzeEsc(Context& ctx, Section& section)
                     QString("%1 reported zero RPM for %2% of the samples where it was being commanded.")
                         .arg(name)
                         .arg(stalledShare, 0, 'f', 1),
-                    QString("%1 of %2 commanded samples at zero RPM (%3)")
+                    QString("%1 of %2 samples commanded above %3 at zero RPM (%4)")
                         .arg(stalled)
                         .arg(commanded)
+                        .arg(pwmScale ? QString("%1 us").arg(kIdleSetpoint, 0, 'f', 0) : QString("zero"))
                         .arg(esc.rpm.source),
                     { "Motor", "Attitude Control" },
                     "Check the ESC's telemetry wiring and the motor itself - a genuinely stopped motor is a "
@@ -2870,6 +3437,266 @@ void analyzeParameters(Context& ctx, Section& section)
   }
   section.severity = worse(section.severity, Severity::Info);
   section.summary = QString("%1 parameters recorded.").arg(params.size());
+}
+
+// ArduPilot dumps the whole plan to CMD when it is uploaded, so only the
+// records logged while the vehicle was airborne describe what it flew.
+Signal inFlightWindow(const Context& ctx, const Signal& signal)
+{
+  if (!ctx.hasFlightWindow())
+  {
+    return signal;
+  }
+  Signal windowed;
+  windowed.source = signal.source;
+  for (size_t i = 0; i < signal.v.size(); ++i)
+  {
+    if (signal.t[i] >= ctx.flightStart() && signal.t[i] <= ctx.flightEnd())
+    {
+      windowed.t.push_back(signal.t[i]);
+      windowed.v.push_back(signal.v[i]);
+    }
+  }
+  return windowed;
+}
+
+// Section 7 covers the mission as planned; this one covers what the
+// navigator actually did with it - which item it was flying, which ones
+// it reached, and whether it ran to the end or stopped somewhere.
+void analyzeMissionExecution(Context& ctx, Section& section)
+{
+  const Signal reached = ctx.signal({ { "mission_result", "/seq_reached", 1.0 } });
+  const Signal current = ctx.signal({ { "mission_result", "/seq_current", 1.0 }, { "CMD", "/CNum", 1.0 } });
+  const Signal total = ctx.signal({ { "mission_result", "/seq_total", 1.0 }, { "CMD", "/CTot", 1.0 } });
+  const Signal finished = ctx.signal({ { "mission_result", "/finished", 1.0 } });
+  const Signal failure = ctx.signal({ { "mission_result", "/failure", 1.0 } });
+  const Signal warning = ctx.signal({ { "mission_result", "/warning", 1.0 } });
+  const Signal valid = ctx.signal({ { "mission_result", "/valid", 1.0 } });
+  const Signal planned = ctx.signal({ { "mission", "/count", 1.0 } });
+  const Signal itemSeq = ctx.signal({ { "navigator_mission_item", "/sequence_current", 1.0 }, { "CMD", "/CNum", 1.0 } });
+  const Signal itemCmd = ctx.signal({ { "navigator_mission_item", "/nav_cmd", 1.0 }, { "CMD", "/CId", 1.0 } });
+  noteSource(section, current);
+  noteSource(section, planned);
+  noteSource(section, itemCmd);
+
+  if (!current.valid() && !itemCmd.valid())
+  {
+    section.summary = "The navigator logged no mission execution in this file.";
+    return;
+  }
+
+  // How big the mission was. mission/count is what was uploaded;
+  // mission_result/seq_total is what the navigator was working through.
+  double itemCount = 0.0;
+  if (planned.valid() && !planned.v.empty())
+  {
+    itemCount = planned.v.back();
+    addMetric(section, "Mission items uploaded", itemCount, 0);
+  }
+  if (total.valid())
+  {
+    itemCount = std::max(itemCount, statsOf(total.v).max);
+    addMetric(section, "Mission items to fly", statsOf(total.v).max, 0);
+  }
+
+  // Progress. seq_reached is -1 whenever no item has been reached yet (a
+  // fresh mission, or one that was reset), so those samples are skipped
+  // rather than counted as item zero.
+  double highestReached = -1.0;
+  QVector<double> reachTimes;
+  if (reached.valid())
+  {
+    noteSource(section, reached);
+    double previous = -1.0;
+    for (size_t i = 0; i < reached.v.size(); ++i)
+    {
+      const double seq = reached.v[i];
+      if (seq < 0.0)
+      {
+        continue;
+      }
+      if (seq > previous)
+      {
+        reachTimes.append(reached.t[i]);
+        addTimeline(section, reached.t[i], false, QString("Mission item %1 reached").arg(seq, 0, 'f', 0),
+                    reached.source);
+        previous = seq;
+      }
+      highestReached = std::max(highestReached, seq);
+    }
+    addMetric(section, "Items reached", static_cast<double>(reachTimes.size()), 0);
+    addMetric(section, "Highest item reached", std::max(highestReached, 0.0), 0);
+  }
+
+  // ArduPilot has no "item reached" record, so there the furthest item
+  // the navigator announced in flight is as far as the log can say the
+  // mission got - a weaker claim, and worded as one.
+  const Signal flownSeq = inFlightWindow(ctx, current);
+  double highestStarted = -1.0;
+  if (flownSeq.valid())
+  {
+    highestStarted = statsOf(flownSeq.v).max;
+  }
+  const bool haveReached = highestReached >= 0.0;
+  const double furthest = haveReached ? highestReached : highestStarted;
+  if (!haveReached && highestStarted >= 0.0)
+  {
+    addMetric(section, "Furthest item started", highestStarted, 0, "",
+              "highest item the navigator announced while airborne");
+  }
+
+  double completion = 0.0;
+  if (itemCount > 0.0 && furthest >= 0.0)
+  {
+    completion = 100.0 * (furthest + 1.0) / itemCount;
+    addMetric(section, haveReached ? "Mission completed" : "Mission progressed", completion, 1, "%",
+              haveReached ? "highest item reached out of the mission length"
+                          : "highest item started out of the mission length");
+  }
+
+  // Leg times: how long the vehicle took between one item and the next.
+  // A leg far longer than the rest is where a mission stalled.
+  if (reachTimes.size() >= 2)
+  {
+    std::vector<double> legs;
+    legs.reserve(static_cast<size_t>(reachTimes.size()) - 1);
+    for (int i = 1; i < reachTimes.size(); ++i)
+    {
+      legs.push_back(reachTimes[i] - reachTimes[i - 1]);
+    }
+    const Stats legStats = statsOf(legs);
+    addMetric(section, "Mean leg time", legStats.mean, 1, "s", "time between consecutive items reached");
+    addMetric(section, "Longest leg time", legStats.max, 1, "s");
+  }
+
+  // The items themselves, as the navigator announced them.
+  Severity outcome = Severity::Info;
+  if (itemCmd.valid() && itemSeq.valid())
+  {
+    const Signal flownCmd = inFlightWindow(ctx, itemCmd);
+    const Signal flownItem = inFlightWindow(ctx, itemSeq);
+    const size_t count = std::min(flownCmd.v.size(), flownItem.v.size());
+    double previousSeq = -1.0;
+    QStringList commands;
+    // A long plan would swamp the section; the timeline below keeps every
+    // item, so the list only has to be representative.
+    const int kMaxListed = 20;
+    int listed = 0;
+    int skipped = 0;
+    for (size_t i = 0; i < count; ++i)
+    {
+      if (flownItem.v[i] == previousSeq)
+      {
+        continue;  // re-announced on mode changes; one entry per item
+      }
+      previousSeq = flownItem.v[i];
+      const QString name = missionCommandName(static_cast<int>(flownCmd.v[i]));
+      if (listed < kMaxListed)
+      {
+        commands << QString("%1: %2").arg(flownItem.v[i], 0, 'f', 0).arg(name);
+        ++listed;
+      }
+      else
+      {
+        ++skipped;
+      }
+      addTimeline(section, flownCmd.t[i], false,
+                  QString("Mission item %1: %2").arg(flownItem.v[i], 0, 'f', 0).arg(name), flownCmd.source);
+    }
+    if (!commands.isEmpty())
+    {
+      if (skipped > 0)
+      {
+        commands << QString("... %1 more").arg(skipped);
+      }
+      addText(section, "Items flown", commands.join(", "));
+    }
+  }
+
+  // Outcome flags. failure is the navigator giving up on the mission;
+  // warning and valid=0 are it objecting to the plan it was handed.
+  const bool everFinished = finished.valid() && statsOf(finished.v).max > 0.5;
+  const bool everFailed = failure.valid() && statsOf(failure.v).max > 0.5;
+  const bool everWarned = warning.valid() && statsOf(warning.v).max > 0.5;
+  const bool everInvalid = valid.valid() && !valid.v.empty() && statsOf(valid.v).min < 0.5;
+  if (finished.valid())
+  {
+    addText(section, "Mission finished", everFinished ? "yes" : "no");
+  }
+
+  if (everFailed)
+  {
+    outcome = worse(outcome, Severity::Critical);
+    addFinding(section, Severity::Critical, "Mission failure",
+                "The navigator reported a mission failure, which ends autonomous execution.",
+                "mission_result.failure set", { "Navigation", "Failsafe", "GPS" },
+                "Read the failsafe and message-log sections for the same instant: a mission failure is "
+                "raised when the navigator cannot fly the plan it holds, not when the plan runs out.");
+  }
+  if (everInvalid)
+  {
+    outcome = worse(outcome, Severity::Warning);
+    addFinding(section, Severity::Warning, "Mission rejected",
+                "The navigator marked the loaded mission invalid, so it would not be flown as uploaded.",
+                "mission_result.valid clear", { "Navigation", "Ground Station" },
+                "Re-upload the mission and check the items the autopilot rejected - usually an unsupported "
+                "command or an item outside the geofence.");
+  }
+  if (everWarned)
+  {
+    outcome = worse(outcome, Severity::Warning);
+    addFinding(section, Severity::Warning, "Mission warning",
+                "The navigator raised a mission warning while executing the plan.",
+                "mission_result.warning set", { "Navigation" },
+                "Check the message log around that time; the warning carries the reason the plan could not "
+                "be followed exactly.");
+  }
+
+  // Not finishing is not by itself a fault - a pilot taking over is the
+  // normal way a mission ends - so it is reported, not graded.
+  if (!everFinished && completion > 0.0 && completion < 100.0)
+  {
+    addText(section, "Execution note",
+            QString("The mission %1 item %2 of %3; the log does not show it running to the end.")
+                .arg(haveReached ? "stopped at" : "got no further than")
+                .arg(furthest, 0, 'f', 0)
+                .arg(itemCount, 0, 'f', 0));
+  }
+
+  if (flownSeq.valid())
+  {
+    QVector<ChartSeries> series{ seriesFrom("current item", flownSeq) };
+    if (reached.valid())
+    {
+      series.append(seriesFrom("reached", inFlightWindow(ctx, reached), ChartStyle::Dashed));
+    }
+    addChart(section, "Mission progress", "item index", series);
+  }
+
+  addMatrix(section, "Mission execution",
+            section.sources.isEmpty() ? QString("mission, mission_result, navigator_mission_item")
+                                      : section.sources.join(", "),
+            "items reached, completion, leg times", "failure / warning / valid flags",
+            "Navigation, Failsafe, GPS", everFailed ? "Mission failure" : "Mission execution", outcome);
+  section.severity = worse(section.severity, outcome);
+  if (everFailed)
+  {
+    section.summary = QString("Mission failed after item %1.").arg(std::max(furthest, 0.0), 0, 'f', 0);
+  }
+  else if (itemCount > 0.0 && furthest >= 0.0)
+  {
+    section.summary = QString("%1 item %2 of %3 (%4%)%5.")
+                          .arg(haveReached ? "Reached" : "Flew as far as")
+                          .arg(furthest, 0, 'f', 0)
+                          .arg(itemCount, 0, 'f', 0)
+                          .arg(completion, 0, 'f', 0)
+                          .arg(everFinished ? "; mission finished"
+                                            : (haveReached ? "; mission not finished" : ""));
+  }
+  else
+  {
+    section.summary = "Mission executed; the navigator did not log its length.";
+  }
 }
 
 void analyzeEnvironment(Context& ctx, Section& section)

@@ -40,7 +40,7 @@ MotorTestPanel::MotorTestPanel(MavlinkReceiver* receiver, QWidget* parent) : QWi
 
   for (int i = 0; i < kMotorCount; ++i)
   {
-    _motorSliders[i] = addSlider(_slidersContainer, grid, row, QString("Motor %1").arg(i + 1), &_motorValueLabels[i]);
+    _motorSliders[i] = addSlider(_slidersContainer, grid, row, QString("Motor %1").arg(i), &_motorValueLabels[i]);
     connect(_motorSliders[i], &QSlider::valueChanged, this,
             [this, i](int value) { onMotorSliderChanged(i, value); });
     connect(_motorSliders[i], &QSlider::sliderReleased, this,

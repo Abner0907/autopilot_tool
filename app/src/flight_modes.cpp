@@ -128,3 +128,51 @@ QString errorSubsystemName(int subsystem)
     default: return QString("Subsystem %1").arg(subsystem);
   }
 }
+
+QString missionCommandName(int command)
+{
+  switch (command)
+  {
+    case 16: return "Waypoint";
+    case 17: return "Loiter (unlimited)";
+    case 18: return "Loiter (turns)";
+    case 19: return "Loiter (time)";
+    case 20: return "Return to launch";
+    case 21: return "Land";
+    case 22: return "Takeoff";
+    case 30: return "Continue and change altitude";
+    case 31: return "Loiter to altitude";
+    case 82: return "Spline waypoint";
+    case 84: return "VTOL takeoff";
+    case 85: return "VTOL land";
+    case 92: return "Delay";
+    case 93: return "Wait for altitude";
+    case 112: return "Condition: delay";
+    case 113: return "Condition: change altitude";
+    case 114: return "Condition: distance";
+    case 115: return "Condition: yaw";
+    case 176: return "Set mode";
+    case 177: return "Jump";
+    case 178: return "Change speed";
+    case 179: return "Set home";
+    case 181: return "Set relay";
+    case 183: return "Set servo";
+    case 184: return "Repeat servo";
+    case 189: return "Land start";
+    case 195: return "Set ROI (location)";
+    case 196: return "Set ROI (waypoint offset)";
+    case 197: return "Set ROI (none)";
+    case 201: return "Set ROI";
+    case 203: return "Camera: trigger";
+    case 205: return "Mount control";
+    case 206: return "Camera: trigger distance";
+    case 208: return "Parachute";
+    case 400: return "Arm / disarm";
+    case 530: return "Camera: set mode";
+    case 2000: return "Image: start capture";
+    case 2001: return "Image: stop capture";
+    case 2500: return "Video: start capture";
+    case 2501: return "Video: stop capture";
+    default: return QString("Command %1").arg(command);
+  }
+}

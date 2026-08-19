@@ -32,6 +32,7 @@ void analyzeEkf(Context& ctx, Section& section);
 void analyzeAttitudeControl(Context& ctx, Section& section);
 void analyzeRateControl(Context& ctx, Section& section);
 void analyzePositionControl(Context& ctx, Section& section);
+void analyzeVelocityControl(Context& ctx, Section& section);
 void analyzeMotor(Context& ctx, Section& section);
 void analyzeEsc(Context& ctx, Section& section);
 void analyzeBattery(Context& ctx, Section& section);
@@ -45,6 +46,7 @@ void analyzeSystemStatus(Context& ctx, Section& section);
 void analyzeEvents(Context& ctx, Section& section);
 void analyzeFailsafe(Context& ctx, Section& section);
 void analyzeParameters(Context& ctx, Section& section);
+void analyzeMissionExecution(Context& ctx, Section& section);
 void analyzeEnvironment(Context& ctx, Section& section);
 void analyzeGpsTrack(Context& ctx, Section& section);
 }  // namespace loganalysis

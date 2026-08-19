@@ -10,7 +10,11 @@ namespace loganalysis
 {
 // The report as an HTML document. Charts are referenced as "chart:" URLs,
 // which only resolve inside a QTextDocument prepared by fillDocument().
-QString reportToHtml(const Report& report);
+// `chapterPages` fills the contents table's page column; pass an empty
+// list (the screen view) to leave it out, or one entry per chapter in
+// chapter order. The PDF writer measures them and comes back for a second
+// pass - see writeReportPdf().
+QString reportToHtml(const Report& report, const QVector<int>& chapterPages = {});
 
 // Fills `document` with the report and the rendered charts. The same call
 // backs the Analysis tab and the PDF, so what you read on screen is

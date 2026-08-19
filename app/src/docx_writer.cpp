@@ -250,8 +250,10 @@ void DocxWriter::addTable(const QVector<Row>& rows, const QVector<int>& widths, 
       "<w:left w:val=\"single\" w:sz=\"4\" w:color=\"CFD8DC\"/>"
       "<w:bottom w:val=\"single\" w:sz=\"4\" w:color=\"CFD8DC\"/>"
       "<w:right w:val=\"single\" w:sz=\"4\" w:color=\"CFD8DC\"/>"
-      "<w:insideH w:val=\"single\" w:sz=\"4\" w:color=\"ECEFF1\"/>"
-      "<w:insideV w:val=\"single\" w:sz=\"4\" w:color=\"ECEFF1\"/>"
+      // The inside rules carry the grid, so they are the same weight as
+      // the outside ones - a rule too faint to see is the same as none.
+      "<w:insideH w:val=\"single\" w:sz=\"4\" w:color=\"CFD8DC\"/>"
+      "<w:insideV w:val=\"single\" w:sz=\"4\" w:color=\"CFD8DC\"/>"
       "</w:tblBorders></w:tblPr>";
 
   // w:tblGrid is required by the schema. Widths are in twentieths of a

@@ -303,7 +303,7 @@ const SectionSpec kSections[] = {
   { 21, "Attitude Control", &analyzeAttitudeControl },
   { 22, "Rate Control", &analyzeRateControl },
   { 23, "Position Control", &analyzePositionControl },
-  { 24, "Velocity Control", nullptr },
+  { 24, "Velocity Control", &analyzeVelocityControl },
   { 25, "Motor", &analyzeMotor },
   { 26, "Actuator", nullptr },
   { 27, "ESC", &analyzeEsc },
@@ -321,7 +321,7 @@ const SectionSpec kSections[] = {
   { 39, "Parameters", &analyzeParameters },
   { 40, "Geofence", nullptr },
   { 41, "Navigation", nullptr },
-  { 42, "Mission (execution)", nullptr },
+  { 42, "Mission (execution)", &analyzeMissionExecution },
   { 43, "Environment", &analyzeEnvironment },
   { 44, "GPS Track", &analyzeGpsTrack },
   { 45, "Anomaly", nullptr },       // synthesised below

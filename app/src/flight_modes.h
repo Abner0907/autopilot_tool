@@ -21,3 +21,9 @@ QString frameClassName(int frameClass);
 
 // ArduPilot ERR.Subsys.
 QString errorSubsystemName(int subsystem);
+
+// MAV_CMD carried by a mission item (PX4 navigator_mission_item.nav_cmd,
+// ArduPilot CMD.CId). Falls back to "Command <n>" - the enum runs to
+// thousands of values and only the ones that appear in a mission plan are
+// worth spelling out.
+QString missionCommandName(int command);
