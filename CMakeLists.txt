@@ -141,6 +141,7 @@ set(AUTOPILOT_TOOLS_SOURCES
     app/src/firmware_upgrade_window.h
     app/src/screen_scaling.cpp
     app/src/screen_scaling.h
+    app/src/msvc_stdext_compat.h
     app/src/autopilot_tools_version.h.in
     app/src/mavftp_uploader.cpp
     app/src/mavftp_uploader.h
@@ -256,12 +257,13 @@ target_include_directories(Autopilot_Tools PRIVATE
 target_compile_definitions(Autopilot_Tools PRIVATE MAVLINK_USE_MESSAGE_INFO)
 
 if(MSVC AND QT_VERSION_MAJOR EQUAL 5)
-    # Qt 5.15.x qlist.h uses stdext::make_checked_array_iterator on any MSVC >= VS2015.
-    # VS 2022+ only defines the stdext namespace when _ITERATOR_DEBUG_LEVEL > 0, but
-    # Release builds default to 0. Level 1 restores stdext with bounds-checking only.
-    target_compile_definitions(Autopilot_Tools PRIVATE
-        $<$<NOT:$<CONFIG:Debug>>:_ITERATOR_DEBUG_LEVEL=1>
-    )
+    # Qt 5.15's container headers call stdext::make_checked_array_iterator,
+    # which MSVC 19.38 removed - see app/src/msvc_stdext_compat.h for why the
+    # fix has to be a force-include rather than anything the source files can
+    # do themselves. Named without a path so the option carries no directory
+    # separators or spaces for the Visual Studio generator to mangle;
+    # app/src is already on the include path above.
+    target_compile_options(Autopilot_Tools PRIVATE /FImsvc_stdext_compat.h)
 endif()
 
 target_link_libraries(Autopilot_Tools PRIVATE
