@@ -14,6 +14,7 @@
 #include <QTimer>
 #include <QDir>
 #include <algorithm>
+#include <cmath>
 
 namespace
 {
@@ -285,8 +286,11 @@ void LogDownloadWindow::startNextDownload()
   _active.chunkStart = 0;
   _active.chunkBins.clear();
   _active.bytesReceived = 0;
-  _active.bytesAtSpeedWindowStart = 0;
-  _active.speedWindowTimer.start();
+  _active.bytesAtLastSample = 0;
+  _active.lastSampleMs = 0;
+  _active.lastDisplayMs = 0;
+  _active.smoothedKBps = -1.0;
+  _active.elapsedTimer.start();
   _active.file.setFileName(filepath);
 
   if (!_active.file.open(QIODevice::ReadWrite | QIODevice::Truncate) || !_active.file.resize(entry.size))
@@ -344,11 +348,10 @@ void LogDownloadWindow::onLogDataReceived(quint16 logId, quint32 offset, const Q
   _active.bytesReceived += data.size();
   _active.lastProgressTimer.start();
 
-  // Percent/speed status text is updated on a throttled timer (onTick),
-  // not per-packet here, matching mavftp_gui.py's 0.5s update interval -
-  // otherwise the status column (and the KB/s figure, which needs an
-  // actual time window to mean anything) would thrash on every ~90-byte
-  // LOG_DATA packet.
+  // Percent/speed status text is updated from onTick (see
+  // updateSpeedAndStatus), not per-packet here - the rate estimate needs a
+  // fixed sampling cadence, and the status column would otherwise be
+  // rewritten on every ~90-byte LOG_DATA packet.
 
   const bool chunkComplete = std::all_of(_active.chunkBins.begin(), _active.chunkBins.end(), [](bool b) { return b; });
   if (chunkComplete)
@@ -414,23 +417,54 @@ void LogDownloadWindow::onTick()
     _active.lastProgressTimer.start();
   }
 
-  // Percent + transfer speed, throttled to roughly every 500ms (matching
-  // mavftp_gui.py) so the KB/s figure is measured over a meaningful
-  // window rather than jittering wildly between individual ~90-byte
-  // LOG_DATA packets.
-  if (_active.speedWindowTimer.elapsed() >= 500 && _rowForId.contains(_active.logId))
+  updateSpeedAndStatus();
+}
+
+// LOG_DATA arrives in bursts: a chunk request is answered by a stream of
+// ~90-byte packets, then nothing until the next chunk is requested (or a
+// stall re-request fires). Metering a short window in isolation therefore
+// alternates between "burst rate" and "zero", which is what made the
+// displayed figure swing back and forth. Instead the rate is sampled on a
+// fixed 200ms cadence off one free-running clock (no gaps, no overlaps) and
+// fed through an exponential moving average with a 3s time constant, so the
+// number shown is a stable estimate of the sustained throughput regardless of
+// how the packets happen to clump.
+void LogDownloadWindow::updateSpeedAndStatus()
+{
+  const qint64 nowMs = _active.elapsedTimer.elapsed();
+
+  const qint64 sampleMs = nowMs - _active.lastSampleMs;
+  if (sampleMs >= kSpeedSampleMs)
   {
-    const qint64 elapsedMs = _active.speedWindowTimer.elapsed();
-    const quint32 bytesSinceWindowStart = _active.bytesReceived - _active.bytesAtSpeedWindowStart;
-    const double speedKBps = elapsedMs > 0 ? (bytesSinceWindowStart / 1024.0) / (elapsedMs / 1000.0) : 0.0;
-    const int percent = _active.size > 0 ? static_cast<int>((_active.bytesReceived * 100ull) / _active.size) : 100;
+    const quint32 bytesInSample = _active.bytesReceived - _active.bytesAtLastSample;
+    const double sampleKBps = (bytesInSample / 1024.0) / (sampleMs / 1000.0);
 
-    _table->item(_rowForId[_active.logId], kColumnStatus)
-        ->setText(QString("Downloading... %1% - %2 KB/s").arg(percent).arg(speedKBps, 0, 'f', 1));
+    if (_active.smoothedKBps < 0.0)
+    {
+      _active.smoothedKBps = sampleKBps;
+    }
+    else
+    {
+      // Time-aware alpha, so a late tick still weights the sample correctly.
+      const double alpha = 1.0 - std::exp(-(sampleMs / 1000.0) / kSpeedTauSec);
+      _active.smoothedKBps += alpha * (sampleKBps - _active.smoothedKBps);
+    }
 
-    _active.bytesAtSpeedWindowStart = _active.bytesReceived;
-    _active.speedWindowTimer.start();
+    _active.bytesAtLastSample = _active.bytesReceived;
+    _active.lastSampleMs = nowMs;
   }
+
+  if (nowMs - _active.lastDisplayMs < kSpeedDisplayMs || !_rowForId.contains(_active.logId))
+  {
+    return;
+  }
+  _active.lastDisplayMs = nowMs;
+
+  const double speedKBps = std::max(0.0, _active.smoothedKBps);
+  const int percent = _active.size > 0 ? static_cast<int>((_active.bytesReceived * 100ull) / _active.size) : 100;
+
+  _table->item(_rowForId[_active.logId], kColumnStatus)
+      ->setText(QString("Downloading... %1% - %2 KB/s").arg(percent).arg(speedKBps, 0, 'f', 1));
 }
 
 void LogDownloadWindow::finishCurrentDownload(bool success)

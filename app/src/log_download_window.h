@@ -56,14 +56,20 @@ private:
     QVector<bool> chunkBins;     // which 90-byte bins within the current chunk have arrived
     quint32 bytesReceived = 0;
     QElapsedTimer lastProgressTimer;
-    QElapsedTimer speedWindowTimer;
-    quint32 bytesAtSpeedWindowStart = 0;
+    // Speed metering: one free-running clock for the whole download, sampled
+    // on a fixed cadence so windows never overlap or leave gaps.
+    QElapsedTimer elapsedTimer;    // never restarted; ms since this download began
+    qint64 lastSampleMs = 0;       // elapsedTimer value at the last speed sample
+    qint64 lastDisplayMs = 0;      // elapsedTimer value at the last status-text update
+    quint32 bytesAtLastSample = 0;
+    double smoothedKBps = -1.0;    // EMA of the sampled rate; <0 means "not seeded yet"
   };
 
   void updateRow(quint16 logId);
   int insertionRowForNewEntry(quint32 timeUtc) const;
   void startNextDownload();
   void requestCurrentChunk();
+  void updateSpeedAndStatus();
   void finishCurrentDownload(bool success);
   static QString formatSize(quint32 bytes);
   static QString formatDate(quint32 timeUtc);
@@ -90,4 +96,7 @@ private:
   static constexpr quint32 kLogDataLen = 90;      // MAVLINK_MSG_LOG_DATA_FIELD_DATA_LEN
   static constexpr quint32 kChunkSize = 32768;     // matches mavftp_gui.py's CHUNK_SIZE
   static constexpr int kStallTimeoutMs = 2000;
+  static constexpr int kSpeedSampleMs = 200;      // one speed sample per tick
+  static constexpr int kSpeedDisplayMs = 500;     // how often the status text is rewritten
+  static constexpr double kSpeedTauSec = 3.0;     // EMA time constant of the smoothed rate
 };
