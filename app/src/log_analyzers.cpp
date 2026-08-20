@@ -3104,30 +3104,165 @@ void analyzeRc(Context& ctx, Section& section)
 
 void analyzeTelemetry(Context& ctx, Section& section)
 {
+  // Two different records live under "telemetry". ArduPilot logs the SiK
+  // radio's own view (RAD: RSSI, noise, receive errors); PX4 logs
+  // telemetry_status, one instance per MAVLink channel, whose tx_rate_avg /
+  // rx_rate_avg are the throughput the autopilot actually measured on that
+  // link in bytes per second. Both are reported when present.
+  struct Link
+  {
+    int instance = 0;
+    Signal tx;
+    Signal rx;
+  };
+
+  QVector<Link> links;
+  for (int instance = 0; instance < 4; ++instance)
+  {
+    // Instance 0 is logged as either "telemetry_status" or
+    // "telemetry_status.00" depending on whether the log carries more than
+    // one instance; Context::signal resolves both spellings.
+    const QString topic = QString("telemetry_status.%1").arg(instance, 2, 10, QChar('0'));
+
+    Link link;
+    link.instance = instance;
+    link.tx = ctx.signal({ { qPrintable(topic), "/tx_rate_avg", 1.0 } });
+    link.rx = ctx.signal({ { qPrintable(topic), "/rx_rate_avg", 1.0 } });
+    if (link.tx.valid() || link.rx.valid())
+    {
+      links.append(link);
+    }
+  }
+
+  Severity outcome = Severity::NoData;
+  QStringList summaries;
+
+  if (!links.isEmpty())
+  {
+    outcome = Severity::Ok;
+    QVector<ChartSeries> txSeries;
+    QVector<ChartSeries> rxSeries;
+
+    for (const Link& link : links)
+    {
+      const QString name = QString("Link %1").arg(link.instance + 1);
+      noteSource(section, link.tx);
+      noteSource(section, link.rx);
+
+      const Stats txStats = statsOf(ctx.inFlight(link.tx));
+      const Stats rxStats = statsOf(ctx.inFlight(link.rx));
+      if (txStats.valid())
+      {
+        addMetric(section, name + " tx rate (mean)", txStats.mean, 0, "B/s");
+        addMetric(section, name + " tx rate (peak)", txStats.max, 0, "B/s");
+        txSeries.append(seriesFrom(name, link.tx));
+      }
+      if (rxStats.valid())
+      {
+        addMetric(section, name + " rx rate (mean)", rxStats.mean, 0, "B/s");
+        addMetric(section, name + " rx rate (peak)", rxStats.max, 0, "B/s");
+        rxSeries.append(seriesFrom(name, link.rx));
+      }
+
+      // A link that carried traffic and then went silent in both directions
+      // is a dropout, which is what actually matters here - the absolute
+      // rate depends entirely on how the streams were configured, so it is
+      // reported but not graded. Samples before the link first came up are
+      // not counted against it: a channel that is only opened mid-flight
+      // (a GCS connecting late) is not a fault.
+      const size_t count = std::min(link.tx.v.size(), link.rx.v.size());
+      size_t considered = 0;
+      size_t silent = 0;
+      bool seenTraffic = false;
+      for (size_t i = 0; i < count; ++i)
+      {
+        const double time = link.tx.t[i];
+        if (ctx.hasFlightWindow() && (time < ctx.flightStart() || time > ctx.flightEnd()))
+        {
+          continue;
+        }
+        const bool idle = link.tx.v[i] <= 0.0 && link.rx.v[i] <= 0.0;
+        if (!idle)
+        {
+          seenTraffic = true;
+        }
+        if (!seenTraffic)
+        {
+          continue;  // link not up yet
+        }
+        ++considered;
+        if (idle)
+        {
+          ++silent;
+        }
+      }
+
+      const double silentPercent =
+          considered > 0 ? (100.0 * static_cast<double>(silent)) / static_cast<double>(considered) : 0.0;
+      if (considered > 0)
+      {
+        addMetric(section, name + " silent", silentPercent, 1, "%", "no traffic in either direction");
+      }
+
+      const Severity linkOutcome = considered > 0 ? gradeAbove(silentPercent, 5.0, 20.0) : Severity::Ok;
+      outcome = worse(outcome, linkOutcome);
+      if (linkOutcome != Severity::Ok)
+      {
+        addFinding(section, linkOutcome, "Telemetry link dropout",
+                    QString("%1 carried no traffic for %2% of the flight after it came up.")
+                        .arg(name)
+                        .arg(silentPercent, 0, 'f', 1),
+                    QString("%1: %2 of %3 samples with tx and rx both zero")
+                        .arg(link.tx.valid() ? link.tx.source : link.rx.source)
+                        .arg(silent)
+                        .arg(considered),
+                    { "Telemetry", "RC" },
+                    "Check the radio link budget, antenna placement and the serial port's baudrate: a link "
+                    "that stops carrying data takes the GCS view and any offboard command with it.");
+      }
+
+      summaries << QString("link %1: tx %2 B/s, rx %3 B/s")
+                       .arg(link.instance + 1)
+                       .arg(txStats.mean, 0, 'f', 0)
+                       .arg(rxStats.mean, 0, 'f', 0);
+    }
+
+    addChart(section, "Telemetry transmit rate", "B/s", txSeries);
+    addChart(section, "Telemetry receive rate", "B/s", rxSeries);
+    addMetric(section, "Links logged", static_cast<double>(links.size()), 0);
+    addMatrix(section, "Telemetry", "tx/rx rate per link", "mean and peak throughput, silent fraction",
+              "silent > 5 / 20 % of flight", "Telemetry, RC", "Telemetry link dropout", outcome);
+  }
+
   const Signal rssi = ctx.signal({ { "RAD", "/RSSI", 1.0 }, { "telemetry_status.00", "/rssi", 1.0 } });
   const Signal noise = ctx.signal({ { "RAD", "/Noise", 1.0 } });
   const Signal errors = ctx.signal({ { "RAD", "/RxErrors", 1.0 } });
-  noteSource(section, rssi);
-  if (!rssi.valid())
+  if (rssi.valid())
+  {
+    noteSource(section, rssi);
+    const Stats stats = statsOf(rssi.v);
+    addMetric(section, "Radio RSSI (min)", stats.min, 0);
+    addMetric(section, "Radio RSSI (mean)", stats.mean, 0);
+    if (noise.valid())
+    {
+      addMetric(section, "Noise floor (mean)", statsOf(noise.v).mean, 0);
+    }
+    if (errors.valid())
+    {
+      const Stats errorStats = statsOf(errors.v);
+      addMetric(section, "Receive errors", errorStats.max - errorStats.min, 0);
+    }
+    outcome = worse(outcome, Severity::Info);
+    summaries << QString("RSSI %1 to %2").arg(stats.min, 0, 'f', 0).arg(stats.max, 0, 'f', 0);
+  }
+
+  if (summaries.isEmpty())
   {
     section.summary = "No telemetry radio topic in this log.";
     return;
   }
-
-  const Stats stats = statsOf(rssi.v);
-  addMetric(section, "Radio RSSI (min)", stats.min, 0);
-  addMetric(section, "Radio RSSI (mean)", stats.mean, 0);
-  if (noise.valid())
-  {
-    addMetric(section, "Noise floor (mean)", statsOf(noise.v).mean, 0);
-  }
-  if (errors.valid())
-  {
-    const Stats errorStats = statsOf(errors.v);
-    addMetric(section, "Receive errors", errorStats.max - errorStats.min, 0);
-  }
-  section.severity = Severity::Info;
-  section.summary = QString("Telemetry RSSI %1 to %2.").arg(stats.min, 0, 'f', 0).arg(stats.max, 0, 'f', 0);
+  section.severity = worse(section.severity, outcome);
+  section.summary = summaries.join("; ") + ".";
 }
 
 // ---------------------------------------------------------------------
