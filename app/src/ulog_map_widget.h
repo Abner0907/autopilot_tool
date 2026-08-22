@@ -5,11 +5,13 @@
 #include <QPixmap>
 #include <QPointF>
 #include <QRectF>
+#include <QString>
 #include <QVector>
 #include <QSet>
 
 class QNetworkAccessManager;
 class QNetworkReply;
+class QTimer;
 
 // One fix from vehicle_gps_position, already scaled to real units.
 struct ULogGpsFix
@@ -105,6 +107,11 @@ protected:
 
 private slots:
   void onTileFetched(QNetworkReply* reply);
+  // Repaints are coalesced: a busy view finishes dozens of tiles in a
+  // burst, and repainting once per arrival is what makes it stutter.
+  void onRepaintTimeout();
+  // A tile that failed for a transient reason becomes fetchable again.
+  void onRetryTimeout();
 
 private:
   // Web-Mercator helpers: "tile coordinates" are continuous, so integer
@@ -145,8 +152,34 @@ private:
   // in the flat view, on where it is actually drawn when tilted.
   void recentreOnVehicle();
 
-  void paintFlat(QPainter& painter);
-  void paintTilted(QPainter& painter);
+  // The scene is drawn in two cached layers plus a live one, because a
+  // repaint is usually triggered by something that changed in only one of
+  // them: a tile arriving does not move the track, and the replay marker
+  // moves without touching either. Rebuilding all of it every time is
+  // what makes a loading log stutter.
+  //
+  //   ground - map tiles (and the 3D sky); invalidated by the view
+  //            changing or by a tile landing
+  //   track  - the flight path and its end markers; invalidated by the
+  //            view or the track changing, but not by tiles
+  //   live   - replay marker, off-screen hint, compass, status strip
+  void ensureGroundCache();
+  void ensureTrackCache();
+  void invalidateGroundCache() { _groundCacheValid = false; }
+  void invalidateTrackCache() { _trackCacheValid = false; }
+  void invalidateCaches();
+
+  void paintGroundFlat(QPainter& painter);
+  void paintGround3D(QPainter& painter);
+  void paintTrackFlat(QPainter& painter);
+  // The flight path in the tilted view, batched by altitude colour.
+  void paintTrack3D(QPainter& painter, const Camera3D& camera);
+  void paintVehicle(QPainter& painter);
+  // Ground plane of the tilted view, drawn coarse-to-fine: distant ground
+  // is covered by a few low-zoom tiles and only what is near the camera
+  // gets full detail.
+  void paintGroundTiles(QPainter& painter, const Camera3D& camera, double minX, double maxX, double minY,
+                        double maxY);
   void paintVehicleIcon(QPainter& painter, const QPointF& pos, double screenYawDeg);
   // Edge arrow pointing at the replay marker when it is off screen (or
   // behind the 3D camera), with how far away it is.
@@ -158,7 +191,20 @@ private:
 
   QString tileUrl(int x, int y, int zoom) const;
   QString tileKey(int x, int y, int zoom) const;
-  void requestTile(int x, int y, int zoom);
+  // Notes that a tile is wanted this frame. Nothing is fetched here: the
+  // queue is drained after the paint, a few tiles at a time and nearest
+  // first, so a wide view cannot fire hundreds of parallel requests at
+  // the provider (which answers a flood with rate limiting, not tiles).
+  void requestTile(int x, int y, int zoom, double priority);
+  void beginTileFrame();
+  void pumpTileQueue();
+  void sendTileRequest(const QString& key, const QString& url);
+  // True while a tile is known-missing, or is backing off after a failure.
+  bool tileBlocked(const QString& key) const;
+  void noteTileFailure(const QString& key, QNetworkReply* reply);
+  void insertTile(const QString& key, const QPixmap& pixmap, int zoom);
+  void evictTiles();
+  void scheduleRepaint();
   // Highest zoom the current provider actually serves imagery for. Above
   // it there is nothing to fetch, so the view upscales what it has.
   int maxTileZoom() const;
@@ -168,17 +214,88 @@ private:
   bool cachedTile(int x, int y, int zoom, QPixmap* pixmap, QRectF* source) const;
   void rebuildProjectedTrack();
 
+  struct CachedTile
+  {
+    QPixmap pixmap;
+    quint64 used = 0;  // LRU stamp; low-zoom tiles carry a large bonus
+  };
+
+  // Why a tile is not being fetched, and when (if ever) to try again.
+  struct TileFailure
+  {
+    int attempts = 0;
+    qint64 retryAtMs = 0;
+    bool permanent = false;
+  };
+
+  struct WantedTile
+  {
+    QString key;
+    QString url;
+    double priority = 0.0;  // pixels from the view centre; smaller first
+  };
+
+  // Everything a cached layer's contents depend on. Two identical keys
+  // mean the layer would come out pixel for pixel the same, so it can
+  // simply be blitted again.
+  struct ViewKey
+  {
+    int zoom = -1;
+    double centreX = 0.0;
+    double centreY = 0.0;
+    int width = 0;
+    int height = 0;
+    int mode = 0;
+    int source = -1;
+    double tilt = 0.0;
+    double bearing = 0.0;
+    double altScale = 0.0;
+    quint64 track = 0;  // bumped whenever the track itself is replaced
+
+    bool operator==(const ViewKey& other) const
+    {
+      return zoom == other.zoom && centreX == other.centreX && centreY == other.centreY && width == other.width &&
+             height == other.height && mode == other.mode && source == other.source && tilt == other.tilt &&
+             bearing == other.bearing && altScale == other.altScale && track == other.track;
+    }
+    bool operator!=(const ViewKey& other) const { return !(*this == other); }
+  };
+
+  ViewKey currentViewKey() const;
+
   QNetworkAccessManager* _network;
-  QHash<QString, QPixmap> _tiles;
-  QVector<QString> _tileOrder;  // insertion order, for eviction
+  // Mutable so a cache hit can refresh the LRU stamp from const paint
+  // helpers - eviction that ignores use is what threw away the tiles
+  // still on screen.
+  mutable QHash<QString, CachedTile> _tiles;
+  mutable quint64 _tileClock = 0;
   QSet<QString> _pending;
-  // Tiles the server said do not exist. Without this every repaint asks
-  // again, which is how a few missing tiles turn into a rate-limited
-  // provider and an empty map.
-  QSet<QString> _missing;
+  // Tiles that failed. A 404 is permanent; a 403 (which is how the
+  // providers say "slow down") or a dropped connection is retried with a
+  // growing delay, because blacklisting those is what emptied the map
+  // after a few minutes of panning.
+  QHash<QString, TileFailure> _failed;
+  QVector<WantedTile> _wanted;  // sorted worst-first; the best is popped
+  QSet<QString> _wantedKeys;
+  QTimer* _repaintTimer;
+  QTimer* _retryTimer;
+  // Bumped by every tile that lands, so the ground layer knows it has
+  // gone out of date without having to compare anything.
+  quint64 _tileGeneration = 0;
+  quint64 _trackGeneration = 0;
+
+  QPixmap _groundCache;
+  ViewKey _groundKey;
+  quint64 _groundTileGeneration = 0;
+  bool _groundCacheValid = false;
+
+  QPixmap _trackCache;
+  ViewKey _trackKey;
+  bool _trackCacheValid = false;
 
   QVector<ULogGpsFix> _track;
-  QVector<QPointF> _projected;  // track in tile coords at _zoom
+  QVector<QPointF> _projected;   // track in tile coords at _zoom, thinned
+  QVector<float> _projectedAlt;  // altitude of each kept point, metres
   bool _projectedValid = false;
   // Ground datum for the 3D view: the lowest fix in the track, so the
   // profile starts at zero rather than at the GPS ellipsoid.

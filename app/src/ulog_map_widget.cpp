@@ -1,10 +1,15 @@
 #include "ulog_map_widget.h"
 
+#include <QDateTime>
+#include <QDir>
 #include <QNetworkAccessManager>
+#include <QNetworkDiskCache>
+#include <QStandardPaths>
 #include <QNetworkRequest>
 #include <QNetworkReply>
 #include <QPainter>
 #include <QMouseEvent>
+#include <QTimer>
 #include <QWheelEvent>
 #include <QResizeEvent>
 #include <QUrl>
@@ -17,9 +22,29 @@ namespace
 constexpr int kTileSize = 256;
 constexpr int kMinZoom = 2;
 constexpr int kMaxZoom = 21;
-// Tiles are small; a few hundred is plenty to keep panning smooth while
-// bounding memory.
-constexpr int kMaxCachedTiles = 600;
+// A 256x256 tile costs a quarter of a megabyte, so the cache is sized by
+// what it is worth holding rather than by what fits: this covers several
+// screenfuls at once plus the low-zoom pyramid underneath them.
+constexpr int kMaxCachedTiles = 256;
+constexpr int kEvictTo = 224;
+// Tiles at or below this zoom are the fallback the whole view falls back
+// on, and there are only ever a handful of them, so they are evicted
+// last.
+constexpr int kPinnedZoom = 8;
+constexpr quint64 kPinBonus = Q_UINT64_C(1) << 40;
+
+// Requests in flight at once. Browsers use six per host and the tile
+// providers throttle well before that limit is doubled; going wider just
+// converts imagery into 403s.
+constexpr int kMaxInFlight = 6;
+// A failed tile is retried with a growing delay, then given up on.
+constexpr int kMaxAttempts = 6;
+constexpr int kRetryBaseMs = 800;
+constexpr int kRetryMaxMs = 30000;
+// Repaints are batched at roughly 30 Hz once the view has settled, and
+// much more loosely while tiles are still streaming in.
+constexpr int kRepaintCoalesceMs = 33;
+constexpr int kRepaintBusyMs = 125;
 
 constexpr double kPi = 3.14159265358979323846;
 }  // namespace
@@ -30,9 +55,55 @@ ULogMapWidget::ULogMapWidget(QWidget* parent) : QWidget(parent)
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
   // Hover feedback for the compass, which is clickable.
   setMouseTracking(true);
+  // Every paint covers the widget, so Qt need not clear it first.
+  setAttribute(Qt::WA_OpaquePaintEvent, true);
 
   _network = new QNetworkAccessManager(this);
   connect(_network, &QNetworkAccessManager::finished, this, &ULogMapWidget::onTileFetched);
+
+  // Tiles survive between sessions on disk, so reopening a log - or
+  // coming back to one after the in-memory cache has turned over - draws
+  // the map without waiting on the network at all.
+  QNetworkDiskCache* diskCache = new QNetworkDiskCache(this);
+  diskCache->setCacheDirectory(
+      QDir(QStandardPaths::writableLocation(QStandardPaths::CacheLocation)).filePath("map_tiles"));
+  diskCache->setMaximumCacheSize(256LL * 1024 * 1024);
+  _network->setCache(diskCache);
+
+  _repaintTimer = new QTimer(this);
+  _repaintTimer->setSingleShot(true);
+  connect(_repaintTimer, &QTimer::timeout, this, &ULogMapWidget::onRepaintTimeout);
+
+  _retryTimer = new QTimer(this);
+  _retryTimer->setSingleShot(true);
+  connect(_retryTimer, &QTimer::timeout, this, &ULogMapWidget::onRetryTimeout);
+}
+
+void ULogMapWidget::onRepaintTimeout()
+{
+  update();
+}
+
+void ULogMapWidget::onRetryTimeout()
+{
+  // Only the ground layer asks for tiles, so it has to be rebuilt for
+  // anything that has come out of its backoff to be queued again.
+  invalidateGroundCache();
+  update();
+}
+
+void ULogMapWidget::scheduleRepaint()
+{
+  if (_repaintTimer->isActive())
+  {
+    return;
+  }
+  // While a view is still filling in, tiles land faster than they are
+  // worth redrawing for: batching them into one repaint every eighth of
+  // a second is invisible to the eye and is the difference between a
+  // loading log pegging a core and barely showing up.
+  const bool streaming = !_pending.isEmpty() || !_wanted.isEmpty();
+  _repaintTimer->start(streaming ? kRepaintBusyMs : kRepaintCoalesceMs);
 }
 
 QString ULogMapWidget::mapSourceName(MapSource source)
@@ -151,10 +222,48 @@ QPointF ULogMapWidget::projected(const ULogGpsFix& fix, int zoom) const
 void ULogMapWidget::rebuildProjectedTrack()
 {
   _projected.clear();
+  _projectedAlt.clear();
   _projected.reserve(_track.size());
-  for (const ULogGpsFix& fix : _track)
+  _projectedAlt.reserve(_track.size());
+
+  // A log holds a fix every tenth of a second; zoomed out, thousands of
+  // them land on the same pixel. Dropping those costs nothing visually
+  // and is what keeps the 3D view - which projects every kept point twice
+  // per paint - responsive on a long flight.
+  const double minStep = 0.7 / kTileSize;  // 0.7 px at this zoom
+  const double minStepSq = minStep * minStep;
+
+  // The web-Mercator scale is the same for every fix, so it is worth
+  // hoisting the pow() out of a loop that runs once per logged position
+  // on every zoom change.
+  const double scale = std::pow(2.0, _zoom);
+  const bool gcj02 = sourceUsesGcj02();
+
+  for (int i = 0; i < _track.size(); ++i)
   {
-    _projected.append(projected(fix, _zoom));
+    double lat = _track[i].lat;
+    double lon = _track[i].lon;
+    if (gcj02)
+    {
+      wgs84ToGcj02(_track[i].lat, _track[i].lon, lat, lon);
+    }
+    const double radians = lat * kPi / 180.0;
+    const QPointF p((lon + 180.0) / 360.0 * scale,
+                    (1.0 - std::log(std::tan(radians) + 1.0 / std::cos(radians)) / kPi) / 2.0 * scale);
+    // The first and last fixes carry the start/end markers, so they are
+    // always kept; a climb in place moves no pixels sideways but still
+    // has to show up in the altitude profile.
+    if (!_projected.isEmpty() && i + 1 < _track.size())
+    {
+      const QPointF d = p - _projected.last();
+      const double altStep = std::abs(_track[i].altMeters - _projectedAlt.last());
+      if (d.x() * d.x() + d.y() * d.y() < minStepSq && altStep < 0.5)
+      {
+        continue;
+      }
+    }
+    _projected.append(p);
+    _projectedAlt.append(static_cast<float>(_track[i].altMeters));
   }
   _projectedValid = true;
 }
@@ -163,6 +272,8 @@ void ULogMapWidget::setTrack(const QVector<ULogGpsFix>& track)
 {
   _track = track;
   _projectedValid = false;
+  ++_trackGeneration;
+  invalidateCaches();
 
   // The lowest fix is the ground datum for the 3D view - GPS altitude is
   // above the ellipsoid, which would put the whole flight kilometres up.
@@ -189,7 +300,10 @@ void ULogMapWidget::clearTrack()
 {
   _track.clear();
   _projected.clear();
+  _projectedAlt.clear();
   _projectedValid = false;
+  ++_trackGeneration;
+  invalidateCaches();
   _vehicleVisible = false;
   update();
 }
@@ -233,11 +347,13 @@ void ULogMapWidget::setMapSource(MapSource source)
   }
   const bool datumChanged = sourceUsesGcj02();
   _source = source;
-  // Cached tiles belong to the previous provider.
+  // Cached tiles belong to the previous provider. In-flight replies do
+  // too, but their keys carry the old source, so they simply land in a
+  // cache nobody looks at - dropping the queue is enough.
   _tiles.clear();
-  _tileOrder.clear();
-  _pending.clear();
-  _missing.clear();
+  _failed.clear();
+  _wanted.clear();
+  _wantedKeys.clear();
   // Switching between WGS-84 and GCJ-02 providers moves every point.
   if (datumChanged != sourceUsesGcj02())
   {
@@ -311,10 +427,11 @@ int ULogMapWidget::maxTileZoom() const
 
 bool ULogMapWidget::cachedTile(int x, int y, int zoom, QPixmap* pixmap, QRectF* source) const
 {
-  const auto exact = _tiles.constFind(tileKey(x, y, zoom));
-  if (exact != _tiles.constEnd())
+  const auto exact = _tiles.find(tileKey(x, y, zoom));
+  if (exact != _tiles.end())
   {
-    *pixmap = *exact;
+    exact->used = ++_tileClock + (zoom <= kPinnedZoom ? kPinBonus : 0);
+    *pixmap = exact->pixmap;
     *source = QRectF(0, 0, kTileSize, kTileSize);
     return true;
   }
@@ -329,27 +446,46 @@ bool ULogMapWidget::cachedTile(int x, int y, int zoom, QPixmap* pixmap, QRectF* 
     const int factor = 1 << up;
     const int ancestorX = (x >= 0 ? x : x - factor + 1) / factor;
     const int ancestorY = (y >= 0 ? y : y - factor + 1) / factor;
-    const auto it = _tiles.constFind(tileKey(ancestorX, ancestorY, zoom - up));
-    if (it == _tiles.constEnd())
+    const auto it = _tiles.find(tileKey(ancestorX, ancestorY, zoom - up));
+    if (it == _tiles.end())
     {
       continue;
     }
+    it->used = ++_tileClock + (zoom - up <= kPinnedZoom ? kPinBonus : 0);
     const double part = static_cast<double>(kTileSize) / factor;
     *source = QRectF((x - ancestorX * factor) * part, (y - ancestorY * factor) * part, part, part);
-    *pixmap = *it;
+    *pixmap = it->pixmap;
     return true;
   }
   return false;
 }
 
-void ULogMapWidget::requestTile(int x, int y, int zoom)
+bool ULogMapWidget::tileBlocked(const QString& key) const
 {
-  if (zoom > maxTileZoom())
+  const auto it = _failed.constFind(key);
+  if (it == _failed.constEnd())
+  {
+    return false;
+  }
+  return it->permanent || QDateTime::currentMSecsSinceEpoch() < it->retryAtMs;
+}
+
+void ULogMapWidget::beginTileFrame()
+{
+  // Anything still queued belongs to the view as it was before this
+  // paint; whatever is still wanted is about to be asked for again.
+  _wanted.clear();
+  _wantedKeys.clear();
+}
+
+void ULogMapWidget::requestTile(int x, int y, int zoom, double priority)
+{
+  if (zoom > maxTileZoom() || zoom < kMinZoom)
   {
     return;  // nothing to fetch up here; cachedTile() upscales instead
   }
   const QString key = tileKey(x, y, zoom);
-  if (_tiles.contains(key) || _pending.contains(key) || _missing.contains(key))
+  if (_tiles.contains(key) || _pending.contains(key) || _wantedKeys.contains(key) || tileBlocked(key))
   {
     return;
   }
@@ -358,15 +494,118 @@ void ULogMapWidget::requestTile(int x, int y, int zoom)
   {
     return;
   }
+  _wantedKeys.insert(key);
+  _wanted.append(WantedTile{ key, url, priority });
+}
 
+void ULogMapWidget::pumpTileQueue()
+{
+  if (_wanted.isEmpty())
+  {
+    return;
+  }
+  // Worst-first, so the nearest tile is the cheap pop from the back.
+  std::sort(_wanted.begin(), _wanted.end(),
+            [](const WantedTile& a, const WantedTile& b) { return a.priority > b.priority; });
+
+  // _pending is the only record of what is in flight, so the number of
+  // free slots cannot drift out of step with reality.
+  while (_pending.size() < kMaxInFlight && !_wanted.isEmpty())
+  {
+    const WantedTile tile = _wanted.takeLast();
+    _wantedKeys.remove(tile.key);
+    sendTileRequest(tile.key, tile.url);
+  }
+}
+
+void ULogMapWidget::sendTileRequest(const QString& key, const QString& url)
+{
   QNetworkRequest request{ QUrl(url) };
   // Tile servers reject requests without a browser-like User-Agent.
   request.setHeader(QNetworkRequest::UserAgentHeader, "Mozilla/5.0 Autopilot_Tools");
   request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
   request.setAttribute(QNetworkRequest::User, key);
+  // Imagery for a given tile does not change from one session to the
+  // next, so the disk cache is allowed to answer even once the response
+  // has gone stale.
+  request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::PreferCache);
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
+  // A socket that hangs would otherwise hold one of the few request
+  // slots for good, and the map would simply stop loading.
+  request.setTransferTimeout(15000);
+#endif
 
   _pending.insert(key);
   _network->get(request);
+}
+
+void ULogMapWidget::noteTileFailure(const QString& key, QNetworkReply* reply)
+{
+  TileFailure& failure = _failed[key];
+  ++failure.attempts;
+
+  // "This tile does not exist" is the only permanent answer. A 403 is how
+  // both providers say "too many requests"; blacklisting those turned a
+  // burst of throttling into a map that never came back.
+  const QNetworkReply::NetworkError error = reply->error();
+  if (error == QNetworkReply::ContentNotFoundError || error == QNetworkReply::ContentGoneError ||
+      failure.attempts >= kMaxAttempts)
+  {
+    failure.permanent = true;
+    return;
+  }
+
+  const int delay = std::min(kRetryMaxMs, kRetryBaseMs << (failure.attempts - 1));
+  failure.retryAtMs = QDateTime::currentMSecsSinceEpoch() + delay;
+  if (!_retryTimer->isActive() || _retryTimer->remainingTime() > delay)
+  {
+    _retryTimer->start(delay);
+  }
+}
+
+void ULogMapWidget::insertTile(const QString& key, const QPixmap& pixmap, int zoom)
+{
+  CachedTile& entry = _tiles[key];
+  entry.pixmap = pixmap;
+  entry.used = ++_tileClock + (zoom <= kPinnedZoom ? kPinBonus : 0);
+  // The ground layer now shows something out of date; the track layer
+  // does not care.
+  ++_tileGeneration;
+  evictTiles();
+}
+
+void ULogMapWidget::evictTiles()
+{
+  if (_tiles.size() <= kMaxCachedTiles)
+  {
+    return;
+  }
+
+  // Drop the least recently used in one batch rather than one per insert:
+  // eviction by insertion order threw away the tiles currently on screen
+  // (and the low-zoom ones the fallback stands on), so a busy view spent
+  // its bandwidth refetching what it had just discarded.
+  QVector<quint64> stamps;
+  stamps.reserve(_tiles.size());
+  for (auto it = _tiles.constBegin(); it != _tiles.constEnd(); ++it)
+  {
+    stamps.append(it->used);
+  }
+  const int drop = _tiles.size() - kEvictTo;
+  std::nth_element(stamps.begin(), stamps.begin() + (drop - 1), stamps.end());
+  const quint64 cutoff = stamps[drop - 1];
+
+  for (auto it = _tiles.begin(); it != _tiles.end();)
+  {
+    if (it->used <= cutoff)
+    {
+      it = _tiles.erase(it);
+    }
+    else
+    {
+      ++it;
+    }
+  }
 }
 
 void ULogMapWidget::onTileFetched(QNetworkReply* reply)
@@ -377,39 +616,35 @@ void ULogMapWidget::onTileFetched(QNetworkReply* reply)
 
   if (reply->error() != QNetworkReply::NoError)
   {
-    // "This tile does not exist" is permanent - remember it, or every
-    // repaint asks for it again. A timeout or a dropped connection is
-    // not, so those stay retryable.
-    if (reply->error() == QNetworkReply::ContentNotFoundError ||
-        reply->error() == QNetworkReply::ContentAccessDenied ||
-        reply->error() == QNetworkReply::ContentGoneError)
-    {
-      _missing.insert(key);
-    }
+    noteTileFailure(key, reply);
+    pumpTileQueue();
     return;
   }
 
   QPixmap pixmap;
   if (!pixmap.loadFromData(reply->readAll()))
   {
+    noteTileFailure(key, reply);
+    pumpTileQueue();
     return;
   }
 
-  // Evict oldest-first. Clearing the whole cache (which is what this did)
-  // threw away the lower-zoom tiles the fallback needs, so a busy view -
-  // the tilted 3D one asks for hundreds of tiles at once - spent its time
-  // refetching what it had just discarded.
-  _tiles.insert(key, pixmap);
-  _tileOrder.append(key);
-  while (_tileOrder.size() > kMaxCachedTiles)
+  // key is "source/zoom/x/y". A reply that was already in the air when
+  // the provider changed belongs to the old one, so it is dropped rather
+  // than cached where nothing will ever look for it.
+  if (key.section('/', 0, 0).toInt() != static_cast<int>(_source))
   {
-    const QString oldest = _tileOrder.takeFirst();
-    if (oldest != key)
-    {
-      _tiles.remove(oldest);
-    }
+    pumpTileQueue();
+    return;
   }
-  update();
+  const int zoom = key.section('/', 1, 1).toInt();
+  _failed.remove(key);
+  insertTile(key, pixmap, zoom);
+
+  // Keep the pipe full, and fold the repaint in with the rest of this
+  // burst instead of repainting once per arriving tile.
+  pumpTileQueue();
+  scheduleRepaint();
 }
 
 void ULogMapWidget::resizeEvent(QResizeEvent* event)
@@ -421,10 +656,10 @@ void ULogMapWidget::resizeEvent(QResizeEvent* event)
 void ULogMapWidget::paintEvent(QPaintEvent*)
 {
   QPainter painter(this);
-  painter.fillRect(rect(), QColor(0x20, 0x20, 0x20));
 
   if (!_hasCenter)
   {
+    painter.fillRect(rect(), QColor(0x20, 0x20, 0x20));
     painter.setPen(palette().color(QPalette::PlaceholderText));
     painter.drawText(rect(), Qt::AlignCenter,
                       _track.isEmpty() ? "No GPS track in this log (needs vehicle_gps_position with fix_type >= 3)."
@@ -432,14 +667,13 @@ void ULogMapWidget::paintEvent(QPaintEvent*)
     return;
   }
 
-  if (_viewMode == Tilted3D)
-  {
-    paintTilted(painter);
-  }
-  else
-  {
-    paintFlat(painter);
-  }
+  // Two blits and a marker in the common case; the layers underneath are
+  // only redrawn when what they show has actually changed.
+  ensureGroundCache();
+  painter.drawPixmap(0, 0, _groundCache);
+  ensureTrackCache();
+  painter.drawPixmap(0, 0, _trackCache);
+  paintVehicle(painter);
 
   paintOffscreenHint(painter);
   paintCompass(painter);
@@ -464,7 +698,116 @@ void ULogMapWidget::paintEvent(QPaintEvent*)
   painter.drawText(strip.adjusted(6, 0, -6, 0), Qt::AlignVCenter | Qt::AlignLeft, info);
 }
 
-void ULogMapWidget::paintFlat(QPainter& painter)
+ULogMapWidget::ViewKey ULogMapWidget::currentViewKey() const
+{
+  ViewKey key;
+  key.zoom = _zoom;
+  key.centreX = _centerTile.x();
+  key.centreY = _centerTile.y();
+  key.width = width();
+  key.height = height();
+  key.mode = static_cast<int>(_viewMode);
+  key.source = static_cast<int>(_source);
+  key.tilt = (_viewMode == Tilted3D) ? _tiltDeg : 0.0;
+  key.bearing = (_viewMode == Tilted3D) ? _bearingDeg : 0.0;
+  key.altScale = (_viewMode == Tilted3D) ? _altScale : 0.0;
+  key.track = _trackGeneration;
+  return key;
+}
+
+void ULogMapWidget::invalidateCaches()
+{
+  _groundCacheValid = false;
+  _trackCacheValid = false;
+}
+
+namespace
+{
+// Backing store for one layer, at the screen's real pixel density.
+void resizeLayer(QPixmap& layer, const QSize& logical, qreal ratio)
+{
+  const QSize physical = (QSizeF(logical) * ratio).toSize();
+  if (layer.size() != physical)
+  {
+    layer = QPixmap(physical);
+  }
+  layer.setDevicePixelRatio(ratio);
+}
+}  // namespace
+
+void ULogMapWidget::ensureGroundCache()
+{
+  if (width() <= 0 || height() <= 0)
+  {
+    return;
+  }
+  const ViewKey key = currentViewKey();
+  const qreal ratio = devicePixelRatioF();
+  if (_groundCacheValid && _groundKey == key && _groundTileGeneration == _tileGeneration &&
+      qFuzzyCompare(_groundCache.devicePixelRatio(), ratio))
+  {
+    return;
+  }
+
+  resizeLayer(_groundCache, size(), ratio);
+  _groundCache.fill(QColor(0x20, 0x20, 0x20));
+
+  QPainter painter(&_groundCache);
+  // The queue is rebuilt from what this layer wants; nothing else asks
+  // for tiles, so it must not be cleared on repaints that skip it.
+  beginTileFrame();
+  if (_viewMode == Tilted3D)
+  {
+    paintGround3D(painter);
+  }
+  else
+  {
+    paintGroundFlat(painter);
+  }
+  // Everything the layer wants is known now, so the nearest tiles go out
+  // first and the rest waits behind them instead of all at once.
+  pumpTileQueue();
+
+  _groundKey = key;
+  _groundTileGeneration = _tileGeneration;
+  _groundCacheValid = true;
+}
+
+void ULogMapWidget::ensureTrackCache()
+{
+  if (width() <= 0 || height() <= 0)
+  {
+    return;
+  }
+  const ViewKey key = currentViewKey();
+  const qreal ratio = devicePixelRatioF();
+  if (_trackCacheValid && _trackKey == key && qFuzzyCompare(_trackCache.devicePixelRatio(), ratio))
+  {
+    return;
+  }
+
+  resizeLayer(_trackCache, size(), ratio);
+  _trackCache.fill(Qt::transparent);
+
+  if (!_track.isEmpty())
+  {
+    QPainter painter(&_trackCache);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    if (_viewMode == Tilted3D)
+    {
+      paintTrack3D(painter, camera3D());
+    }
+    else
+    {
+      paintTrackFlat(painter);
+    }
+  }
+
+  _trackKey = key;
+  _trackCacheValid = true;
+}
+
+void ULogMapWidget::paintGroundFlat(QPainter& painter)
 {
   const double scale = std::pow(2.0, _zoom);
   const QPointF centrePix(_centerTile.x() * kTileSize, _centerTile.y() * kTileSize);
@@ -476,15 +819,16 @@ void ULogMapWidget::paintFlat(QPainter& painter)
   const int lastX = static_cast<int>(std::floor((width() - origin.x()) / kTileSize));
   const int lastY = static_cast<int>(std::floor((height() - origin.y()) / kTileSize));
   const int maxIndex = static_cast<int>(scale) - 1;
+  const QPointF screenCentre(width() / 2.0, height() / 2.0);
 
   for (int ty = firstY; ty <= lastY; ++ty)
   {
+    if (ty < 0 || ty > maxIndex)
+    {
+      continue;  // past the poles
+    }
     for (int tx = firstX; tx <= lastX; ++tx)
     {
-      if (ty < 0 || ty > maxIndex)
-      {
-        continue;  // past the poles
-      }
       // Wrap in longitude so panning across the date line still works.
       int wrappedX = tx % (maxIndex + 1);
       if (wrappedX < 0)
@@ -505,50 +849,117 @@ void ULogMapWidget::paintFlat(QPainter& painter)
         painter.setPen(QColor(0x3a, 0x3a, 0x3a));
         painter.drawRect(dest);
       }
-      requestTile(wrappedX, ty, _zoom);
+      // Tiles under the middle of the view matter most; the edges can
+      // wait a moment.
+      const QPointF offset = dest.center() - screenCentre;
+      requestTile(wrappedX, ty, _zoom, std::hypot(offset.x(), offset.y()));
     }
   }
 
-  // Trajectory.
-  if (!_track.isEmpty())
+  // A blurry backdrop three levels down covers the whole viewport in a
+  // handful of tiles. It is what cachedTile() falls back to, so the view
+  // still shows something after a zoom jump or a cache turnover instead
+  // of going to grey squares.
+  const int backdropZoom = std::max(kMinZoom, _zoom - 3);
+  if (backdropZoom < _zoom)
   {
-    if (!_projectedValid)
+    const int shift = _zoom - backdropZoom;
+    const int backdropMax = (maxIndex + 1) >> shift;
+    for (int ty = (firstY >> shift); ty <= (lastY >> shift); ++ty)
     {
-      const_cast<ULogMapWidget*>(this)->rebuildProjectedTrack();
-    }
-
-    QPolygonF path;
-    path.reserve(_projected.size());
-    for (const QPointF& p : _projected)
-    {
-      path.append(QPointF(origin.x() + p.x() * kTileSize, origin.y() + p.y() * kTileSize));
-    }
-
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    // Dark casing under a bright line, so the track stays readable over
-    // both satellite imagery and pale street maps.
-    painter.setPen(QPen(QColor(0, 0, 0, 160), 5.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    painter.drawPolyline(path);
-    painter.setPen(QPen(QColor(0xff, 0x3d, 0x00), 2.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    painter.drawPolyline(path);
-
-    if (!path.isEmpty())
-    {
-      painter.setPen(QPen(Qt::black, 1.5));
-      painter.setBrush(QColor(0x2e, 0xb8, 0x2e));
-      painter.drawEllipse(path.first(), 6.0, 6.0);
-      painter.setBrush(QColor(0xc9, 0x2b, 0x2b));
-      painter.drawEllipse(path.last(), 6.0, 6.0);
+      if (ty < 0 || ty >= backdropMax)
+      {
+        continue;
+      }
+      for (int tx = (firstX >> shift); tx <= (lastX >> shift); ++tx)
+      {
+        int wrappedX = tx % backdropMax;
+        if (wrappedX < 0)
+        {
+          wrappedX += backdropMax;
+        }
+        requestTile(wrappedX, ty, backdropZoom, -1.0);  // ahead of the detail
+      }
     }
   }
 
-  // Replay marker.
-  if (_vehicleVisible)
+}
+
+void ULogMapWidget::paintTrackFlat(QPainter& painter)
+{
+  if (!_projectedValid)
   {
-    const QPointF tile = projected(_vehicle, _zoom);
+    rebuildProjectedTrack();
+  }
+
+  const QPointF origin(width() / 2.0 - _centerTile.x() * kTileSize, height() / 2.0 - _centerTile.y() * kTileSize);
+  QPolygonF path;
+  path.reserve(_projected.size());
+  for (const QPointF& p : _projected)
+  {
+    path.append(QPointF(origin.x() + p.x() * kTileSize, origin.y() + p.y() * kTileSize));
+  }
+
+  // Dark casing under a bright line, so the track stays readable over
+  // both satellite imagery and pale street maps.
+  painter.setPen(QPen(QColor(0, 0, 0, 160), 5.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+  painter.drawPolyline(path);
+  painter.setPen(QPen(QColor(0xff, 0x3d, 0x00), 2.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+  painter.drawPolyline(path);
+
+  if (!path.isEmpty())
+  {
+    painter.setPen(QPen(Qt::black, 1.5));
+    painter.setBrush(QColor(0x2e, 0xb8, 0x2e));
+    painter.drawEllipse(path.first(), 6.0, 6.0);
+    painter.setBrush(QColor(0xc9, 0x2b, 0x2b));
+    painter.drawEllipse(path.last(), 6.0, 6.0);
+  }
+}
+
+// Replay marker: drawn straight onto the widget every frame, so following
+// a replay costs two blits and this, rather than a full redraw.
+void ULogMapWidget::paintVehicle(QPainter& painter)
+{
+  if (!_vehicleVisible)
+  {
+    return;
+  }
+
+  const QPointF tile = projected(_vehicle, _zoom);
+  if (_viewMode != Tilted3D)
+  {
+    const QPointF origin(width() / 2.0 - _centerTile.x() * kTileSize, height() / 2.0 - _centerTile.y() * kTileSize);
     paintVehicleIcon(painter, QPointF(origin.x() + tile.x() * kTileSize, origin.y() + tile.y() * kTileSize),
                      _vehicleYawDeg);
+    return;
   }
+
+  // Tilted, the marker floats at its altitude over its own shadow.
+  const Camera3D camera = camera3D();
+  const double x = (tile.x() - _centerTile.x()) * kTileSize;
+  const double y = (_centerTile.y() - tile.y()) * kTileSize;
+  const double perMetre = metresToPixels(_vehicle.lat) * _altScale;
+  const double z = std::max(0.0, _vehicle.altMeters - _altMin) * perMetre;
+
+  double airDepth = 0.0;
+  double groundDepth = 0.0;
+  const QPointF air = camera.project(x, y, z, &airDepth);
+  const QPointF ground = camera.project(x, y, 0.0, &groundDepth);
+  if (airDepth <= camera.distance * 0.05 || groundDepth <= camera.distance * 0.05)
+  {
+    return;
+  }
+
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(QColor(0, 0, 0, 90));
+  painter.drawEllipse(ground, _vehicleIconSize * 0.28, _vehicleIconSize * 0.28 * std::cos(_tiltDeg * kPi / 180.0));
+  painter.setPen(QPen(QColor(0xff, 0xff, 0xff, 120), 1.0, Qt::DashLine));
+  painter.drawLine(ground, air);
+  // The icon stays screen-facing (a flat sprite); only its heading is
+  // corrected for the map's bearing.
+  paintVehicleIcon(painter, air, _vehicleYawDeg - _bearingDeg);
 }
 
 void ULogMapWidget::paintVehicleIcon(QPainter& painter, const QPointF& pos, double screenYawDeg)
@@ -704,10 +1115,9 @@ QPolygonF expandQuad(const QPolygonF& quad, double pixels)
 }
 }  // namespace
 
-void ULogMapWidget::paintTilted(QPainter& painter)
+void ULogMapWidget::paintGround3D(QPainter& painter)
 {
   const Camera3D camera = camera3D();
-  const int maxIndex = static_cast<int>(std::pow(2.0, _zoom)) - 1;
 
   // Sky above the horizon, so the far edge of the ground does not just
   // stop against the background colour.
@@ -757,179 +1167,271 @@ void ULogMapWidget::paintTilted(QPainter& painter)
   minY = std::max(minY, -reach);
   maxY = std::min(maxY, reach);
 
-  const int firstX = static_cast<int>(std::floor(_centerTile.x() + minX / kTileSize));
-  const int lastX = static_cast<int>(std::floor(_centerTile.x() + maxX / kTileSize));
-  // World Y is north, tile Y grows south, so the ranges swap.
-  const int firstY = static_cast<int>(std::floor(_centerTile.y() - maxY / kTileSize));
-  const int lastY = static_cast<int>(std::floor(_centerTile.y() - minY / kTileSize));
+  paintGroundTiles(painter, camera, minX, maxX, minY, maxY);
+}
 
+void ULogMapWidget::paintGroundTiles(QPainter& painter, const Camera3D& camera, double minX, double maxX, double minY,
+                                     double maxY)
+{
   painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
   painter.setRenderHint(QPainter::Antialiasing, false);
 
-  constexpr int kMaxTilesPerPaint = 400;
-  int drawn = 0;
-  for (int ty = firstY; ty <= lastY && drawn < kMaxTilesPerPaint; ++ty)
+  const QRectF viewport(rect());
+  QPolygonF sourceQuad;
+  sourceQuad << QPointF(0, 0) << QPointF(kTileSize, 0) << QPointF(kTileSize, kTileSize) << QPointF(0, kTileSize);
+
+  // Levels of detail. Tilted, most of the screen is ground seen almost
+  // edge-on: at one zoom for the whole plane that far half cost hundreds
+  // of tile fetches to fill a few dozen pixels, which is what starved
+  // the near ground of both bandwidth and cache. Each level up covers
+  // four times the ground per tile, so the distance is drawn coarse.
+  constexpr int kLodLevels = 4;
+  // A tile projecting to less than this many pixels is better served
+  // from one level coarser.
+  constexpr double kMinQuadArea = kTileSize * kTileSize / 6.0;
+  constexpr int kMaxQuadsPerLevel = 220;
+
+  const int coarsest = std::min(kLodLevels - 1, std::max(0, _zoom - kMinZoom));
+  const QPointF screenCentre = camera.screenCentre;
+
+  for (int level = coarsest; level >= 0; --level)
   {
-    if (ty < 0 || ty > maxIndex)
+    const int zoom = _zoom - level;
+    const int scale = 1 << level;
+    const double tileWorld = static_cast<double>(kTileSize) * scale;
+    const double centreX = _centerTile.x() / scale;
+    const double centreY = _centerTile.y() / scale;
+    const int maxIndex = (1 << zoom) - 1;
+
+    const int firstX = static_cast<int>(std::floor(centreX + minX / tileWorld));
+    const int lastX = static_cast<int>(std::floor(centreX + maxX / tileWorld));
+    // World Y is north, tile Y grows south, so the ranges swap.
+    const int firstY = static_cast<int>(std::floor(centreY - maxY / tileWorld));
+    const int lastY = static_cast<int>(std::floor(centreY - minY / tileWorld));
+
+    int atThisLevel = 0;
+    for (int ty = firstY; ty <= lastY && atThisLevel < kMaxQuadsPerLevel; ++ty)
     {
-      continue;  // past the poles
-    }
-    for (int tx = firstX; tx <= lastX && drawn < kMaxTilesPerPaint; ++tx)
-    {
-      int wrappedX = tx % (maxIndex + 1);
-      if (wrappedX < 0)
+      if (ty < 0 || ty > maxIndex)
       {
-        wrappedX += maxIndex + 1;
+        continue;  // past the poles
       }
-
-      // Tile corners on the ground plane, in world units.
-      const double x0 = (tx - _centerTile.x()) * kTileSize;
-      const double x1 = x0 + kTileSize;
-      const double y0 = (_centerTile.y() - ty) * kTileSize;
-      const double y1 = y0 - kTileSize;
-
-      QPolygonF quad;
-      bool visible = true;
-      const double cornerX[] = { x0, x1, x1, x0 };
-      const double cornerY[] = { y0, y0, y1, y1 };
-      for (int i = 0; i < 4 && visible; ++i)
+      for (int tx = firstX; tx <= lastX && atThisLevel < kMaxQuadsPerLevel; ++tx)
       {
-        double depth = 0.0;
-        const QPointF p = camera.project(cornerX[i], cornerY[i], 0.0, &depth);
-        // A tile straddling the horizon cannot be drawn as one quad.
-        visible = depth > camera.distance * 0.08;
-        quad << p;
-      }
-      if (!visible || !quad.boundingRect().intersects(QRectF(rect())))
-      {
-        continue;
-      }
+        int wrappedX = tx % (maxIndex + 1);
+        if (wrappedX < 0)
+        {
+          wrappedX += maxIndex + 1;
+        }
 
-      ++drawn;
-      requestTile(wrappedX, ty, _zoom);
+        // Tile corners on the ground plane, in world units.
+        const double x0 = (tx - centreX) * tileWorld;
+        const double x1 = x0 + tileWorld;
+        const double y0 = (centreY - ty) * tileWorld;
+        const double y1 = y0 - tileWorld;
 
-      QPixmap pixmap;
-      QRectF source;
-      if (!cachedTile(wrappedX, ty, _zoom, &pixmap, &source))
-      {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(0x2b, 0x2b, 0x2b));
-        painter.drawPolygon(quad);
-        continue;
-      }
+        QPolygonF quad;
+        bool visible = true;
+        const double cornerX[] = { x0, x1, x1, x0 };
+        const double cornerY[] = { y0, y0, y1, y1 };
+        for (int i = 0; i < 4 && visible; ++i)
+        {
+          double depth = 0.0;
+          const QPointF p = camera.project(cornerX[i], cornerY[i], 0.0, &depth);
+          // A tile straddling the horizon cannot be drawn as one quad.
+          visible = depth > camera.distance * 0.08;
+          quad << p;
+        }
+        if (!visible || !quad.boundingRect().intersects(viewport))
+        {
+          continue;
+        }
 
-      QTransform transform;
-      QPolygonF sourceQuad;
-      sourceQuad << QPointF(0, 0) << QPointF(kTileSize, 0) << QPointF(kTileSize, kTileSize)
-                  << QPointF(0, kTileSize);
-      if (!QTransform::quadToQuad(sourceQuad, expandQuad(quad, 0.6), transform))
-      {
-        continue;
+        // Shoelace area of the projected quad - how much screen this tile
+        // is actually worth.
+        double area = 0.0;
+        for (int i = 0; i < 4; ++i)
+        {
+          const QPointF& a = quad[i];
+          const QPointF& b = quad[(i + 1) % 4];
+          area += a.x() * b.y() - b.x() * a.y();
+        }
+        area = std::abs(area) / 2.0;
+        if (level != coarsest && area < kMinQuadArea)
+        {
+          continue;  // too far away to be worth this much detail
+        }
+
+        const QPointF offset = quad.boundingRect().center() - screenCentre;
+        // Coarse levels first: they are few, and they are what puts
+        // imagery on the whole screen while the detail arrives.
+        requestTile(wrappedX, ty, zoom, std::hypot(offset.x(), offset.y()) - level * 100000.0);
+
+        QPixmap pixmap;
+        QRectF source;
+        if (level == coarsest)
+        {
+          // The bottom layer has to cover everything, blurry ancestor or
+          // plain fill - anything left uncovered here is a hole in the map.
+          if (!cachedTile(wrappedX, ty, zoom, &pixmap, &source))
+          {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(0x2b, 0x2b, 0x2b));
+            painter.drawPolygon(quad);
+            ++atThisLevel;
+            continue;
+          }
+        }
+        else
+        {
+          // Finer levels only sharpen what is already drawn underneath,
+          // so a tile that has not arrived is simply left alone.
+          const auto it = _tiles.find(tileKey(wrappedX, ty, zoom));
+          if (it == _tiles.end())
+          {
+            continue;
+          }
+          it->used = ++_tileClock + (zoom <= kPinnedZoom ? kPinBonus : 0);
+          pixmap = it->pixmap;
+          source = QRectF(0, 0, kTileSize, kTileSize);
+        }
+
+        QTransform transform;
+        if (!QTransform::quadToQuad(sourceQuad, expandQuad(quad, 0.6), transform))
+        {
+          continue;
+        }
+        painter.save();
+        painter.setTransform(transform, /*combine=*/true);
+        painter.drawPixmap(QRectF(0, 0, kTileSize, kTileSize), pixmap, source);
+        painter.restore();
+        ++atThisLevel;
       }
-      painter.save();
-      painter.setTransform(transform, /*combine=*/true);
-      painter.drawPixmap(QRectF(0, 0, kTileSize, kTileSize), pixmap, source);
-      painter.restore();
     }
   }
+}
 
-  painter.setRenderHint(QPainter::Antialiasing, true);
-
-  // Trajectory, lifted to its logged altitude above the ground plane.
-  if (!_track.isEmpty())
+void ULogMapWidget::paintTrack3D(QPainter& painter, const Camera3D& camera)
+{
+  if (_track.isEmpty())
   {
-    if (!_projectedValid)
-    {
-      rebuildProjectedTrack();
-    }
+    return;
+  }
+  if (!_projectedValid)
+  {
+    rebuildProjectedTrack();
+  }
 
-    const double perMetre = metresToPixels(_track.first().lat) * _altScale;
-    const double altSpan = std::max(1.0, _altMax - _altMin);
+  const double perMetre = metresToPixels(_track.first().lat) * _altScale;
+  const double altSpan = std::max(1.0, _altMax - _altMin);
+  const int count = _projected.size();
 
-    QVector<QPointF> air(_projected.size());
-    QVector<QPointF> ground(_projected.size());
-    QVector<bool> ok(_projected.size(), false);
-    for (int i = 0; i < _projected.size(); ++i)
-    {
-      const double x = (_projected[i].x() - _centerTile.x()) * kTileSize;
-      const double y = (_centerTile.y() - _projected[i].y()) * kTileSize;
-      const double z = (_track[i].altMeters - _altMin) * perMetre;
-      double airDepth = 0.0;
-      double groundDepth = 0.0;
-      air[i] = camera.project(x, y, z, &airDepth);
-      ground[i] = camera.project(x, y, 0.0, &groundDepth);
-      ok[i] = airDepth > camera.distance * 0.05 && groundDepth > camera.distance * 0.05;
-    }
+  QVector<QPointF> air(count);
+  QVector<QPointF> ground(count);
+  QVector<bool> ok(count, false);
+  for (int i = 0; i < count; ++i)
+  {
+    const double x = (_projected[i].x() - _centerTile.x()) * kTileSize;
+    const double y = (_centerTile.y() - _projected[i].y()) * kTileSize;
+    const double z = (_projectedAlt[i] - _altMin) * perMetre;
+    double airDepth = 0.0;
+    double groundDepth = 0.0;
+    air[i] = camera.project(x, y, z, &airDepth);
+    ground[i] = camera.project(x, y, 0.0, &groundDepth);
+    ok[i] = airDepth > camera.distance * 0.05 && groundDepth > camera.distance * 0.05;
+  }
 
-    // Ground shadow first, then the drop lines, then the path itself.
-    painter.setPen(QPen(QColor(0, 0, 0, 110), 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    for (int i = 1; i < ground.size(); ++i)
-    {
-      if (ok[i] && ok[i - 1])
-      {
-        painter.drawLine(ground[i - 1], ground[i]);
-      }
-    }
-
-    // Every ~2 s of flight is enough to read the profile without turning
-    // the view into a solid curtain.
-    const int postStep = std::max(1, static_cast<int>(_projected.size() / 120));
-    painter.setPen(QPen(QColor(0xff, 0xff, 0xff, 45), 1.0));
-    for (int i = 0; i < air.size(); i += postStep)
+  // Contiguous visible runs are drawn as polylines rather than segment by
+  // segment: a long flight is tens of thousands of QPainter calls
+  // otherwise, and that alone can outlast the frame.
+  const auto drawRuns = [&](const QVector<QPointF>& points) {
+    QPolygonF run;
+    for (int i = 0; i < points.size(); ++i)
     {
       if (ok[i])
       {
-        painter.drawLine(ground[i], air[i]);
-      }
-    }
-
-    for (int i = 1; i < air.size(); ++i)
-    {
-      if (!ok[i] || !ok[i - 1])
-      {
+        run << points[i];
         continue;
       }
-      const double fraction = (_track[i].altMeters - _altMin) / altSpan;
-      painter.setPen(QPen(QColor(0, 0, 0, 140), 4.5, Qt::SolidLine, Qt::RoundCap));
-      painter.drawLine(air[i - 1], air[i]);
-      painter.setPen(QPen(altitudeColour(fraction), 2.5, Qt::SolidLine, Qt::RoundCap));
-      painter.drawLine(air[i - 1], air[i]);
+      if (run.size() > 1)
+      {
+        painter.drawPolyline(run);
+      }
+      run.clear();
     }
-
-    if (!air.isEmpty() && ok.first() && ok.last())
+    if (run.size() > 1)
     {
-      painter.setPen(QPen(Qt::black, 1.5));
-      painter.setBrush(QColor(0x2e, 0xb8, 0x2e));
-      painter.drawEllipse(air.first(), 5.0, 5.0);
-      painter.setBrush(QColor(0xc9, 0x2b, 0x2b));
-      painter.drawEllipse(air.last(), 5.0, 5.0);
+      painter.drawPolyline(run);
+    }
+  };
+
+  // Ground shadow first, then the drop lines, then the path itself.
+  painter.setPen(QPen(QColor(0, 0, 0, 110), 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+  drawRuns(ground);
+
+  // Every ~2 s of flight is enough to read the profile without turning
+  // the view into a solid curtain.
+  const int postStep = std::max(1, count / 120);
+  painter.setPen(QPen(QColor(0xff, 0xff, 0xff, 45), 1.0));
+  for (int i = 0; i < count; i += postStep)
+  {
+    if (ok[i])
+    {
+      painter.drawLine(ground[i], air[i]);
     }
   }
 
-  // Replay marker, floating at its altitude over its own shadow.
-  if (_vehicleVisible)
-  {
-    const QPointF tile = projected(_vehicle, _zoom);
-    const double x = (tile.x() - _centerTile.x()) * kTileSize;
-    const double y = (_centerTile.y() - tile.y()) * kTileSize;
-    const double perMetre = metresToPixels(_vehicle.lat) * _altScale;
-    const double z = std::max(0.0, _vehicle.altMeters - _altMin) * perMetre;
+  // Casing in one pass, then the altitude ramp in bands: quantising the
+  // colour lets consecutive segments share a pen instead of setting a new
+  // one for every point.
+  painter.setPen(QPen(QColor(0, 0, 0, 140), 4.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+  drawRuns(air);
 
-    double airDepth = 0.0;
-    double groundDepth = 0.0;
-    const QPointF air = camera.project(x, y, z, &airDepth);
-    const QPointF ground = camera.project(x, y, 0.0, &groundDepth);
-    if (airDepth > camera.distance * 0.05 && groundDepth > camera.distance * 0.05)
+  constexpr int kColourBands = 24;
+  QPolygonF band;
+  int bandIndex = -1;
+  for (int i = 0; i < count; ++i)
+  {
+    const double fraction = (_projectedAlt[i] - _altMin) / altSpan;
+    const int index = std::max(0, std::min(kColourBands - 1, static_cast<int>(fraction * kColourBands)));
+    const bool broken = !ok[i] || (bandIndex >= 0 && index != bandIndex);
+    if (broken && band.size() > 1)
     {
-      painter.setPen(Qt::NoPen);
-      painter.setBrush(QColor(0, 0, 0, 90));
-      painter.drawEllipse(ground, _vehicleIconSize * 0.28, _vehicleIconSize * 0.28 * std::cos(_tiltDeg * kPi / 180.0));
-      painter.setPen(QPen(QColor(0xff, 0xff, 0xff, 120), 1.0, Qt::DashLine));
-      painter.drawLine(ground, air);
-      // The icon stays screen-facing (a flat sprite); only its heading is
-      // corrected for the map's bearing.
-      paintVehicleIcon(painter, air, _vehicleYawDeg - _bearingDeg);
+      painter.drawPolyline(band);
     }
+    if (!ok[i])
+    {
+      band.clear();
+      bandIndex = -1;
+      continue;
+    }
+    if (broken)
+    {
+      // Carry the joint over, or the ramp shows gaps at every change.
+      const QPointF joint = band.isEmpty() ? air[i] : band.last();
+      band.clear();
+      band << joint;
+    }
+    if (index != bandIndex)
+    {
+      painter.setPen(QPen(altitudeColour((index + 0.5) / kColourBands), 2.5, Qt::SolidLine, Qt::RoundCap,
+                          Qt::RoundJoin));
+      bandIndex = index;
+    }
+    band << air[i];
+  }
+  if (band.size() > 1)
+  {
+    painter.drawPolyline(band);
+  }
+
+  if (count > 0 && ok.first() && ok.last())
+  {
+    painter.setPen(QPen(Qt::black, 1.5));
+    painter.setBrush(QColor(0x2e, 0xb8, 0x2e));
+    painter.drawEllipse(air.first(), 5.0, 5.0);
+    painter.setBrush(QColor(0xc9, 0x2b, 0x2b));
+    painter.drawEllipse(air.last(), 5.0, 5.0);
   }
 }
 
