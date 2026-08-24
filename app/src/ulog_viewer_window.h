@@ -4,6 +4,7 @@
 #include <QTreeWidget>
 #include <QHash>
 #include <QJsonArray>
+#include <QPointer>
 
 class QVBoxLayout;
 #include <memory>
@@ -15,6 +16,7 @@ class QVBoxLayout;
 #include "ulog_replay_track.h"
 #include "log_analysis.h"
 #include "ulog_plot_widget.h"
+#include "ulog_plot3d_widget.h"
 #include "ulog_map_widget.h"
 
 class QTableWidget;
@@ -76,6 +78,11 @@ private slots:
   void onLogSearchChanged(const QString& text);
   void onCurveSearchChanged(const QString& text);
   void onCurveActivated(QTreeWidgetItem* item, int column);
+  // Turns the timeseries selected in the tree into one derived curve
+  // holding their Euclidean norm.
+  void onPlotNormClicked();
+  // Opens the three selected timeseries as one rotatable 3D plot.
+  void onPlot3DClicked();
   void onSaveLayoutClicked();
   void onLoadLayoutClicked();
   void onMapSourceChanged(int index);
@@ -107,11 +114,54 @@ private:
   // since curve names are resolved against whatever log is open.
   QJsonArray captureLayout() const;
   void applyLayout(const QJsonArray& tabs, bool refit);
+  // Reports the curves a restored layout named that the open log does not
+  // have. They stay attached to their plots, so this explains an empty
+  // plot rather than announcing a loss.
+  void showMissingCurveNotice(const QStringList& missing);
   void addCurvesToPlot(ULogPlotWidget* plot, const QStringList& curveNames);
   void addXYCurveToPlot(ULogPlotWidget* plot, const QStringList& curveNames);
   // Pairs two time series into one XY curve by matching each sample of the
   // Y signal to the nearest-in-time sample of the X signal.
   std::shared_ptr<const ULogCurveData> buildXYCurve(const QString& xName, const QString& yName);
+
+  // Derived "norm" curves - sqrt(a^2 + b^2 + ...) over several signals,
+  // which is how a speed comes out of vx/vy/vz or a tilt out of a
+  // rate-gyro triple.
+  //
+  // A norm is identified by a curve name of its own,
+  //   norm(vehicle_local_position/vx, vy, vz)
+  // (components after the first drop the topic when they share it), so it
+  // behaves like any other curve everywhere else: it is cached, dragged,
+  // filtered and saved into a layout by name, and curveData() rebuilds it
+  // from the components when that layout is applied to another log.
+  static QString makeNormName(const QStringList& components);
+  // The component curve names, or an empty list if `name` is not a norm.
+  static QStringList normComponents(const QString& name);
+  std::shared_ptr<const ULogCurveData> buildNormCurve(const QStringList& components);
+  // Adds a derived curve to the tree under "computed", so it can be
+  // dragged onto other plots like a logged one.
+  void addComputedCurveItem(const QString& curveName);
+  // Puts the derived curves back in the tree of a newly opened log,
+  // recomputed from its data. Without this, a norm survives only where it
+  // happens to sit on a plot, and disappears from the list it was added
+  // to - so it cannot be dragged anywhere again.
+  void restoreComputedCurves();
+
+  // Samples three curves onto one timebase for the 3D view - the same
+  // nearest-in-time matching the norm and the XY plot use.
+  QVector<ULog3DPoint> buildXYZSeries(const QStringList& names);
+
+  // One open 3D plot window. They are tracked so that opening another log
+  // redraws them from it: a 3D window left showing the previous flight,
+  // with no sign that it is stale, is worse than one that has emptied.
+  struct Plot3DView
+  {
+    QPointer<ULog3DPlotWidget> view;
+    QPointer<QWidget> window;
+    QStringList names;  // the three curves, in X/Y/Z order
+  };
+  QVector<Plot3DView> _plot3DViews;
+  void refresh3DViews();
 
   // Builds (and caches) the plot-space samples for one "topic/field"
   // curve. Returns null if the name doesn't resolve.
@@ -122,6 +172,14 @@ private:
 
   QLineEdit* _curveSearch;
   ULogCurveTree* _curveTree;
+  // Sits in the plot toolbar; see showMissingCurveNotice().
+  QLabel* _curveNoticeLabel = nullptr;
+  // Parent row for derived curves; created on demand, dropped with the
+  // rest of the tree when another log is opened.
+  QTreeWidgetItem* _computedTopicItem = nullptr;
+  // The derived curves themselves, remembered across log changes so they
+  // can be rebuilt for the new one - see restoreComputedCurves().
+  QStringList _computedCurves;
   ULogPlotTabs* _plotTabs;
   // The whole plot pane - curve tree and plots - can be shown under the
   // replay instead of in the Plot tab. These remember where it belongs

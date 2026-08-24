@@ -258,9 +258,24 @@ QJsonObject ULogPlotGrid::nodeToJson(QWidget* node) const
     obj["style"] = static_cast<int>(plot->curveStyle());
     obj["xmin"] = plot->viewXMin();
     obj["xmax"] = plot->viewXMax();
-    obj["xy"] = plot->isXYPlot();
+    obj["xy"] = plot->isXYPlot() || plot->unresolvedWasXY();
 
     QJsonArray curves;
+    // An XY plot's one drawn curve is called "y  vs  x", which resolves to
+    // nothing on the way back in - what has to be recorded is the pair it
+    // was built from.
+    if (plot->isXYPlot())
+    {
+      for (const QString& name : plot->xySourceNames())
+      {
+        QJsonObject c;
+        c["name"] = name;
+        curves.append(c);
+      }
+      obj["curves"] = curves;
+      return obj;
+    }
+
     for (const QString& name : plot->curveNames())
     {
       QJsonObject c;
@@ -279,6 +294,12 @@ QJsonObject ULogPlotGrid::nodeToJson(QWidget* node) const
         c["threshold"] = spec.threshold;
       }
       curves.append(c);
+    }
+    // Curves the open log does not have go back out exactly as they came
+    // in, so the layout still describes them for the next log.
+    for (const QJsonValue& pending : plot->unresolvedCurves())
+    {
+      curves.append(pending);
     }
     obj["curves"] = curves;
     return obj;
@@ -351,6 +372,9 @@ QWidget* ULogPlotGrid::nodeFromJson(const QJsonObject& obj, const CurveResolver&
 
   const QJsonArray curves = obj["curves"].toArray();
   const bool wasXY = obj["xy"].toBool();
+  // Whatever this log cannot supply is handed back to the plot rather
+  // than dropped, so the arrangement outlives a log that lacks it.
+  QJsonArray unresolved;
 
   if (wasXY)
   {
@@ -361,9 +385,30 @@ QWidget* ULogPlotGrid::nodeFromJson(const QJsonObject& obj, const CurveResolver&
     {
       names.append(v.toObject()["name"].toString());
     }
+    // Layout files written before the pair was recorded hold the single
+    // combined "y  vs  x" label instead; take it apart rather than lose
+    // the plot.
+    if (names.size() == 1 && names.first().contains("  vs  "))
+    {
+      const QStringList halves = names.first().split("  vs  ");
+      if (halves.size() == 2)
+      {
+        names = QStringList{ halves[1], halves[0] };  // stored as y vs x
+      }
+    }
     if (names.size() == 2)
     {
       emit xyCurveDropped(plot, names);
+    }
+    if (!plot->isXYPlot())
+    {
+      // One of the two signals is missing, so there is no XY curve to
+      // draw - keep the pair for a log that has both.
+      for (const QJsonValue& v : curves)
+      {
+        resolver(v.toObject()["name"].toString());  // so the window can report it
+      }
+      unresolved = curves;
     }
   }
   else
@@ -393,8 +438,13 @@ QWidget* ULogPlotGrid::nodeFromJson(const QJsonObject& obj, const CurveResolver&
           plot->setCurveTransform(name, spec);
         }
       }
+      else
+      {
+        unresolved.append(v);
+      }
     }
   }
+  plot->setUnresolvedCurves(unresolved, wasXY);
 
   const double xMin = obj["xmin"].toDouble();
   const double xMax = obj["xmax"].toDouble();

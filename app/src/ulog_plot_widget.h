@@ -2,6 +2,7 @@
 
 #include <QWidget>
 #include <QColor>
+#include <QJsonArray>
 #include <QPointF>
 #include <QRectF>
 #include <QVector>
@@ -67,7 +68,12 @@ public:
   // against time, so it is excluded from the shared time axis and from the
   // time tracker.
   bool isXYPlot() const { return _isXY; }
-  void setXYCurve(const QString& label, const std::shared_ptr<const ULogCurveData>& xyData);
+  // `sourceNames` are the two curves the pair was built from, in
+  // [x, y] order. They are what the layout has to record: the drawn
+  // curve's name is a combined "y vs x" label that resolves to nothing.
+  void setXYCurve(const QString& label, const QStringList& sourceNames,
+                  const std::shared_ptr<const ULogCurveData>& xyData);
+  QStringList xySourceNames() const { return _xySources; }
 
   void setCurveStyle(CurveStyle style);
   CurveStyle curveStyle() const { return _style; }
@@ -80,6 +86,16 @@ public:
 
   void addCurve(const QString& name, const std::shared_ptr<const ULogCurveData>& data);
   void removeCurve(const QString& name);
+
+  // Curves a restored layout named that the open log does not have.
+  // They are held here undrawn and written straight back out when the
+  // layout is saved again, so that opening a log without a signal does
+  // not throw the arrangement away: one detour through an ArduPilot log
+  // used to cost every curve on every plot, permanently, and going back
+  // to the original log came up empty.
+  void setUnresolvedCurves(const QJsonArray& curves, bool wasXY);
+  QJsonArray unresolvedCurves() const { return _unresolved; }
+  bool unresolvedWasXY() const { return _unresolvedXY; }
   // Curve colours are assigned automatically as curves are added; this
   // overrides one, and the choice is kept in the saved layout.
   void setCurveColor(const QString& name, const QColor& color);
@@ -203,6 +219,11 @@ private:
   bool _selected = false;
   CurveStyle _style = Lines;
   bool _isXY = false;
+
+  // See setUnresolvedCurves().
+  QStringList _xySources;  // [x, y] for an XY plot
+  QJsonArray _unresolved;
+  bool _unresolvedXY = false;
 
   // View/canvas the cached polylines were built for.
   double _cacheXMin = 0.0;

@@ -169,7 +169,18 @@ void ULogPlotWidget::clearCurves()
 {
   _curves.clear();
   _isXY = false;
+  _xySources.clear();
+  // "Clear all curves" means all of them, including the ones being held
+  // for a log that has them.
+  _unresolved = QJsonArray();
+  _unresolvedXY = false;
   update();
+}
+
+void ULogPlotWidget::setUnresolvedCurves(const QJsonArray& curves, bool wasXY)
+{
+  _unresolved = curves;
+  _unresolvedXY = wasXY && !curves.isEmpty();
 }
 
 QRectF ULogPlotWidget::dataBounds() const
@@ -354,7 +365,8 @@ double ULogPlotWidget::pixelToY(double py, const QRectF& c) const
   return _yMin + (c.bottom() - py) / c.height() * (_yMax - _yMin);
 }
 
-void ULogPlotWidget::setXYCurve(const QString& label, const std::shared_ptr<const ULogCurveData>& xyData)
+void ULogPlotWidget::setXYCurve(const QString& label, const QStringList& sourceNames,
+                                const std::shared_ptr<const ULogCurveData>& xyData)
 {
   if (!xyData || xyData->x.empty())
   {
@@ -364,6 +376,7 @@ void ULogPlotWidget::setXYCurve(const QString& label, const std::shared_ptr<cons
   // value rather than time, so mixing it with time curves is meaningless.
   _curves.clear();
   _isXY = true;
+  _xySources = sourceNames;
 
   Curve curve;
   curve.name = label;

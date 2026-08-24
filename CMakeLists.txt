@@ -110,6 +110,8 @@ set(AUTOPILOT_TOOLS_SOURCES
     app/src/ulog_plot_tabs.h
     app/src/ulog_map_widget.cpp
     app/src/ulog_map_widget.h
+    app/src/ulog_plot3d_widget.cpp
+    app/src/ulog_plot3d_widget.h
     app/src/ulog_replay_track.cpp
     app/src/ulog_replay_track.h
     app/src/ulog_replay_overlays.cpp

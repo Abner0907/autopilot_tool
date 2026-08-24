@@ -27,6 +27,7 @@
 #include <QSignalBlocker>
 #include <QApplication>
 #include <QMouseEvent>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -264,10 +265,29 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   splitVButton->setToolTip("Split the selected plot vertically");
   auto* fitButton = new QPushButton("Zoom to Fit", rightPane);
   auto* clearButton = new QPushButton("Clear All Curves", rightPane);
+  auto* normButton = new QPushButton(QString("Norm %1v%1").arg(QChar(ushort(0x2016))), rightPane);
+  normButton->setToolTip("Select two or more timeseries on the left, then add their\n"
+                         "Euclidean norm sqrt(a² + b² + ...) as one curve -\n"
+                         "vx/vy/vz becomes ground speed, a gyro triple its total rate.");
+  connect(normButton, &QPushButton::clicked, this, &ULogViewerWindow::onPlotNormClicked);
+  auto* plot3DButton = new QPushButton("3D Plot", rightPane);
+  plot3DButton->setToolTip("Select exactly three timeseries on the left, then plot them\n"
+                           "against each other in a rotatable 3D view - a magnetometer's\n"
+                           "x/y/z traces its calibration sphere.\n\n"
+                           "The axes follow the order they appear in the list.");
+  connect(plot3DButton, &QPushButton::clicked, this, &ULogViewerWindow::onPlot3DClicked);
+
   plotToolbar->addWidget(splitHButton);
   plotToolbar->addWidget(splitVButton);
   plotToolbar->addWidget(fitButton);
+  plotToolbar->addWidget(normButton);
+  plotToolbar->addWidget(plot3DButton);
   plotToolbar->addWidget(clearButton);
+
+  _curveNoticeLabel = new QLabel(rightPane);
+  _curveNoticeLabel->setStyleSheet("color: #d8a13a;");
+  _curveNoticeLabel->hide();
+  plotToolbar->addWidget(_curveNoticeLabel);
   plotToolbar->addStretch();
 
   auto* saveLayoutButton = new QPushButton("Save Layout...", rightPane);
@@ -532,6 +552,7 @@ void ULogViewerWindow::loadFile(const QString& path)
   _plotTabs->resetToSingleTab();
   _curveCache.clear();
   _curveTree->clear();
+  _computedTopicItem = nullptr;  // owned by the tree, deleted with it
   _infoTable->setRowCount(0);
   _paramTable->setRowCount(0);
   _paramSearch->clear();
@@ -581,6 +602,8 @@ void ULogViewerWindow::loadFile(const QString& path)
                              .arg(isDataflash ? "dataflash" : "ULog")
                              .arg(e.what()));
     _fileLabel->setText("No file loaded.");
+    // No log is open, so no 3D window can be showing one.
+    refresh3DViews();
     return;
   }
 
@@ -609,7 +632,12 @@ void ULogViewerWindow::loadFile(const QString& path)
 
   _fileLabel->setText(QFileInfo(path).fileName());
   populateCurveTree();
+  // Derived curves and 3D windows describe signals, not one file's copy
+  // of them, so they are rebuilt against the log just opened rather than
+  // left behind with the one that is gone.
+  restoreComputedCurves();
   applyLayout(previousLayout, /*refit=*/true);
+  refresh3DViews();
   populateInfo();
   populateParameters();
   populateLogs();
@@ -658,6 +686,152 @@ void ULogViewerWindow::populateCurveTree()
   _curveTree->collapseAll();
 }
 
+QString ULogViewerWindow::makeNormName(const QStringList& components)
+{
+  QStringList parts;
+  QString sharedTopic;
+  for (const QString& name : components)
+  {
+    const int slash = name.indexOf('/');
+    const QString topic = slash > 0 ? name.left(slash) : QString();
+    const QString field = slash > 0 ? name.mid(slash + 1) : QString();
+
+    // "topic/a, b, c" rather than the topic three times over - a legend
+    // entry has to stay readable. Only when the field is a plain name,
+    // though: a nested one carries a '/' and would read back as a topic.
+    if (!parts.isEmpty() && !topic.isEmpty() && topic == sharedTopic && !field.contains('/'))
+    {
+      parts.append(field);
+      continue;
+    }
+    if (parts.isEmpty())
+    {
+      sharedTopic = topic;
+    }
+    parts.append(name);
+  }
+  return QString("norm(%1)").arg(parts.join(", "));
+}
+
+QStringList ULogViewerWindow::normComponents(const QString& name)
+{
+  if (!name.startsWith("norm(") || !name.endsWith(')'))
+  {
+    return {};
+  }
+  const QString inner = name.mid(5, name.size() - 6);
+  QStringList components;
+  QString topic;
+  for (const QString& raw : inner.split(','))
+  {
+    const QString part = raw.trimmed();
+    if (part.isEmpty())
+    {
+      return {};  // malformed - better to resolve to nothing than to guess
+    }
+    if (part.contains('/'))
+    {
+      components.append(part);
+      if (topic.isEmpty())
+      {
+        topic = part.left(part.indexOf('/'));
+      }
+    }
+    else if (!topic.isEmpty())
+    {
+      components.append(topic + '/' + part);  // shorthand: same topic as the first
+    }
+    else
+    {
+      return {};
+    }
+  }
+  return components;
+}
+
+namespace
+{
+// Value of `series` nearest in time to `t`. The cursor only moves
+// forward, so walking a whole timebase costs one pass rather than a
+// binary search per sample.
+double sampleNearest(const ULogCurveData& series, double t, size_t* cursor)
+{
+  size_t i = *cursor;
+  while (i + 1 < series.x.size() && series.x[i + 1] <= t)
+  {
+    ++i;
+  }
+  *cursor = i;
+  // i is the last sample at or before t; its successor may be closer.
+  if (i + 1 < series.x.size() && (series.x[i + 1] - t) < (t - series.x[i]))
+  {
+    return series.y[i + 1];
+  }
+  return series.y[i];
+}
+}  // namespace
+
+std::shared_ptr<const ULogCurveData> ULogViewerWindow::buildNormCurve(const QStringList& components)
+{
+  if (components.isEmpty())
+  {
+    return nullptr;
+  }
+
+  std::vector<std::shared_ptr<const ULogCurveData>> parts;
+  parts.reserve(components.size());
+  for (const QString& name : components)
+  {
+    auto data = curveData(name);
+    if (!data || data->x.empty())
+    {
+      return nullptr;  // one missing component and the norm is meaningless
+    }
+    parts.push_back(std::move(data));
+  }
+
+  // The first component sets the timebase. Components of a vector are
+  // almost always fields of one topic and so already share it; when they
+  // do not, the others are sampled at the nearest time.
+  const ULogCurveData& base = *parts.front();
+  auto out = std::make_shared<ULogCurveData>();
+  out->x = base.x;
+  out->y.resize(base.x.size());
+
+  std::vector<size_t> cursors(parts.size(), 0);
+  double yMin = std::numeric_limits<double>::max();
+  double yMax = std::numeric_limits<double>::lowest();
+
+  for (size_t i = 0; i < base.x.size(); ++i)
+  {
+    const double t = base.x[i];
+    double sum = 0.0;
+    for (size_t p = 0; p < parts.size(); ++p)
+    {
+      const double v = (p == 0) ? base.y[i] : sampleNearest(*parts[p], t, &cursors[p]);
+      sum += v * v;
+    }
+    const double norm = std::sqrt(sum);
+    out->y[i] = norm;
+    if (std::isfinite(norm))
+    {
+      yMin = std::min(yMin, norm);
+      yMax = std::max(yMax, norm);
+    }
+  }
+
+  if (yMin > yMax)  // every sample non-finite
+  {
+    yMin = 0.0;
+    yMax = 1.0;
+  }
+  out->xMin = out->x.front();
+  out->xMax = out->x.back();
+  out->yMin = yMin;
+  out->yMax = yMax;
+  return out;
+}
+
 std::shared_ptr<const ULogCurveData> ULogViewerWindow::curveData(const QString& curveName)
 {
   const auto cached = _curveCache.constFind(curveName);
@@ -668,6 +842,20 @@ std::shared_ptr<const ULogCurveData> ULogViewerWindow::curveData(const QString& 
   if (!_parser)
   {
     return nullptr;
+  }
+
+  // A derived curve is computed from other curves rather than read out of
+  // the log, and its name contains '/' characters that are none of the
+  // topic/field split below's business.
+  const QStringList components = normComponents(curveName);
+  if (!components.isEmpty())
+  {
+    auto norm = buildNormCurve(components);
+    if (norm)
+    {
+      _curveCache.insert(curveName, norm);
+    }
+    return norm;
   }
 
   // Split "<topic>/<field>" back apart at the first '/' - topic names
@@ -835,7 +1023,7 @@ void ULogViewerWindow::addXYCurveToPlot(ULogPlotWidget* plot, const QStringList&
   {
     return;
   }
-  plot->setXYCurve(curveNames[1] + "  vs  " + curveNames[0], xy);
+  plot->setXYCurve(curveNames[1] + "  vs  " + curveNames[0], curveNames, xy);
 }
 
 QJsonArray ULogViewerWindow::captureLayout() const
@@ -863,9 +1051,29 @@ void ULogViewerWindow::applyLayout(const QJsonArray& tabs, bool refit)
   }
 
   // Curve names are resolved against whatever file is currently loaded, so
-  // a layout survives both a saved-layout file and a change of log; names
-  // the current log does not have are simply skipped.
-  auto resolver = [this](const QString& name) { return curveData(name); };
+  // a layout survives both a saved-layout file and a change of log. Names
+  // this log does not have are kept by the plot (see
+  // ULogPlotWidget::setUnresolvedCurves) and reported, rather than
+  // vanishing without a word.
+  QStringList missing;
+  auto resolver = [this, &missing](const QString& name) {
+    auto data = curveData(name);
+    if (!data)
+    {
+      if (!missing.contains(name))
+      {
+        missing.append(name);
+      }
+      return data;
+    }
+    // A layout can name derived curves too; put them back in the tree so
+    // they stay draggable after a reload or a change of log.
+    if (!normComponents(name).isEmpty())
+    {
+      addComputedCurveItem(name);
+    }
+    return data;
+  };
 
   _plotTabs->resetToSingleTab();
   for (int i = 0; i < tabs.size(); ++i)
@@ -889,6 +1097,34 @@ void ULogViewerWindow::applyLayout(const QJsonArray& tabs, bool refit)
       grid->zoomAllToFit();
     }
   }
+
+  showMissingCurveNotice(missing);
+}
+
+// A plot that empties itself when a log is opened is alarming, and the
+// reason - this log simply does not carry that signal, which is the norm
+// between PX4 and ArduPilot files - is invisible. So say so, and say that
+// the curves are being held rather than thrown away.
+void ULogViewerWindow::showMissingCurveNotice(const QStringList& missing)
+{
+  if (missing.isEmpty())
+  {
+    _curveNoticeLabel->clear();
+    _curveNoticeLabel->hide();
+    return;
+  }
+
+  _curveNoticeLabel->setText(QString("%1 curve%2 not in this log - kept for when you open one that has %3")
+                                 .arg(missing.size())
+                                 .arg(missing.size() == 1 ? "" : "s")
+                                 .arg(missing.size() == 1 ? "it" : "them"));
+  QStringList shown = missing.mid(0, 30);
+  if (missing.size() > shown.size())
+  {
+    shown.append(QString("... and %1 more").arg(missing.size() - shown.size()));
+  }
+  _curveNoticeLabel->setToolTip(shown.join('\n'));
+  _curveNoticeLabel->show();
 }
 
 void ULogViewerWindow::onSaveLayoutClicked()
@@ -954,6 +1190,292 @@ void ULogViewerWindow::onCurveActivated(QTreeWidgetItem* item, int)
     return;  // a topic row - double-click just expands it
   }
   addCurvesToPlot(_plotTabs->activePlot(), { name });
+}
+
+void ULogViewerWindow::addComputedCurveItem(const QString& curveName)
+{
+  if (!_computedTopicItem)
+  {
+    _computedTopicItem = new QTreeWidgetItem(_curveTree);
+    _computedTopicItem->setText(0, "computed");
+    _computedTopicItem->setToolTip(0, "Curves derived from the log rather than read out of it.");
+    _computedTopicItem->setFlags(_computedTopicItem->flags() & ~Qt::ItemIsDragEnabled);
+    // Keep it at the top: it is short, and it is the part of the tree the
+    // user just made.
+    _curveTree->takeTopLevelItem(_curveTree->indexOfTopLevelItem(_computedTopicItem));
+    _curveTree->insertTopLevelItem(0, _computedTopicItem);
+  }
+
+  for (int i = 0; i < _computedTopicItem->childCount(); ++i)
+  {
+    if (_computedTopicItem->child(i)->data(0, kRoleCurveName).toString() == curveName)
+    {
+      return;  // already there
+    }
+  }
+
+  auto* item = new QTreeWidgetItem(_computedTopicItem);
+  item->setText(0, curveName);
+  item->setToolTip(0, curveName);
+  item->setData(0, kRoleCurveName, curveName);
+  item->setFlags(item->flags() | Qt::ItemIsDragEnabled);
+  _computedTopicItem->setExpanded(true);
+
+  // Remembered for the next log, whatever becomes of the plot it was
+  // added to.
+  if (!_computedCurves.contains(curveName))
+  {
+    _computedCurves.append(curveName);
+  }
+}
+
+void ULogViewerWindow::restoreComputedCurves()
+{
+  // Iterated over a copy: addComputedCurveItem() appends to the list.
+  const QStringList remembered = _computedCurves;
+  for (const QString& name : remembered)
+  {
+    // Recomputed from the log now open. One that does not carry the
+    // components is simply left out of its tree until a log that does
+    // comes along - the definition itself is never thrown away.
+    if (curveData(name))
+    {
+      addComputedCurveItem(name);
+    }
+  }
+}
+
+void ULogViewerWindow::onPlotNormClicked()
+{
+  QStringList names;
+  for (QTreeWidgetItem* item : _curveTree->selectedItems())
+  {
+    const QString name = item->data(0, kRoleCurveName).toString();
+    if (!name.isEmpty())
+    {
+      names.append(name);  // topic rows carry no curve name, so are skipped
+    }
+  }
+
+  if (names.size() < 2)
+  {
+    QMessageBox::information(this, "Norm",
+                             "Select two or more timeseries in the list on the left "
+                             "(ctrl-click or shift-click), then press this button.\n\n"
+                             "Their Euclidean norm sqrt(a² + b² + ...) is added to the "
+                             "highlighted plot as a single curve.");
+    return;
+  }
+
+  for (const QString& name : names)
+  {
+    // A nested norm would produce a name with commas inside its own
+    // components, which nothing could read back.
+    if (!normComponents(name).isEmpty())
+    {
+      QMessageBox::information(this, "Norm",
+                               "A norm cannot be taken of another computed curve.\n\n"
+                               "Select the logged timeseries themselves instead.");
+      return;
+    }
+  }
+
+  ULogPlotWidget* plot = _plotTabs->activePlot();
+  if (!plot)
+  {
+    return;
+  }
+
+  const QString normName = makeNormName(names);
+  if (!curveData(normName))
+  {
+    QMessageBox::warning(this, "Norm", "Those timeseries could not be combined - one of them has no samples.");
+    return;
+  }
+
+  addComputedCurveItem(normName);
+  addCurvesToPlot(plot, { normName });
+}
+
+QVector<ULog3DPoint> ULogViewerWindow::buildXYZSeries(const QStringList& names)
+{
+  QVector<ULog3DPoint> series;
+  if (names.size() != 3)
+  {
+    return series;
+  }
+
+  std::shared_ptr<const ULogCurveData> axes[3];
+  for (int i = 0; i < 3; ++i)
+  {
+    axes[i] = curveData(names[i]);
+    if (!axes[i] || axes[i]->x.empty())
+    {
+      return series;
+    }
+  }
+
+  // The first axis provides the timebase; the other two are sampled at
+  // the nearest time, which costs nothing when all three are fields of
+  // one topic (the usual case) and is still right when they are not.
+  const ULogCurveData& base = *axes[0];
+  series.reserve(static_cast<int>(base.x.size()));
+  size_t cursorY = 0;
+  size_t cursorZ = 0;
+  for (size_t i = 0; i < base.x.size(); ++i)
+  {
+    ULog3DPoint p;
+    p.t = base.x[i];
+    p.x = base.y[i];
+    p.y = sampleNearest(*axes[1], p.t, &cursorY);
+    p.z = sampleNearest(*axes[2], p.t, &cursorZ);
+    series.append(p);
+  }
+  return series;
+}
+
+void ULogViewerWindow::onPlot3DClicked()
+{
+  QStringList names;
+  for (QTreeWidgetItem* item : _curveTree->selectedItems())
+  {
+    const QString name = item->data(0, kRoleCurveName).toString();
+    if (!name.isEmpty())
+    {
+      names.append(name);
+    }
+  }
+
+  if (names.size() != 3)
+  {
+    QMessageBox::information(this, "3D plot",
+                             "Select exactly three timeseries in the list on the left "
+                             "(ctrl-click or shift-click), then press this button.\n\n"
+                             "They become the X, Y and Z axes of a 3D plot, in the order "
+                             "they appear in the list.");
+    return;
+  }
+
+  const QVector<ULog3DPoint> series = buildXYZSeries(names);
+  if (series.isEmpty())
+  {
+    QMessageBox::warning(this, "3D plot", "Those timeseries could not be combined - one of them has no samples.");
+    return;
+  }
+
+  // A window of its own rather than a pane: a 3D view wants room, and
+  // several of them side by side is how one sensor gets compared with
+  // another. Closing one disposes of it.
+  auto* window = new QWidget(this, Qt::Window);
+  window->setAttribute(Qt::WA_DeleteOnClose);
+  window->setWindowTitle(QString("3D Plot - %1 - %2").arg(names.join(", "), _fileLabel->text()));
+  ScreenScaling::applyPreferredSize(window, 760, 640);
+
+  auto* layout = new QVBoxLayout(window);
+  auto* toolbar = new QHBoxLayout;
+  auto* view = new ULog3DPlotWidget(window);
+
+  auto* styleCombo = new QComboBox(window);
+  styleCombo->addItem("Points + line", ULog3DPlotWidget::PointsAndLine);
+  styleCombo->addItem("Points", ULog3DPlotWidget::Points);
+  styleCombo->addItem("Line", ULog3DPlotWidget::Line);
+  connect(styleCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), view, [view, styleCombo](int index) {
+    view->setStyle(static_cast<ULog3DPlotWidget::Style>(styleCombo->itemData(index).toInt()));
+  });
+
+  // Sight views. "Custom" is not something to pick - it is what the combo
+  // falls back to once the view has been orbited by hand.
+  auto* viewCombo = new QComboBox(window);
+  for (int v = ULog3DPlotWidget::IsometricView; v <= ULog3DPlotWidget::BottomView; ++v)
+  {
+    const auto standard = static_cast<ULog3DPlotWidget::StandardView>(v);
+    viewCombo->addItem(QString("%1 View").arg(ULog3DPlotWidget::standardViewName(standard)), v);
+  }
+  viewCombo->addItem("Custom", -1);
+  viewCombo->setToolTip("Look straight down one axis. The six sight views are drawn\n"
+                        "without perspective, so they read as flat 2D projections.\n\n"
+                        "Keys 1-6 pick them in the plot itself, 0 goes back to isometric.");
+  connect(viewCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), view, [view, viewCombo](int index) {
+    const int standard = viewCombo->itemData(index).toInt();
+    if (standard >= 0)
+    {
+      view->setStandardView(static_cast<ULog3DPlotWidget::StandardView>(standard));
+    }
+  });
+  // Keep the picker honest when the view is orbited with the mouse, or
+  // changed by a key press or Reset View.
+  connect(view, &ULog3DPlotWidget::orientationChanged, viewCombo, [view, viewCombo]() {
+    const int standard = view->currentStandardView();
+    const int index = viewCombo->findData(standard >= 0 ? standard : -1);
+    if (index >= 0 && index != viewCombo->currentIndex())
+    {
+      const QSignalBlocker blocker(viewCombo);
+      viewCombo->setCurrentIndex(index);
+    }
+  });
+
+  auto* equalAxes = new QCheckBox("Equal axes", window);
+  equalAxes->setChecked(true);
+  equalAxes->setToolTip("One scale for all three axes, so a sphere stays round.\n"
+                        "Turn it off to stretch each axis to its own range.");
+  connect(equalAxes, &QCheckBox::toggled, view, &ULog3DPlotWidget::setEqualAxes);
+
+  auto* colorByTime = new QCheckBox("Colour by time", window);
+  colorByTime->setChecked(true);
+  colorByTime->setToolTip("Blue at the start of the log, red at the end.");
+  connect(colorByTime, &QCheckBox::toggled, view, &ULog3DPlotWidget::setColorByTime);
+
+  auto* resetButton = new QPushButton("Reset View", window);
+  connect(resetButton, &QPushButton::clicked, view, &ULog3DPlotWidget::resetView);
+
+  toolbar->addWidget(new QLabel("View:", window));
+  toolbar->addWidget(viewCombo);
+  toolbar->addWidget(new QLabel("Draw:", window));
+  toolbar->addWidget(styleCombo);
+  toolbar->addWidget(equalAxes);
+  toolbar->addWidget(colorByTime);
+  toolbar->addWidget(resetButton);
+  toolbar->addStretch();
+  layout->addLayout(toolbar);
+  layout->addWidget(view, /*stretch=*/1);
+
+  view->setSeries(series, names[0], names[1], names[2]);
+  window->show();
+
+  // Tracked so the next log redraws it. QPointer, because the window
+  // deletes itself when closed.
+  _plot3DViews.append(Plot3DView{ view, window, names });
+}
+
+void ULogViewerWindow::refresh3DViews()
+{
+  for (int i = _plot3DViews.size() - 1; i >= 0; --i)
+  {
+    Plot3DView& open = _plot3DViews[i];
+    if (open.view.isNull())
+    {
+      _plot3DViews.remove(i);  // the window has been closed
+      continue;
+    }
+
+    const QVector<ULog3DPoint> series = buildXYZSeries(open.names);
+    if (series.isEmpty())
+    {
+      // The signals are not in this log. Emptying the view is the honest
+      // answer - leaving the previous flight on screen under the same
+      // title is how a reading gets attributed to the wrong log.
+      open.view->clear();
+      open.view->setPlaceholder(QString("Not in this log:\n\n%1").arg(open.names.join('\n')));
+    }
+    else
+    {
+      open.view->setSeries(series, open.names[0], open.names[1], open.names[2]);
+    }
+    if (!open.window.isNull())
+    {
+      open.window->setWindowTitle(QString("3D Plot - %1 - %2").arg(open.names.join(", "), _fileLabel->text()));
+    }
+  }
 }
 
 void ULogViewerWindow::onCurveSearchChanged(const QString& text)
