@@ -83,6 +83,8 @@ private slots:
   void onPlotNormClicked();
   // Opens the three selected timeseries as one rotatable 3D plot.
   void onPlot3DClicked();
+  // Turns the two selected timeseries into one derived atan2(y, x) curve.
+  void onPlotAtan2Clicked();
   void onSaveLayoutClicked();
   void onLoadLayoutClicked();
   void onMapSourceChanged(int index);
@@ -124,20 +126,25 @@ private:
   // Y signal to the nearest-in-time sample of the X signal.
   std::shared_ptr<const ULogCurveData> buildXYCurve(const QString& xName, const QString& yName);
 
-  // Derived "norm" curves - sqrt(a^2 + b^2 + ...) over several signals,
-  // which is how a speed comes out of vx/vy/vz or a tilt out of a
-  // rate-gyro triple.
+  // Curves computed from other curves rather than read out of the log:
   //
-  // A norm is identified by a curve name of its own,
-  //   norm(vehicle_local_position/vx, vy, vz)
-  // (components after the first drop the topic when they share it), so it
-  // behaves like any other curve everywhere else: it is cached, dragged,
-  // filtered and saved into a layout by name, and curveData() rebuilds it
-  // from the components when that layout is applied to another log.
-  static QString makeNormName(const QStringList& components);
-  // The component curve names, or an empty list if `name` is not a norm.
-  static QStringList normComponents(const QString& name);
-  std::shared_ptr<const ULogCurveData> buildNormCurve(const QStringList& components);
+  //   norm(vehicle_local_position/vx, vy, vz)   sqrt(a^2 + b^2 + ...)
+  //   atan2deg(vehicle_local_position/vy, vx)   atan2(y, x) in degrees
+  //   atan2(vehicle_local_position/vy, vx)      the same in radians
+  //
+  // The name is the whole definition (sources after the first drop the
+  // topic when they share it), so a derived curve behaves like any other
+  // everywhere else: it is cached, dragged, filtered and saved into a
+  // layout by name, and curveData() rebuilds it from its sources when
+  // that layout is applied to another log.
+  static QString makeDerivedName(const QString& function, const QStringList& sources);
+  // The source curve names, or an empty list if `name` is not a curve of
+  // that function.
+  static QStringList derivedSources(const QString& function, const QString& name);
+  static bool isDerivedCurve(const QString& name);
+  std::shared_ptr<const ULogCurveData> buildNormCurve(const QStringList& sources);
+  // sources are [y, x] - the order atan2 is written in.
+  std::shared_ptr<const ULogCurveData> buildAtan2Curve(const QStringList& sources, bool degrees);
   // Adds a derived curve to the tree under "computed", so it can be
   // dragged onto other plots like a logged one.
   void addComputedCurveItem(const QString& curveName);

@@ -29,6 +29,9 @@
 #include <QMouseEvent>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QInputDialog>
@@ -270,6 +273,14 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
                          "Euclidean norm sqrt(a² + b² + ...) as one curve -\n"
                          "vx/vy/vz becomes ground speed, a gyro triple its total rate.");
   connect(normButton, &QPushButton::clicked, this, &ULogViewerWindow::onPlotNormClicked);
+  auto* atan2Button = new QPushButton(QString("atan2 %1").arg(QChar(ushort(0x2220))), rightPane);
+  atan2Button->setToolTip("Select two timeseries on the left, then add atan2(y, x) as one\n"
+                          "curve - vy/vx becomes course over ground, a magnetometer's\n"
+                          "y/x its heading.\n\n"
+                          "Which is y and which is x is asked for, since swapping them\n"
+                          "turns the angle through 90 degrees.");
+  connect(atan2Button, &QPushButton::clicked, this, &ULogViewerWindow::onPlotAtan2Clicked);
+
   auto* plot3DButton = new QPushButton("3D Plot", rightPane);
   plot3DButton->setToolTip("Select exactly three timeseries on the left, then plot them\n"
                            "against each other in a rotatable 3D view - a magnetometer's\n"
@@ -281,6 +292,7 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   plotToolbar->addWidget(splitVButton);
   plotToolbar->addWidget(fitButton);
   plotToolbar->addWidget(normButton);
+  plotToolbar->addWidget(atan2Button);
   plotToolbar->addWidget(plot3DButton);
   plotToolbar->addWidget(clearButton);
 
@@ -686,11 +698,11 @@ void ULogViewerWindow::populateCurveTree()
   _curveTree->collapseAll();
 }
 
-QString ULogViewerWindow::makeNormName(const QStringList& components)
+QString ULogViewerWindow::makeDerivedName(const QString& function, const QStringList& sources)
 {
   QStringList parts;
   QString sharedTopic;
-  for (const QString& name : components)
+  for (const QString& name : sources)
   {
     const int slash = name.indexOf('/');
     const QString topic = slash > 0 ? name.left(slash) : QString();
@@ -710,17 +722,18 @@ QString ULogViewerWindow::makeNormName(const QStringList& components)
     }
     parts.append(name);
   }
-  return QString("norm(%1)").arg(parts.join(", "));
+  return QString("%1(%2)").arg(function, parts.join(", "));
 }
 
-QStringList ULogViewerWindow::normComponents(const QString& name)
+QStringList ULogViewerWindow::derivedSources(const QString& function, const QString& name)
 {
-  if (!name.startsWith("norm(") || !name.endsWith(')'))
+  const QString prefix = function + '(';
+  if (!name.startsWith(prefix) || !name.endsWith(')'))
   {
     return {};
   }
-  const QString inner = name.mid(5, name.size() - 6);
-  QStringList components;
+  const QString inner = name.mid(prefix.size(), name.size() - prefix.size() - 1);
+  QStringList sources;
   QString topic;
   for (const QString& raw : inner.split(','))
   {
@@ -731,7 +744,7 @@ QStringList ULogViewerWindow::normComponents(const QString& name)
     }
     if (part.contains('/'))
     {
-      components.append(part);
+      sources.append(part);
       if (topic.isEmpty())
       {
         topic = part.left(part.indexOf('/'));
@@ -739,14 +752,20 @@ QStringList ULogViewerWindow::normComponents(const QString& name)
     }
     else if (!topic.isEmpty())
     {
-      components.append(topic + '/' + part);  // shorthand: same topic as the first
+      sources.append(topic + '/' + part);  // shorthand: same topic as the first
     }
     else
     {
       return {};
     }
   }
-  return components;
+  return sources;
+}
+
+bool ULogViewerWindow::isDerivedCurve(const QString& name)
+{
+  return !derivedSources("norm", name).isEmpty() || !derivedSources("atan2", name).isEmpty() ||
+         !derivedSources("atan2deg", name).isEmpty();
 }
 
 namespace
@@ -771,16 +790,66 @@ double sampleNearest(const ULogCurveData& series, double t, size_t* cursor)
 }
 }  // namespace
 
-std::shared_ptr<const ULogCurveData> ULogViewerWindow::buildNormCurve(const QStringList& components)
+std::shared_ptr<const ULogCurveData> ULogViewerWindow::buildAtan2Curve(const QStringList& sources, bool degrees)
 {
-  if (components.isEmpty())
+  if (sources.size() != 2)
+  {
+    return nullptr;
+  }
+  auto ys = curveData(sources[0]);
+  auto xs = curveData(sources[1]);
+  if (!ys || !xs || ys->x.empty() || xs->x.empty())
+  {
+    return nullptr;
+  }
+
+  // Y sets the timebase, as the first source does everywhere else here.
+  auto out = std::make_shared<ULogCurveData>();
+  out->x = ys->x;
+  out->y.resize(ys->x.size());
+
+  const double scale = degrees ? 180.0 / PI : 1.0;
+  size_t cursor = 0;
+  double yLo = std::numeric_limits<double>::max();
+  double yHi = std::numeric_limits<double>::lowest();
+
+  for (size_t i = 0; i < ys->x.size(); ++i)
+  {
+    const double x = sampleNearest(*xs, ys->x[i], &cursor);
+    // atan2 is defined for every pair including (0, 0), so there is no
+    // guard here - a heading from two near-zero components is noise, but
+    // it is the log's noise and hiding it would be worse.
+    const double angle = std::atan2(ys->y[i], x) * scale;
+    out->y[i] = angle;
+    if (std::isfinite(angle))
+    {
+      yLo = std::min(yLo, angle);
+      yHi = std::max(yHi, angle);
+    }
+  }
+
+  if (yLo > yHi)  // every sample non-finite
+  {
+    yLo = 0.0;
+    yHi = 1.0;
+  }
+  out->xMin = out->x.front();
+  out->xMax = out->x.back();
+  out->yMin = yLo;
+  out->yMax = yHi;
+  return out;
+}
+
+std::shared_ptr<const ULogCurveData> ULogViewerWindow::buildNormCurve(const QStringList& sources)
+{
+  if (sources.isEmpty())
   {
     return nullptr;
   }
 
   std::vector<std::shared_ptr<const ULogCurveData>> parts;
-  parts.reserve(components.size());
-  for (const QString& name : components)
+  parts.reserve(sources.size());
+  for (const QString& name : sources)
   {
     auto data = curveData(name);
     if (!data || data->x.empty())
@@ -847,15 +916,27 @@ std::shared_ptr<const ULogCurveData> ULogViewerWindow::curveData(const QString& 
   // A derived curve is computed from other curves rather than read out of
   // the log, and its name contains '/' characters that are none of the
   // topic/field split below's business.
-  const QStringList components = normComponents(curveName);
-  if (!components.isEmpty())
+  if (isDerivedCurve(curveName))
   {
-    auto norm = buildNormCurve(components);
-    if (norm)
+    std::shared_ptr<const ULogCurveData> derived;
+    if (const QStringList sources = derivedSources("norm", curveName); !sources.isEmpty())
     {
-      _curveCache.insert(curveName, norm);
+      derived = buildNormCurve(sources);
     }
-    return norm;
+    else if (const QStringList degrees = derivedSources("atan2deg", curveName); !degrees.isEmpty())
+    {
+      derived = buildAtan2Curve(degrees, /*degrees=*/true);
+    }
+    else
+    {
+      derived = buildAtan2Curve(derivedSources("atan2", curveName), /*degrees=*/false);
+    }
+
+    if (derived)
+    {
+      _curveCache.insert(curveName, derived);
+    }
+    return derived;
   }
 
   // Split "<topic>/<field>" back apart at the first '/' - topic names
@@ -1068,7 +1149,7 @@ void ULogViewerWindow::applyLayout(const QJsonArray& tabs, bool refit)
     }
     // A layout can name derived curves too; put them back in the tree so
     // they stay draggable after a reload or a change of log.
-    if (!normComponents(name).isEmpty())
+    if (isDerivedCurve(name))
     {
       addComputedCurveItem(name);
     }
@@ -1270,8 +1351,8 @@ void ULogViewerWindow::onPlotNormClicked()
   for (const QString& name : names)
   {
     // A nested norm would produce a name with commas inside its own
-    // components, which nothing could read back.
-    if (!normComponents(name).isEmpty())
+    // sources, which nothing could read back.
+    if (isDerivedCurve(name))
     {
       QMessageBox::information(this, "Norm",
                                "A norm cannot be taken of another computed curve.\n\n"
@@ -1286,7 +1367,7 @@ void ULogViewerWindow::onPlotNormClicked()
     return;
   }
 
-  const QString normName = makeNormName(names);
+  const QString normName = makeDerivedName("norm", names);
   if (!curveData(normName))
   {
     QMessageBox::warning(this, "Norm", "Those timeseries could not be combined - one of them has no samples.");
@@ -1295,6 +1376,95 @@ void ULogViewerWindow::onPlotNormClicked()
 
   addComputedCurveItem(normName);
   addCurvesToPlot(plot, { normName });
+}
+
+void ULogViewerWindow::onPlotAtan2Clicked()
+{
+  QStringList names;
+  for (QTreeWidgetItem* item : _curveTree->selectedItems())
+  {
+    const QString name = item->data(0, kRoleCurveName).toString();
+    if (!name.isEmpty())
+    {
+      names.append(name);
+    }
+  }
+
+  if (names.size() != 2)
+  {
+    QMessageBox::information(this, "atan2",
+                             "Select exactly two timeseries in the list on the left "
+                             "(ctrl-click or shift-click), then press this button.\n\n"
+                             "They become the y and x of atan2(y, x), added to the "
+                             "highlighted plot as a single curve.");
+    return;
+  }
+  for (const QString& name : names)
+  {
+    if (isDerivedCurve(name))
+    {
+      QMessageBox::information(this, "atan2",
+                               "atan2 cannot be taken of another computed curve.\n\n"
+                               "Select the logged timeseries themselves instead.");
+      return;
+    }
+  }
+
+  ULogPlotWidget* plot = _plotTabs->activePlot();
+  if (!plot)
+  {
+    return;
+  }
+
+  // Which signal is y and which is x has to be asked rather than assumed:
+  // the tree hands its selection over in list order, and getting the pair
+  // the wrong way round gives a plausible-looking angle that is wrong by
+  // 90 degrees.
+  QDialog dialog(this);
+  dialog.setWindowTitle("atan2(y, x)");
+  auto* form = new QFormLayout(&dialog);
+
+  auto* yCombo = new QComboBox(&dialog);
+  auto* xCombo = new QComboBox(&dialog);
+  yCombo->addItems(names);
+  xCombo->addItems(names);
+  yCombo->setCurrentIndex(0);
+  xCombo->setCurrentIndex(1);
+
+  auto* unitCombo = new QComboBox(&dialog);
+  unitCombo->addItem(QString("degrees (-180 to 180%1)").arg(QChar(ushort(0x00B0))), true);
+  unitCombo->addItem(QString("radians (-%1 to %1)").arg(QChar(ushort(0x03C0))), false);
+
+  form->addRow("y (numerator)", yCombo);
+  form->addRow("x (denominator)", xCombo);
+  form->addRow("Output", unitCombo);
+
+  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+  connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+  connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  form->addRow(buttons);
+
+  if (dialog.exec() != QDialog::Accepted)
+  {
+    return;
+  }
+  if (yCombo->currentIndex() == xCombo->currentIndex())
+  {
+    QMessageBox::information(this, "atan2", "y and x have to be different signals.");
+    return;
+  }
+
+  const bool degrees = unitCombo->currentData().toBool();
+  const QString curveName =
+      makeDerivedName(degrees ? "atan2deg" : "atan2", { yCombo->currentText(), xCombo->currentText() });
+  if (!curveData(curveName))
+  {
+    QMessageBox::warning(this, "atan2", "Those timeseries could not be combined - one of them has no samples.");
+    return;
+  }
+
+  addComputedCurveItem(curveName);
+  addCurvesToPlot(plot, { curveName });
 }
 
 QVector<ULog3DPoint> ULogViewerWindow::buildXYZSeries(const QStringList& names)
