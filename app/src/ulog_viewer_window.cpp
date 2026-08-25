@@ -1619,7 +1619,7 @@ void ULogViewerWindow::onPlot3DClicked()
 
 void ULogViewerWindow::refresh3DViews()
 {
-  for (int i = _plot3DViews.size() - 1; i >= 0; --i)
+  for (int i = static_cast<int>(_plot3DViews.size()) - 1; i >= 0; --i)
   {
     Plot3DView& open = _plot3DViews[i];
     if (open.view.isNull())

@@ -1324,7 +1324,7 @@ void ULogMapWidget::paintTrack3D(QPainter& painter, const Camera3D& camera)
 
   const double perMetre = metresToPixels(_track.first().lat) * _altScale;
   const double altSpan = std::max(1.0, _altMax - _altMin);
-  const int count = _projected.size();
+  const int count = static_cast<int>(_projected.size());
 
   QVector<QPointF> air(count);
   QVector<QPointF> ground(count);

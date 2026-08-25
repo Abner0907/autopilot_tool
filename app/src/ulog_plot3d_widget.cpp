@@ -209,8 +209,12 @@ void ULog3DPlotWidget::recomputeBounds()
     _tMax = 1.0;
   }
 
-  _stride = std::max(1, (_points.size() + kMaxDrawnPoints - 1) / kMaxDrawnPoints);
-  _drawnPoints = _points.isEmpty() ? 0 : (_points.size() + _stride - 1) / _stride;
+  // QVector::size() is int under Qt 5 and qsizetype under Qt 6, and
+  // std::max cannot deduce one type from an int and a qsizetype - hence
+  // the explicit width here rather than a bare literal.
+  const int total = static_cast<int>(_points.size());
+  _stride = std::max(1, (total + kMaxDrawnPoints - 1) / kMaxDrawnPoints);
+  _drawnPoints = (total == 0) ? 0 : (total + _stride - 1) / _stride;
 }
 
 void ULog3DPlotWidget::normalise(const ULog3DPoint& p, double* x, double* y, double* z) const
@@ -585,7 +589,7 @@ void ULog3DPlotWidget::paintData(QPainter& painter, const Camera& cam)
         continue;
       }
       painter.setPen(QPen(bandColour(b), dotSize, Qt::SolidLine, Qt::RoundCap));
-      painter.drawPoints(buckets[b].constData(), buckets[b].size());
+      painter.drawPoints(buckets[b].constData(), static_cast<int>(buckets[b].size()));
     }
   }
 }
