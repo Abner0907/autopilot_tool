@@ -66,6 +66,12 @@ public:
   void setSeries(const QVector<ULog3DPoint>& points, const QString& xLabel, const QString& yLabel,
                  const QString& zLabel);
   void clear();
+  // Live feed: appends one sample and, once there are more than
+  // `maxPoints` of them, drops the oldest. Bounds and decimation are
+  // updated as it goes, so a telemetry stream arriving several times a
+  // second costs nothing like rebuilding the series each time.
+  // maxPoints <= 0 keeps everything.
+  void appendPoint(const ULog3DPoint& point, int maxPoints = 0);
   // Shown in place of the data when there is none - a 3D window whose
   // signals are missing from the log just opened says so, rather than
   // sitting blank.
@@ -135,6 +141,9 @@ private:
   // Normalised (unit-cube) coordinates of a data point.
   void normalise(const ULog3DPoint& p, double* x, double* y, double* z) const;
   void recomputeBounds();
+  // How much of the data is drawn, from how much there is. O(1), so the
+  // live feed can call it per sample.
+  void updateStride();
 
   void paintBox(QPainter& painter, const Camera& camera);
   // The two corner readouts, drawn last so nothing crosses them.

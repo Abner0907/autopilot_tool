@@ -2,6 +2,9 @@
 
 #include "screen_scaling.h"
 
+#include <QCheckBox>
+#include <QComboBox>
+#include <QMessageBox>
 #include <QMimeData>
 #include <QDrag>
 #include <QHBoxLayout>
@@ -18,6 +21,10 @@
 namespace
 {
 constexpr int kSampleIntervalMs = 200;
+// A live 3D view keeps a rolling window rather than growing without
+// bound: at one sample per tick this is a little over an hour of flight,
+// and the shape being looked at is the recent part of it.
+constexpr int kMax3DPoints = 20000;
 
 }  // namespace
 
@@ -101,6 +108,16 @@ InspectorWindow::InspectorWindow(MavlinkInspector* inspector, QWidget* parent)
   _fieldTable->verticalHeader()->setDefaultSectionSize(30);
   _fieldTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
   middleColumn->addWidget(_fieldTable);
+
+  // A 3D plot needs three fields at once and a window of its own, so it
+  // is a button on the selection rather than another drop target.
+  auto* plot3DButton = new QPushButton("3D Plot of Selection", middlePane);
+  plot3DButton->setToolTip("Select exactly three numeric fields above, then plot them\n"
+                           "against each other in a rotatable 3D view, updating live.\n\n"
+                           "The axes follow the order the fields appear in the table.");
+  connect(plot3DButton, &QPushButton::clicked, this, &InspectorWindow::openPlot3D);
+  middleColumn->addWidget(plot3DButton);
+
   middleColumn->addWidget(new QLabel("Drag fields onto a plot to graph them.\n"
                                       "Right-click a plot to remove curves.",
                                       middlePane));
@@ -175,6 +192,158 @@ void InspectorWindow::addPlot()
   connect(plot, &PlotWidget::curveRemovedByUser, this, [this, plot](const QString& name) {
     onCurveRemoved(_plots.indexOf(plot), name);
   });
+}
+
+void InspectorWindow::openPlot3D()
+{
+  const QString label = selectedLabel();
+  if (label.isEmpty())
+  {
+    return;
+  }
+  const quint32 msgid = _inspector->msgidForLabel(label);
+
+  // Numeric fields only, in table order - the same order the axes are
+  // assigned in, which the button's tooltip states.
+  QStringList fields;
+  for (int row = 0; row < _fieldTable->rowCount(); ++row)
+  {
+    QTableWidgetItem* item = _fieldTable->item(row, 0);
+    if (item && item->isSelected() && !item->data(Qt::UserRole).toString().isEmpty())
+    {
+      fields.append(item->text());
+    }
+  }
+
+  if (fields.size() != 3)
+  {
+    QMessageBox::information(this, "3D plot",
+                             "Select exactly three numeric fields in the table "
+                             "(ctrl-click or shift-click), then press this button.\n\n"
+                             "They become the X, Y and Z axes of a 3D plot that fills "
+                             "in as telemetry arrives.");
+    return;
+  }
+
+  auto* window = new QWidget(this, Qt::Window);
+  window->setAttribute(Qt::WA_DeleteOnClose);
+  window->setWindowTitle(QString("3D Plot - %1 - %2").arg(label, fields.join(", ")));
+  ScreenScaling::applyPreferredSize(window, 720, 600);
+
+  auto* layout = new QVBoxLayout(window);
+  auto* toolbar = new QHBoxLayout;
+  auto* view = new ULog3DPlotWidget(window);
+
+  auto* viewCombo = new QComboBox(window);
+  for (int v = ULog3DPlotWidget::IsometricView; v <= ULog3DPlotWidget::BottomView; ++v)
+  {
+    viewCombo->addItem(QString("%1 View").arg(ULog3DPlotWidget::standardViewName(
+                           static_cast<ULog3DPlotWidget::StandardView>(v))),
+                       v);
+  }
+  viewCombo->addItem("Custom", -1);
+  connect(viewCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), view, [view, viewCombo](int index) {
+    const int standard = viewCombo->itemData(index).toInt();
+    if (standard >= 0)
+    {
+      view->setStandardView(static_cast<ULog3DPlotWidget::StandardView>(standard));
+    }
+  });
+  connect(view, &ULog3DPlotWidget::orientationChanged, viewCombo, [view, viewCombo]() {
+    const int index = viewCombo->findData(view->currentStandardView());
+    if (index >= 0 && index != viewCombo->currentIndex())
+    {
+      const QSignalBlocker blocker(viewCombo);
+      viewCombo->setCurrentIndex(index);
+    }
+  });
+
+  auto* styleCombo = new QComboBox(window);
+  styleCombo->addItem("Points + line", ULog3DPlotWidget::PointsAndLine);
+  styleCombo->addItem("Points", ULog3DPlotWidget::Points);
+  styleCombo->addItem("Line", ULog3DPlotWidget::Line);
+  connect(styleCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), view, [view, styleCombo](int index) {
+    view->setStyle(static_cast<ULog3DPlotWidget::Style>(styleCombo->itemData(index).toInt()));
+  });
+
+  auto* equalAxes = new QCheckBox("Equal axes", window);
+  equalAxes->setChecked(true);
+  connect(equalAxes, &QCheckBox::toggled, view, &ULog3DPlotWidget::setEqualAxes);
+
+  auto* colorByTime = new QCheckBox("Colour by time", window);
+  colorByTime->setChecked(true);
+  colorByTime->setToolTip("Blue at the oldest sample still held, red at the newest.");
+  connect(colorByTime, &QCheckBox::toggled, view, &ULog3DPlotWidget::setColorByTime);
+
+  auto* clearButton = new QPushButton("Clear", window);
+  clearButton->setToolTip("Throw away what has been collected and start again.");
+  connect(clearButton, &QPushButton::clicked, view, &ULog3DPlotWidget::clear);
+
+  toolbar->addWidget(new QLabel("View:", window));
+  toolbar->addWidget(viewCombo);
+  toolbar->addWidget(new QLabel("Draw:", window));
+  toolbar->addWidget(styleCombo);
+  toolbar->addWidget(equalAxes);
+  toolbar->addWidget(colorByTime);
+  toolbar->addWidget(clearButton);
+  toolbar->addStretch();
+  layout->addLayout(toolbar);
+  layout->addWidget(view, /*stretch=*/1);
+
+  view->setSeries({}, fields[0], fields[1], fields[2]);
+  view->setPlaceholder(QString("Waiting for %1...").arg(label));
+  window->show();
+
+  Plot3DView open;
+  open.view = view;
+  open.window = window;
+  open.msgid = msgid;
+  open.fields = fields;
+  open.clock.start();
+  _plot3DViews.append(open);
+}
+
+void InspectorWindow::sample3DViews()
+{
+  for (int i = static_cast<int>(_plot3DViews.size()) - 1; i >= 0; --i)
+  {
+    Plot3DView& open = _plot3DViews[i];
+    if (open.view.isNull())
+    {
+      _plot3DViews.remove(i);  // the window has been closed
+      continue;
+    }
+
+    // One point per tick, from the message's most recent instance - the
+    // same snapshot the 2D plots and the field table are reading.
+    const QVector<MavlinkInspector::Field> fields = _inspector->fields(open.msgid);
+    double axes[3] = { 0.0, 0.0, 0.0 };
+    int found = 0;
+    for (const MavlinkInspector::Field& field : fields)
+    {
+      if (!field.isNumeric)
+      {
+        continue;
+      }
+      const int axis = static_cast<int>(open.fields.indexOf(field.name));
+      if (axis >= 0)
+      {
+        axes[axis] = field.numericValue;
+        ++found;
+      }
+    }
+    if (found != 3)
+    {
+      continue;  // the message has not arrived yet, or has stopped
+    }
+
+    ULog3DPoint point;
+    point.x = axes[0];
+    point.y = axes[1];
+    point.z = axes[2];
+    point.t = open.clock.elapsed() / 1000.0;
+    open.view->appendPoint(point, kMax3DPoints);
+  }
 }
 
 void InspectorWindow::removePlot(int plotIndex)
@@ -420,4 +589,6 @@ void InspectorWindow::sampleCheckedFields()
   {
     plot->update();
   }
+
+  sample3DViews();
 }

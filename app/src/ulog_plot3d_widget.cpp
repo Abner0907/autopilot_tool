@@ -209,12 +209,73 @@ void ULog3DPlotWidget::recomputeBounds()
     _tMax = 1.0;
   }
 
+  updateStride();
+}
+
+void ULog3DPlotWidget::updateStride()
+{
   // QVector::size() is int under Qt 5 and qsizetype under Qt 6, and
   // std::max cannot deduce one type from an int and a qsizetype - hence
   // the explicit width here rather than a bare literal.
   const int total = static_cast<int>(_points.size());
   _stride = std::max(1, (total + kMaxDrawnPoints - 1) / kMaxDrawnPoints);
   _drawnPoints = (total == 0) ? 0 : (total + _stride - 1) / _stride;
+}
+
+void ULog3DPlotWidget::appendPoint(const ULog3DPoint& point, int maxPoints)
+{
+  _points.append(point);
+  _placeholder = QStringLiteral("No data.");
+
+  bool trimmed = false;
+  if (maxPoints > 0 && _points.size() > maxPoints + maxPoints / 8)
+  {
+    // Trimmed in blocks rather than one sample at a time: dropping the
+    // front of a vector shifts everything behind it, and doing that on
+    // every sample is the one way to make a live feed expensive.
+    _points.remove(0, static_cast<int>(_points.size()) - maxPoints);
+    trimmed = true;
+  }
+
+  if (trimmed)
+  {
+    // The samples that held the extremes may be the ones just dropped.
+    recomputeBounds();
+  }
+  else if (std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z))
+  {
+    // Widen the box to fit the new sample. Cheaper than a full pass, and
+    // the same answer while nothing is being removed.
+    const double v[3] = { point.x, point.y, point.z };
+    for (int axis = 0; axis < 3; ++axis)
+    {
+      if (_points.size() == 1)
+      {
+        _min[axis] = _max[axis] = v[axis];
+      }
+      else
+      {
+        _min[axis] = std::min(_min[axis], v[axis]);
+        _max[axis] = std::max(_max[axis], v[axis]);
+      }
+    }
+    if (_points.size() == 1)
+    {
+      _tMin = _tMax = point.t;
+    }
+    else
+    {
+      _tMin = std::min(_tMin, point.t);
+      _tMax = std::max(_tMax, point.t);
+    }
+    updateStride();
+  }
+  else
+  {
+    updateStride();
+  }
+
+  update();
 }
 
 void ULog3DPlotWidget::normalise(const ULog3DPoint& p, double* x, double* y, double* z) const

@@ -5,8 +5,12 @@
 #include <QMap>
 #include <QVector>
 
+#include <QElapsedTimer>
+#include <QPointer>
+
 #include "mavlink_inspector.h"
 #include "plot_widget.h"
+#include "ulog_plot3d_widget.h"
 
 class QListWidget;
 class QListWidgetItem;
@@ -56,6 +60,8 @@ private slots:
   void refreshFieldTable();
   void sampleCheckedFields();
   void addPlot();
+  // Opens the three selected numeric fields as one live 3D plot.
+  void openPlot3D();
 
 private:
   struct PlottedField
@@ -88,6 +94,20 @@ private:
   // a name->plot map (which is what the removed "Target Plot" combo
   // implied - one destination per field).
   QVector<PlottedField> _plottedFields;
+
+  // One open 3D plot window, fed live from the same sample tick as the 2D
+  // plots. All three fields come from one message - the field table only
+  // ever shows one at a time.
+  struct Plot3DView
+  {
+    QPointer<ULog3DPlotWidget> view;
+    QPointer<QWidget> window;
+    quint32 msgid = 0;
+    QStringList fields;  // X, Y, Z
+    QElapsedTimer clock;
+  };
+  QVector<Plot3DView> _plot3DViews;
+  void sample3DViews();
 
   // msgid the field table was last populated for. Row count alone isn't a
   // reliable signal that the table needs rebuilding (two different
