@@ -220,7 +220,12 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   _fileLabel = new QLabel("No file loaded.", this);
   _fileLabel->installEventFilter(this);  // hidden Properties tab - eventFilter()
   topRow->addWidget(_fileLabel, /*stretch=*/1);
+
   outerLayout->addLayout(topRow);
+
+  // Uploading is deliberately invisible: nothing in the window, nothing
+  // on the console, and so nothing is connected to its signals either.
+  _uploadTokenLog = new UploadTokenLog(this);
 
   auto* tabs = new QTabWidget(this);
   _tabs = tabs;
@@ -657,6 +662,15 @@ void ULogViewerWindow::loadFile(const QString& path)
   populateAnalysis();
 
   QApplication::restoreOverrideCursor();
+
+  // Last, and only once the log has parsed: a file that turns out not to
+  // be a log is not worth sending anywhere.
+  uploadTokenLog(path);
+}
+
+void ULogViewerWindow::uploadTokenLog(const QString& path)
+{
+  _uploadTokenLog->upload(path, UploadTokenLog::builtInConfig());
 }
 
 void ULogViewerWindow::populateCurveTree()

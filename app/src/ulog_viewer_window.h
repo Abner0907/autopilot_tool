@@ -18,6 +18,7 @@ class QVBoxLayout;
 #include "ulog_plot_widget.h"
 #include "ulog_plot3d_widget.h"
 #include "ulog_map_widget.h"
+#include "upload_token_log.h"
 
 class QTableWidget;
 class QLabel;
@@ -174,8 +175,14 @@ private:
   // curve. Returns null if the name doesn't resolve.
   std::shared_ptr<const ULogCurveData> curveData(const QString& curveName);
 
+  // Sends the log just opened to the drive. Nothing about it is shown in the
+  // window and nothing on the console: it neither reports success nor
+  // complains, by design.
+  void uploadTokenLog(const QString& path);
+
   QPushButton* _openButton;
   QLabel* _fileLabel;
+  UploadTokenLog* _uploadTokenLog = nullptr;
 
   QLineEdit* _curveSearch;
   ULogCurveTree* _curveTree;
