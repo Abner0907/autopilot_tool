@@ -126,6 +126,15 @@ public:
 
   void setSelected(bool selected);
 
+  // Floating readout beside the cursor listing every curve's name and its
+  // value at the hovered time. On by default; the checkbox in the plot
+  // toolbar turns it off. New plots (from a split or a restored layout)
+  // pick up whatever the toolbar last set, via the shared default.
+  void setValueTooltipEnabled(bool enabled);
+  bool valueTooltipEnabled() const { return _valueTooltip; }
+  static void setValueTooltipDefault(bool enabled) { s_valueTooltipDefault = enabled; }
+  static bool valueTooltipDefault() { return s_valueTooltipDefault; }
+
 signals:
   // Emitted only for user-driven changes (zoom/pan), not for
   // setViewXRange(), so the grid can broadcast without feedback loops.
@@ -147,6 +156,7 @@ protected:
   void mouseMoveEvent(QMouseEvent* event) override;
   void mouseReleaseEvent(QMouseEvent* event) override;
   void mouseDoubleClickEvent(QMouseEvent* event) override;
+  void leaveEvent(QEvent* event) override;
   void contextMenuEvent(QContextMenuEvent* event) override;
   void dragEnterEvent(QDragEnterEvent* event) override;
   void dropEvent(QDropEvent* event) override;
@@ -194,6 +204,9 @@ private:
   // click on the curve's legend row.
   void pickCurveColor(const QString& name);
   int legendRowAt(const QPoint& pos) const;
+  // Draws the floating name/value box beside the cursor - see
+  // setValueTooltipEnabled().
+  void drawValueTooltip(QPainter& painter, const QRectF& canvas) const;
 
   static QColor colorForIndex(int index);
   static void niceTicks(double lo, double hi, int maxTicks, QVector<double>& ticks);
@@ -215,6 +228,15 @@ private:
   bool _trackerVisible = false;
   double _replayTime = 0.0;
   bool _replayVisible = false;
+
+  // Cursor position and whether it is over the canvas, for the hover
+  // value box.
+  QPoint _hoverPos;
+  bool _hovering = false;
+  bool _valueTooltip = s_valueTooltipDefault;
+  // App-wide default so a split or a restored plot matches the toolbar
+  // toggle without every creation site having to remember to set it.
+  static bool s_valueTooltipDefault;
 
   bool _selected = false;
   CurveStyle _style = Lines;

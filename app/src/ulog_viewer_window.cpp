@@ -288,6 +288,26 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
                            "The axes follow the order they appear in the list.");
   connect(plot3DButton, &QPushButton::clicked, this, &ULogViewerWindow::onPlot3DClicked);
 
+  auto* hoverValuesCheck = new QCheckBox("Values on hover", rightPane);
+  hoverValuesCheck->setChecked(ULogPlotWidget::valueTooltipDefault());
+  hoverValuesCheck->setToolTip("Show each curve's name and its value beside the cursor\n"
+                               "while the mouse is over a plot.");
+  connect(hoverValuesCheck, &QCheckBox::toggled, this, [this](bool on) {
+    // The default steers every plot made later (a split, a restored
+    // layout); this call updates the ones already on screen.
+    ULogPlotWidget::setValueTooltipDefault(on);
+    for (int i = 0; i < _plotTabs->tabCount(); ++i)
+    {
+      if (ULogPlotGrid* grid = _plotTabs->gridAt(i))
+      {
+        for (ULogPlotWidget* plot : grid->plots())
+        {
+          plot->setValueTooltipEnabled(on);
+        }
+      }
+    }
+  });
+
   plotToolbar->addWidget(splitHButton);
   plotToolbar->addWidget(splitVButton);
   plotToolbar->addWidget(fitButton);
@@ -295,6 +315,7 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   plotToolbar->addWidget(atan2Button);
   plotToolbar->addWidget(plot3DButton);
   plotToolbar->addWidget(clearButton);
+  plotToolbar->addWidget(hoverValuesCheck);
 
   _curveNoticeLabel = new QLabel(rightPane);
   _curveNoticeLabel->setStyleSheet("color: #d8a13a;");

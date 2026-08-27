@@ -44,6 +44,10 @@ int legendRowHeight(const QFontMetrics& metrics)
 }
 }  // namespace
 
+// Hover value box on by default - it is the quickest way to read a plot,
+// and PlotJuggler shows values the same way.
+bool ULogPlotWidget::s_valueTooltipDefault = true;
+
 const char* ulogCurveMimeType()
 {
   return kCurveMimeType;
@@ -329,6 +333,24 @@ void ULogPlotWidget::setSelected(bool selected)
     _selected = selected;
     update();
   }
+}
+
+void ULogPlotWidget::setValueTooltipEnabled(bool enabled)
+{
+  if (_valueTooltip != enabled)
+  {
+    _valueTooltip = enabled;
+    update();
+  }
+}
+
+void ULogPlotWidget::leaveEvent(QEvent* event)
+{
+  // Drop the hover box the moment the pointer leaves, so it does not sit
+  // frozen at the last position.
+  _hovering = false;
+  update();
+  QWidget::leaveEvent(event);
 }
 
 QRectF ULogPlotWidget::canvasRect() const
@@ -710,6 +732,112 @@ void ULogPlotWidget::paintEvent(QPaintEvent*)
     p.setBrush(QColor(0x15, 0x65, 0xc0, 40));
     p.drawRect(r);
   }
+
+  // Floating name/value readout at the cursor. Drawn last so it sits over
+  // the curves, and not while a drag gesture is mid-flight (it would just
+  // be in the way).
+  if (_valueTooltip && _hovering && !_panning && !_rubberBand && canvas.contains(_hoverPos))
+  {
+    drawValueTooltip(p, canvas);
+  }
+}
+
+void ULogPlotWidget::drawValueTooltip(QPainter& p, const QRectF& canvas) const
+{
+  const double t = pixelToX(_hoverPos.x(), canvas);
+  const QFontMetrics fm(p.font());
+
+  // One row per curve: its colour, and its value at the hovered time
+  // (nearest sample). The header is the time itself - omitted on an XY
+  // plot, where the X axis is a value, not a timestamp.
+  struct Row
+  {
+    QColor color;
+    QString text;
+  };
+  QVector<Row> rows;
+  for (const Curve& c : _curves)
+  {
+    const ULogCurveData& d = *c.data;
+    if (d.x.empty())
+    {
+      continue;
+    }
+    auto it = std::lower_bound(d.x.begin(), d.x.end(), t);
+    size_t idx = static_cast<size_t>(it - d.x.begin());
+    if (idx >= d.x.size())
+    {
+      idx = d.x.size() - 1;
+    }
+    else if (idx > 0 && (d.x[idx] - t) > (t - d.x[idx - 1]))
+    {
+      --idx;  // snap to whichever neighbouring sample is closer in time
+    }
+    rows.append({ c.color, QString("%1 = %2").arg(c.name).arg(d.y[idx], 0, 'g', 6) });
+  }
+  if (rows.isEmpty())
+  {
+    return;
+  }
+
+  const QString header = _isXY ? QString() : QString("t = %1 s").arg(t, 0, 'f', 3);
+
+  constexpr int kPad = 6;
+  constexpr int kSwatch = 14;
+  constexpr int kGap = 6;
+  const int lineH = fm.height() + 2;
+  int textW = header.isEmpty() ? 0 : fm.horizontalAdvance(header);
+  for (const Row& r : rows)
+  {
+    textW = std::max(textW, fm.horizontalAdvance(r.text));
+  }
+  const int boxW = kPad * 2 + kSwatch + kGap + textW;
+  const int boxH = kPad * 2 + (rows.size() + (header.isEmpty() ? 0 : 1)) * lineH;
+
+  // Beside the cursor, flipped to whichever side keeps it inside the
+  // widget so it never spills off the edge or hides under the pointer.
+  int bx = _hoverPos.x() + 16;
+  int by = _hoverPos.y() + 16;
+  if (bx + boxW > width() - 2)
+  {
+    bx = _hoverPos.x() - 16 - boxW;
+  }
+  if (by + boxH > height() - 2)
+  {
+    by = _hoverPos.y() - 16 - boxH;
+  }
+  bx = std::max(2, bx);
+  by = std::max(2, by);
+  const QRect box(bx, by, boxW, boxH);
+
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing, true);
+  p.setClipping(false);  // the box may overhang the canvas onto the margins
+  p.setPen(QPen(palette().color(QPalette::Mid), 1));
+  QColor fill = palette().color(QPalette::ToolTipBase);
+  fill.setAlpha(235);
+  p.setBrush(fill);
+  p.drawRoundedRect(box, 4, 4);
+
+  const QColor headerColor = palette().color(QPalette::ToolTipText);
+  const int textX = box.left() + kPad + kSwatch + kGap;
+  int y = box.top() + kPad + fm.ascent();
+  if (!header.isEmpty())
+  {
+    p.setPen(headerColor);
+    p.drawText(box.left() + kPad, y, header);
+    y += lineH;
+  }
+  for (const Row& r : rows)
+  {
+    const int swatchY = y - fm.ascent() / 2;
+    p.setPen(QPen(r.color, 2));
+    p.drawLine(box.left() + kPad, swatchY, box.left() + kPad + kSwatch, swatchY);
+    p.setPen(headerColor);
+    p.drawText(textX, y, r.text);
+    y += lineH;
+  }
+  p.restore();
 }
 
 void ULogPlotWidget::wheelEvent(QWheelEvent* event)
@@ -783,6 +911,12 @@ void ULogPlotWidget::mouseMoveEvent(QMouseEvent* event)
 {
   const QRectF canvas = canvasRect();
 
+  // Remember where the pointer is for the hover value box, whatever else
+  // this move turns out to be doing.
+  _hoverPos = event->pos();
+  const bool wasHovering = _hovering;
+  _hovering = !_curves.isEmpty() && canvas.contains(event->pos());
+
   if (_rubberBand)
   {
     _dragCurrent = event->pos();
@@ -821,6 +955,12 @@ void ULogPlotWidget::mouseMoveEvent(QMouseEvent* event)
     _trackerVisible = true;
     update();
     emit trackerMovedByUser(t);
+  }
+  else if (_hovering || wasHovering)
+  {
+    // XY plots and the moment the pointer leaves the canvas: the tracker
+    // did not repaint, but the hover box still has to move (or clear).
+    update();
   }
 }
 
