@@ -10,8 +10,8 @@ class QSpinBox;
 class QStackedWidget;
 class QLineEdit;
 
-// Startup dialog letting the user pick Serial or UDP and its parameters,
-// then constructs the corresponding MavlinkLink when accepted.
+// Startup dialog letting the user pick Serial, UDP or TCP and its
+// parameters, then constructs the corresponding MavlinkLink when accepted.
 class ConnectDialog : public QDialog
 {
   Q_OBJECT
@@ -38,6 +38,12 @@ private:
   QLineEdit* _udpAddressEdit;
   QSpinBox* _udpLocalPortSpin;
   QLineEdit* _udpLocalAddressEdit;
+
+  // TCP page
+  QLineEdit* _tcpLocalAddressEdit;
+  QSpinBox* _tcpLocalPortSpin;
+  QLineEdit* _tcpAddressEdit;
+  QSpinBox* _tcpPortSpin;
 
   std::unique_ptr<MavlinkLink> _link;
 };

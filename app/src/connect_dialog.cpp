@@ -6,6 +6,7 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QHostInfo>
 #include <QSerialPortInfo>
 #include <QIntValidator>
 #include <QSpinBox>
@@ -16,6 +17,7 @@
 #include "serial_link.h"
 #include "screen_scaling.h"
 #include "udp_link.h"
+#include "tcp_link.h"
 #include <QLineEdit>
 
 ConnectDialog::ConnectDialog(QWidget* parent) : QDialog(parent)
@@ -27,6 +29,7 @@ ConnectDialog::ConnectDialog(QWidget* parent) : QDialog(parent)
   _typeCombo = new QComboBox(this);
   _typeCombo->addItem("Serial");
   _typeCombo->addItem("UDP");
+  _typeCombo->addItem("TCP");
 
   auto* typeForm = new QFormLayout;
   typeForm->addRow("Connection type:", _typeCombo);
@@ -89,6 +92,36 @@ ConnectDialog::ConnectDialog(QWidget* parent) : QDialog(parent)
 
   _stack->addWidget(udpPage);
 
+  // --- TCP page ---
+  // A TCP client: it connects out to a target host and port (the OS picks
+  // the source port), so unlike UDP there is no local side to bind.
+  auto* tcpPage = new QWidget(this);
+  auto* tcpForm = new QFormLayout(tcpPage);
+  _tcpLocalAddressEdit = new QLineEdit(tcpPage);
+  _tcpLocalAddressEdit->setPlaceholderText("0.0.0.0");
+  _tcpLocalAddressEdit->setText("0.0.0.0");
+  _tcpLocalPortSpin = new QSpinBox(tcpPage);
+  _tcpLocalPortSpin->setRange(0, 65535);
+  _tcpLocalPortSpin->setValue(0);
+  _tcpLocalPortSpin->setSpecialValueText("Any");
+  tcpForm->addRow("Local Address:", _tcpLocalAddressEdit);
+  tcpForm->addRow("Local Port:", _tcpLocalPortSpin);
+
+  _tcpAddressEdit = new QLineEdit(tcpPage);
+  _tcpAddressEdit->setPlaceholderText("127.0.0.1");
+  _tcpAddressEdit->setText("127.0.0.1");
+  _tcpPortSpin = new QSpinBox(tcpPage);
+  _tcpPortSpin->setRange(1, 65535);
+  _tcpPortSpin->setValue(5760);  // ArduPilot SITL's default TCP port
+  tcpForm->addRow("Target Address:", _tcpAddressEdit);
+  tcpForm->addRow("Target Port:", _tcpPortSpin);
+  tcpForm->addRow(new QLabel("Connects to a MAVLink TCP server (an autopilot,\n"
+                              "SITL, or mavlink-router). Reconnects on its own if\n"
+                              "the connection drops.",
+                              tcpPage));
+
+  _stack->addWidget(tcpPage);
+
   mainLayout->addWidget(_stack);
 
   connect(_typeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), _stack, &QStackedWidget::setCurrentIndex);
@@ -145,7 +178,7 @@ void ConnectDialog::onConnectClicked()
     }
     link = std::make_unique<SerialLink>(port, baud);
   }
-  else
+  else if (_typeCombo->currentIndex() == 1)
   {
     QHostAddress address;
     if (!address.setAddress(_udpAddressEdit->text().trimmed()))
@@ -165,6 +198,43 @@ void ConnectDialog::onConnectClicked()
 
     link = std::make_unique<UdpLink>(address, static_cast<quint16>(_udpPortSpin->value()), localAddress,
                                      static_cast<quint16>(_udpLocalPortSpin->value()));
+  }
+  else
+  {
+    // TCP: a host name is resolved so "localhost" and the like work, not
+    // just literal IP addresses.
+    const QString hostText = _tcpAddressEdit->text().trimmed();
+    QHostAddress address;
+    if (!address.setAddress(hostText))
+    {
+      const QHostInfo info = QHostInfo::fromName(hostText);
+      if (info.error() != QHostInfo::NoError || info.addresses().isEmpty())
+      {
+        QMessageBox::warning(this, "Invalid address", "Please enter a valid target host or IP address.");
+        return;
+      }
+      address = info.addresses().first();
+    }
+
+    auto tcpLink = std::make_unique<TcpLink>(address, static_cast<quint16>(_tcpPortSpin->value()));
+
+    const QString tcpLocalText = _tcpLocalAddressEdit->text().trimmed();
+    QHostAddress tcpLocalAddress;
+    if (!tcpLocalText.isEmpty() && tcpLocalText != "0.0.0.0")
+    {
+      if (!tcpLocalAddress.setAddress(tcpLocalText))
+      {
+        QMessageBox::warning(this, "Invalid address", "Please enter a valid local IP address.");
+        return;
+      }
+      tcpLink->setLocalAddress(tcpLocalAddress);
+    }
+    const quint16 tcpLocalPort = static_cast<quint16>(_tcpLocalPortSpin->value());
+    if (tcpLocalPort != 0)
+    {
+      tcpLink->setLocalPort(tcpLocalPort);
+    }
+    link = std::move(tcpLink);
   }
 
   MavlinkLink* linkPtr = link.get();
