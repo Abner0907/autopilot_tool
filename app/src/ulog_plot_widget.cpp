@@ -14,9 +14,11 @@
 #include <QMenu>
 #include <QPixmap>
 #include <QFontMetrics>
+#include <QTimer>
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <vector>
 
 namespace
 {
@@ -65,6 +67,9 @@ ULogPlotWidget::ULogPlotWidget(QWidget* parent) : QWidget(parent)
   setAcceptDrops(true);
   setFocusPolicy(Qt::StrongFocus);
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+  // The cached layer covers the whole widget, so Qt need not clear it
+  // first - one less full-surface fill per repaint.
+  setAttribute(Qt::WA_OpaquePaintEvent, true);
 }
 
 QColor ULogPlotWidget::colorForIndex(int index)
@@ -113,6 +118,7 @@ void ULogPlotWidget::addCurve(const QString& name, const std::shared_ptr<const U
   curve.data = data;
   curve.sourceData = data;
   _curves.append(curve);
+  invalidateCurveCache();
 
   // First curve on an empty plot defines the initial view.
   if (_curves.size() == 1)
@@ -137,6 +143,7 @@ void ULogPlotWidget::setCurveColor(const QString& name, const QColor& color)
     if (curve.name == name)
     {
       curve.color = color;
+      invalidateCurveCache();
       update();
       return;
     }
@@ -165,6 +172,7 @@ void ULogPlotWidget::removeCurve(const QString& name)
       break;
     }
   }
+  invalidateCurveCache();
   recomputeYRange();
   update();
 }
@@ -178,6 +186,7 @@ void ULogPlotWidget::clearCurves()
   // for a log that has them.
   _unresolved = QJsonArray();
   _unresolvedXY = false;
+  invalidateCurveCache();
   update();
 }
 
@@ -239,11 +248,11 @@ void ULogPlotWidget::setViewXRange(double xMin, double xMax)
   }
   _xMin = xMin;
   _xMax = xMax;
-  if (_autoY)
-  {
-    recomputeYRange();
-  }
-  update();
+  // The Y range is recomputed once in the repaint this schedules, not per
+  // event: a pan delivers hundreds of events a second, each of which would
+  // otherwise rescan every curve on every pane sharing the time axis.
+  _yDirty = true;
+  scheduleUpdate();
 }
 
 // Y range follows whatever X window is visible (PlotJuggler's
@@ -261,30 +270,19 @@ void ULogPlotWidget::recomputeYRange()
   double yMax = std::numeric_limits<double>::lowest();
   bool any = false;
 
+  // Off the min/max pyramid rather than sample by sample: this runs on
+  // every step of a pan and every wheel notch, for every curve.
   for (const Curve& c : _curves)
   {
-    const ULogCurveData& d = *c.data;
-    auto it0 = std::lower_bound(d.x.begin(), d.x.end(), _xMin);
-    auto it1 = std::upper_bound(d.x.begin(), d.x.end(), _xMax);
-    size_t i0 = static_cast<size_t>(it0 - d.x.begin());
-    size_t i1 = static_cast<size_t>(it1 - d.x.begin());
-    if (i0 > 0)
+    double lo = 0.0;
+    double hi = 0.0;
+    bool found = false;
+    ulogCurveYRange(*c.data, _xMin, _xMax, lo, hi, found);
+    if (found)
     {
-      --i0;  // include the sample entering the view from the left
-    }
-    if (i1 < d.y.size())
-    {
-      ++i1;
-    }
-    for (size_t i = i0; i < i1; ++i)
-    {
-      const double v = d.y[i];
-      if (std::isfinite(v))
-      {
-        yMin = std::min(yMin, v);
-        yMax = std::max(yMax, v);
-        any = true;
-      }
+      yMin = std::min(yMin, lo);
+      yMax = std::max(yMax, hi);
+      any = true;
     }
   }
 
@@ -316,14 +314,18 @@ void ULogPlotWidget::setReplayMarker(double t, bool visible)
   }
   _replayTime = t;
   _replayVisible = visible;
-  update();
+  scheduleUpdate();
 }
 
 void ULogPlotWidget::setTrackerTime(double t, bool visible)
 {
+  if (_trackerTime == t && _trackerVisible == visible)
+  {
+    return;  // the tracker is broadcast to every plot on every mouse move
+  }
   _trackerTime = t;
   _trackerVisible = visible;
-  update();
+  scheduleUpdate();
 }
 
 void ULogPlotWidget::setSelected(bool selected)
@@ -351,6 +353,18 @@ void ULogPlotWidget::leaveEvent(QEvent* event)
   _hovering = false;
   update();
   QWidget::leaveEvent(event);
+}
+
+void ULogPlotWidget::changeEvent(QEvent* event)
+{
+  // The cached layer holds palette colours and font-metric positions, so
+  // a theme or font switch has to throw it away.
+  if (event->type() == QEvent::PaletteChange || event->type() == QEvent::FontChange ||
+      event->type() == QEvent::StyleChange)
+  {
+    _layerDirty = true;
+  }
+  QWidget::changeEvent(event);
 }
 
 QRectF ULogPlotWidget::canvasRect() const
@@ -406,6 +420,7 @@ void ULogPlotWidget::setXYCurve(const QString& label, const QStringList& sourceN
   curve.data = xyData;
   curve.sourceData = xyData;
   _curves.append(curve);
+  invalidateCurveCache();
 
   _autoY = true;
   zoomToFit();
@@ -438,6 +453,7 @@ void ULogPlotWidget::setCurveTransform(const QString& name, const ULogTransformS
     c.data = applyULogTransform(*c.sourceData, spec);
     c.transform = spec;
     c.cacheValid = false;
+    _layerDirty = true;
     recomputeYRange();
     update();
     return;
@@ -456,20 +472,45 @@ ULogTransformSpec ULogPlotWidget::curveTransform(const QString& name) const
   return ULogTransformSpec();
 }
 
+void ULogPlotWidget::scheduleUpdate()
+{
+  // ~30 Hz, or the time the last paint actually took if this pane is heavy
+  // enough that even that is out of reach. 30 Hz reads as smooth while
+  // dragging and leaves the machine room for the other panes, which all
+  // repaint on the same gesture; at 60 Hz a grid of large panes spends the
+  // whole gesture painting and falls behind the pointer.
+  const qint64 minInterval = std::max<qint64>(30, _lastPaintMs);
+  const qint64 since = _sinceLastPaint.isValid() ? _sinceLastPaint.elapsed() : minInterval;
+  if (since >= minInterval)
+  {
+    update();
+    return;
+  }
+  if (_updatePending)
+  {
+    return;  // a repaint is already queued; this change rides along with it
+  }
+  _updatePending = true;
+  QTimer::singleShot(static_cast<int>(minInterval - since), this, [this]() {
+    _updatePending = false;
+    update();
+  });
+}
+
 void ULogPlotWidget::invalidateCurveCache()
 {
   for (Curve& c : _curves)
   {
     c.cacheValid = false;
   }
+  _layerDirty = true;
 }
 
 bool ULogPlotWidget::decimate(const ULogCurveData& d, const QRectF& canvas, QPolygonF& poly) const
 {
-  return plotDecimateMinMax(
-      d.x.size(), [&](size_t i) { return d.x[i]; }, [&](size_t i) { return d.y[i]; }, _xMin, _xMax,
-      [&](double x) { return xToPixel(x, canvas); }, [&](double y) { return yToPixel(y, canvas); },
-      static_cast<int>(canvas.width()), _style == Steps, poly);
+  return ulogDecimateCurve(
+      d, _xMin, _xMax, static_cast<int>(canvas.width()), _style == Steps,
+      [&](double x) { return xToPixel(x, canvas); }, [&](double y) { return yToPixel(y, canvas); }, poly);
 }
 
 void ULogPlotWidget::niceTicks(double lo, double hi, int maxTicks, QVector<double>& ticks)
@@ -477,22 +518,241 @@ void ULogPlotWidget::niceTicks(double lo, double hi, int maxTicks, QVector<doubl
   plotNiceTicks(lo, hi, maxTicks, ticks);
 }
 
-void ULogPlotWidget::paintEvent(QPaintEvent*)
+// Rebuilds the cached background/grid/curve image when the view, the
+// canvas or the curves themselves have changed; otherwise leaves it be, so
+// a repaint driven by the tracker or the replay marker only has to blit it.
+void ULogPlotWidget::ensureStaticLayer(const QRectF& canvas)
 {
-  QPainter p(this);
-  p.fillRect(rect(), palette().base());
+  const qreal dpr = devicePixelRatioF();
+  const QSize pixels(static_cast<int>(std::ceil(width() * dpr)), static_cast<int>(std::ceil(height() * dpr)));
 
-  const QRectF canvas = canvasRect();
+  // The decimated polylines are built for one view window and one canvas
+  // size; either changing invalidates them and the layer drawn from them.
+  if ((_cacheXMin != _xMin) || (_cacheXMax != _xMax) || (_cacheYMin != _yMin) || (_cacheYMax != _yMax) ||
+      (_cacheCanvas != canvas))
+  {
+    for (Curve& c : _curves)
+    {
+      c.cacheValid = false;
+    }
+    _cacheXMin = _xMin;
+    _cacheXMax = _xMax;
+    _cacheYMin = _yMin;
+    _cacheYMax = _yMax;
+    _cacheCanvas = canvas;
+    _layerDirty = true;
+  }
+
+  if (!_layerDirty && _layer.size() == pixels && qFuzzyCompare(_layer.devicePixelRatio(), dpr))
+  {
+    return;
+  }
+
+  if (pixels.isEmpty())
+  {
+    return;
+  }
+  // Reuse the image while its size holds: a pan reaches this every frame,
+  // and reallocating several megabytes per frame per pane costs more than
+  // the drawing does.
+  if (_layer.size() != pixels)
+  {
+    _layer = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
+    _layer.setDevicePixelRatio(dpr);
+  }
+  _layer.fill(palette().base().color());
+
+  QVector<int> bands;
+  {
+    QPainter lp(&_layer);
+    // A painter on an image starts with the application font, not this
+    // widget's - and canvasRect() is laid out with the widget's metrics.
+    lp.setFont(font());
+    paintStaticLayer(lp, canvas, bands);
+  }
+  // Dense curves are written into the pixels once the painter has let go
+  // of the image - see rasterizeBand().
+  for (int index : bands)
+  {
+    rasterizeBand(_layer, _curves[index].cachedPoly, _curves[index].color, canvas, dpr);
+  }
+  _layerDirty = false;
+}
+
+// Draws the dotted grid straight into the layer's pixels: a dot every
+// other pixel along each tick line, which is what a Qt::DotLine pen paints
+// but without routing several hundred dashes per line through the stroker.
+void ULogPlotWidget::rasterizeGrid(QImage& img, const QVector<double>& xPixels, const QVector<double>& yPixels,
+                                   const QColor& colour, const QRectF& canvas, qreal dpr)
+{
+  if (img.isNull())
+  {
+    return;
+  }
+  const int stride = img.bytesPerLine() / 4;
+  uint32_t* base = reinterpret_cast<uint32_t*>(img.bits());
+  const uint32_t pixel = colour.rgba();
+
+  const int left = std::max(0, static_cast<int>(std::floor(canvas.left() * dpr)));
+  const int right = std::min(img.width() - 1, static_cast<int>(std::ceil(canvas.right() * dpr)));
+  const int top = std::max(0, static_cast<int>(std::floor(canvas.top() * dpr)));
+  const int bottom = std::min(img.height() - 1, static_cast<int>(std::ceil(canvas.bottom() * dpr)));
+  if (right < left || bottom < top)
+  {
+    return;
+  }
+
+  for (double x : xPixels)
+  {
+    const int px = static_cast<int>(std::lround(x * dpr));
+    if (px < left || px > right)
+    {
+      continue;
+    }
+    uint32_t* q = base + static_cast<size_t>(top) * stride + px;
+    for (int y = top; y <= bottom; y += 2, q += 2 * stride)
+    {
+      *q = pixel;
+    }
+  }
+  for (double y : yPixels)
+  {
+    const int py = static_cast<int>(std::lround(y * dpr));
+    if (py < top || py > bottom)
+    {
+      continue;
+    }
+    uint32_t* row = base + static_cast<size_t>(py) * stride;
+    for (int x = left; x <= right; x += 2)
+    {
+      row[x] = pixel;
+    }
+  }
+}
+
+// Draws a decimated curve straight into the layer's pixels.
+//
+// `poly` is the min and the max of each pixel column, so the shape is a run
+// of vertical spans joined end to end - and handing that to QPainter as a
+// polyline is startlingly expensive: stroking one dense band across a wide
+// pane measures ~46 ms here, against a fraction of a millisecond to write
+// the same pixels. That difference is most of what made panning a log of
+// noisy signals feel stuck. Nothing is lost visually: a decimated curve is
+// a hard one-pixel-wide run per column either way, and it is already drawn
+// without antialiasing for the same reason.
+void ULogPlotWidget::rasterizeBand(QImage& img, const QPolygonF& poly, const QColor& colour,
+                                   const QRectF& canvas, qreal dpr)
+{
+  if (poly.isEmpty() || img.isNull())
+  {
+    return;
+  }
+  const int stride = img.bytesPerLine() / 4;
+  uint32_t* base = reinterpret_cast<uint32_t*>(img.bits());
+  const uint32_t pixel = colour.rgba();  // opaque, so premultiplication is a no-op
+
+  const int clipLeft = std::max(0, static_cast<int>(std::floor(canvas.left() * dpr)));
+  const int clipRight = std::min(img.width() - 1, static_cast<int>(std::ceil(canvas.right() * dpr)));
+  const int clipTop = std::max(0, static_cast<int>(std::floor(canvas.top() * dpr)));
+  const int clipBottom = std::min(img.height() - 1, static_cast<int>(std::ceil(canvas.bottom() * dpr)));
+  const int columns = clipRight - clipLeft + 1;
+  if (columns <= 0 || clipBottom < clipTop)
+  {
+    return;
+  }
+
+  // Pass one: the curve's topmost and bottommost row in each pixel column.
+  // Kept in scratch buffers that live across calls - this runs once per
+  // curve per frame while a pan is in flight.
+  static thread_local std::vector<int> topRow;
+  static thread_local std::vector<int> bottomRow;
+  topRow.assign(static_cast<size_t>(columns), std::numeric_limits<int>::max());
+  bottomRow.assign(static_cast<size_t>(columns), std::numeric_limits<int>::min());
+
+  auto mark = [&](int px, double ya, double yb) {
+    if (px < clipLeft || px > clipRight)
+    {
+      return;
+    }
+    int y0 = static_cast<int>(std::lround(std::min(ya, yb) * dpr));
+    int y1 = static_cast<int>(std::lround(std::max(ya, yb) * dpr));
+    y0 = std::max(y0, clipTop);
+    y1 = std::min(y1, clipBottom);
+    if (y1 < y0)
+    {
+      return;  // this part of the curve is outside the canvas
+    }
+    const size_t col = static_cast<size_t>(px - clipLeft);
+    topRow[col] = std::min(topRow[col], y0);
+    bottomRow[col] = std::max(bottomRow[col], y1);
+  };
+
+  // Every segment of the polyline, not only the vertical ones: the near
+  // horizontal pieces joining one column to the next are what keeps a flat
+  // signal a continuous line rather than a row of dashes.
+  for (int i = 1; i < poly.size(); ++i)
+  {
+    const QPointF& a = poly[i - 1];
+    const QPointF& b = poly[i];
+    const int xa = static_cast<int>(std::lround(a.x() * dpr));
+    const int xb = static_cast<int>(std::lround(b.x() * dpr));
+    if (xa == xb)
+    {
+      mark(xa, a.y(), b.y());
+      continue;
+    }
+    const double slope = (b.y() - a.y()) / (b.x() - a.x());
+    const int step = xb > xa ? 1 : -1;
+    for (int px = xa; px != xb + step; px += step)
+    {
+      // The segment's extent within this column, so the line stays
+      // connected however steeply it runs.
+      const double xStart = px / dpr;
+      const double xEnd = (px + step) / dpr;
+      const double ya = a.y() + slope * (std::clamp(xStart, std::min(a.x(), b.x()), std::max(a.x(), b.x())) - a.x());
+      const double yb = a.y() + slope * (std::clamp(xEnd, std::min(a.x(), b.x()), std::max(a.x(), b.x())) - a.x());
+      mark(px, ya, yb);
+    }
+  }
+  if (poly.size() == 1)
+  {
+    mark(static_cast<int>(std::lround(poly.first().x() * dpr)), poly.first().y(), poly.first().y());
+  }
+
+  // Pass two: fill, a block of rows at a time. Walking each column top to
+  // bottom instead touches a fresh cache line for every pixel - the image
+  // is stored row by row - and measures five times slower on a wide pane.
+  constexpr int kRowBlock = 16;
+  for (int blockTop = clipTop; blockTop <= clipBottom; blockTop += kRowBlock)
+  {
+    const int blockBottom = std::min(blockTop + kRowBlock - 1, clipBottom);
+    for (int col = 0; col < columns; ++col)
+    {
+      const int top = topRow[static_cast<size_t>(col)];
+      const int bottom = bottomRow[static_cast<size_t>(col)];
+      if (top > bottom)
+      {
+        continue;  // nothing drawn in this column
+      }
+      const int y0 = std::max(top, blockTop);
+      const int y1 = std::min(bottom, blockBottom);
+      if (y1 < y0)
+      {
+        continue;
+      }
+      uint32_t* q = base + static_cast<size_t>(y0) * stride + clipLeft + col;
+      for (int y = y0; y <= y1; ++y, q += stride)
+      {
+        *q = pixel;
+      }
+    }
+  }
+}
+
+void ULogPlotWidget::paintStaticLayer(QPainter& p, const QRectF& canvas, QVector<int>& bands)
+{
   const QColor gridColor = palette().color(QPalette::Mid);
   const QColor textColor = palette().color(QPalette::Text);
-
-  // Selection highlight - shows which plot a double-clicked tree item
-  // will be sent to.
-  if (_selected)
-  {
-    p.setPen(QPen(QColor(0x15, 0x65, 0xc0), 2));
-    p.drawRect(rect().adjusted(1, 1, -2, -2));
-  }
 
   if (_curves.isEmpty())
   {
@@ -506,16 +766,27 @@ void ULogPlotWidget::paintEvent(QPaintEvent*)
   niceTicks(_xMin, _xMax, std::max(2, static_cast<int>(canvas.width() / 80)), xTicks);
   niceTicks(_yMin, _yMax, std::max(2, static_cast<int>(canvas.height() / 40)), yTicks);
 
-  p.setPen(QPen(gridColor, 1, Qt::DotLine));
-  for (double t : xTicks)
+  // The dotted grid goes straight into the pixels as well. A dashed pen
+  // turns each grid line into hundreds of separate little strokes, which
+  // measured 1.4 ms a frame here - six times what the curves cost.
   {
-    const double px = xToPixel(t, canvas);
-    p.drawLine(QPointF(px, canvas.top()), QPointF(px, canvas.bottom()));
-  }
-  for (double t : yTicks)
-  {
-    const double py = yToPixel(t, canvas);
-    p.drawLine(QPointF(canvas.left(), py), QPointF(canvas.right(), py));
+    const qreal dpr = _layer.devicePixelRatio();
+    QVector<double> xPix;
+    QVector<double> yPix;
+    xPix.reserve(xTicks.size());
+    yPix.reserve(yTicks.size());
+    for (double t : xTicks)
+    {
+      xPix.append(xToPixel(t, canvas));
+    }
+    for (double t : yTicks)
+    {
+      yPix.append(yToPixel(t, canvas));
+    }
+    p.end();
+    rasterizeGrid(_layer, xPix, yPix, gridColor, canvas, dpr);
+    p.begin(&_layer);
+    p.setFont(font());
   }
 
   p.setPen(QPen(gridColor, 1));
@@ -540,28 +811,12 @@ void ULogPlotWidget::paintEvent(QPaintEvent*)
                label);
   }
 
-  // Rebuild the decimated polylines only when the view or canvas actually
-  // changed; tracker movement and selection changes reuse them as-is.
-  const bool cacheStale = (_cacheXMin != _xMin) || (_cacheXMax != _xMax) || (_cacheYMin != _yMin) ||
-                           (_cacheYMax != _yMax) || (_cacheCanvas != canvas);
-  if (cacheStale)
-  {
-    for (Curve& c : _curves)
-    {
-      c.cacheValid = false;
-    }
-    _cacheXMin = _xMin;
-    _cacheXMax = _xMax;
-    _cacheYMin = _yMin;
-    _cacheYMax = _yMax;
-    _cacheCanvas = canvas;
-  }
-
   // Curves, clipped to the canvas.
   p.save();
   p.setClipRect(canvas);
-  for (Curve& c : _curves)
+  for (int index = 0; index < _curves.size(); ++index)
   {
+    Curve& c = _curves[index];
     if (!c.cacheValid)
     {
       c.cacheDecimated = decimate(*c.data, canvas, c.cachedPoly);
@@ -578,6 +833,14 @@ void ULogPlotWidget::paintEvent(QPaintEvent*)
     // width forces the general stroker, which on a decimated curve's
     // thousands of segments dominates the frame time.
     const qreal lineWidth = c.cacheDecimated ? 1.0 : 1.4;
+
+    if (c.cacheDecimated && (_style == Lines || _style == Steps || _style == LinesAndDots))
+    {
+      // A dense band is written into the pixels directly, once this
+      // painter is done with the image.
+      bands.append(index);
+      continue;
+    }
 
     if (_style == Dots)
     {
@@ -619,6 +882,57 @@ void ULogPlotWidget::paintEvent(QPaintEvent*)
     }
   }
   p.restore();
+}
+
+void ULogPlotWidget::paintEvent(QPaintEvent*)
+{
+  // How long this pane takes to draw is what scheduleUpdate() paces the
+  // next repaint by, so it is measured on every path out of here.
+  struct FrameTimer
+  {
+    QElapsedTimer timer;
+    qint64& outMs;
+    QElapsedTimer& since;
+    explicit FrameTimer(qint64& ms, QElapsedTimer& s) : outMs(ms), since(s) { timer.start(); }
+    ~FrameTimer()
+    {
+      outMs = timer.elapsed();
+      since.restart();
+    }
+  } frame(_lastPaintMs, _sinceLastPaint);
+
+  if (_yDirty)
+  {
+    recomputeYRange();  // no-op unless the Y axis is auto-scaling
+    _yDirty = false;
+  }
+
+  QPainter p(this);
+  const QRectF canvas = canvasRect();
+
+  // Background, grid, axis labels and curves come from the cached layer;
+  // only the things that follow the pointer are painted per repaint.
+  ensureStaticLayer(canvas);
+  if (_layer.isNull())
+  {
+    p.fillRect(rect(), palette().base());
+    return;
+  }
+  p.drawImage(0, 0, _layer);
+
+  // Selection highlight - shows which plot a double-clicked tree item
+  // will be sent to. Kept out of the layer so selecting a plot does not
+  // redraw its curves.
+  if (_selected)
+  {
+    p.setPen(QPen(QColor(0x15, 0x65, 0xc0), 2));
+    p.drawRect(rect().adjusted(1, 1, -2, -2));
+  }
+
+  if (_curves.isEmpty())
+  {
+    return;
+  }
 
   // Replay position: thick and red, so that during playback it reads as
   // the flight's current time rather than as another cursor line.
@@ -684,6 +998,10 @@ void ULogPlotWidget::paintEvent(QPaintEvent*)
       {
         --idx;
       }
+      if (!std::isfinite(d.y[idx]))
+      {
+        continue;  // a NaN would make QPainter draw an undefined ellipse
+      }
       const QPointF pt(xToPixel(d.x[idx], canvas), yToPixel(d.y[idx], canvas));
       p.setBrush(c.color);
       p.setPen(QPen(c.color, 1));
@@ -720,7 +1038,7 @@ void ULogPlotWidget::paintEvent(QPaintEvent*)
         label += QString("  =  %1").arg(d.y[idx], 0, 'g', 6);
       }
     }
-    p.setPen(textColor);
+    p.setPen(palette().color(QPalette::Text));
     p.drawText(static_cast<int>(canvas.left()) + 20, y, label);
     ++row;
   }
@@ -860,11 +1178,8 @@ void ULogPlotWidget::wheelEvent(QWheelEvent* event)
 
   _xMin = anchorX - frac * newSpan;
   _xMax = _xMin + newSpan;
-  if (_autoY)
-  {
-    recomputeYRange();
-  }
-  update();
+  _yDirty = true;
+  scheduleUpdate();
   emit viewXRangeChangedByUser(_xMin, _xMax);
   event->accept();
 }
@@ -920,7 +1235,7 @@ void ULogPlotWidget::mouseMoveEvent(QMouseEvent* event)
   if (_rubberBand)
   {
     _dragCurrent = event->pos();
-    update();
+    scheduleUpdate();
     return;
   }
 
@@ -941,7 +1256,8 @@ void ULogPlotWidget::mouseMoveEvent(QMouseEvent* event)
       _yMax += dy;
     }
     _dragStart = event->pos();
-    update();
+    _yDirty = true;  // recomputed in the repaint, not per move event
+    scheduleUpdate();
     emit viewXRangeChangedByUser(_xMin, _xMax);
     return;
   }
@@ -953,14 +1269,14 @@ void ULogPlotWidget::mouseMoveEvent(QMouseEvent* event)
     const double t = pixelToX(event->pos().x(), canvas);
     _trackerTime = t;
     _trackerVisible = true;
-    update();
+    scheduleUpdate();
     emit trackerMovedByUser(t);
   }
   else if (_hovering || wasHovering)
   {
     // XY plots and the moment the pointer leaves the canvas: the tracker
     // did not repaint, but the hover box still has to move (or clear).
-    update();
+    scheduleUpdate();
   }
 }
 

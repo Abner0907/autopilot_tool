@@ -2,13 +2,16 @@
 
 #include <QWidget>
 #include <QColor>
+#include <QElapsedTimer>
 #include <QJsonArray>
+#include <QImage>
 #include <QPointF>
 #include <QRectF>
 #include <QVector>
 #include <memory>
 #include <vector>
 
+#include "ulog_curve_data.h"
 #include "ulog_transform_spec.h"
 
 // Mime type carrying a newline-separated list of curve names when dragging
@@ -21,20 +24,9 @@ const char* ulogCurveMimeType();
 // "curveslist/new_XY_axis".
 const char* ulogXYMimeType();
 
-// One curve's sampled data, in plot coordinates (x = seconds since the log
-// started, y = the field value). Held by shared_ptr and copied out of the
-// parser once when a curve is added, rather than pointing into the
-// ULogParser's storage - so loading a different file can't leave plots
-// holding dangling pointers.
-struct ULogCurveData
-{
-  std::vector<double> x;  // strictly non-decreasing (ULog timestamps are)
-  std::vector<double> y;
-  double xMin = 0.0;
-  double xMax = 0.0;
-  double yMin = 0.0;
-  double yMax = 0.0;
-};
+// ULogCurveData - the sampled curve itself, plus the min/max pyramid that
+// keeps drawing and auto-scaling bounded by the plot's width instead of by
+// the sample count - now lives in ulog_curve_data.h, included above.
 
 // A single plot pane, modeled on PlotJuggler's PlotWidget:
 //  - several curves sharing one X (time) axis
@@ -157,6 +149,7 @@ protected:
   void mouseReleaseEvent(QMouseEvent* event) override;
   void mouseDoubleClickEvent(QMouseEvent* event) override;
   void leaveEvent(QEvent* event) override;
+  void changeEvent(QEvent* event) override;
   void contextMenuEvent(QContextMenuEvent* event) override;
   void dragEnterEvent(QDragEnterEvent* event) override;
   void dropEvent(QDropEvent* event) override;
@@ -181,9 +174,39 @@ private:
     bool cacheDecimated = false;
   };
 
-  // Drops every curve's cached polyline - called whenever the view window
-  // or the canvas size changes.
+  // Drops every curve's cached polyline (and the layer built from them) -
+  // called whenever the view window or the canvas size changes.
   void invalidateCurveCache();
+
+  // Repaint request for anything driven by input: pan, zoom, the tracker,
+  // the replay marker. A mouse can deliver several hundred move events a
+  // second, and each one repaints this pane and every other pane sharing
+  // the time axis; painting them all at input rate builds a backlog that
+  // is felt as the view lagging behind the cursor. This coalesces the
+  // requests into at most one repaint per frame, and stretches the frame
+  // when a pane is slow to draw, so the queue can never run ahead of what
+  // the machine can render. Structural changes (curves added, colours,
+  // style) still call update() directly - they are rare and must show up
+  // at once.
+  void scheduleUpdate();
+
+  // Everything that does not move with the pointer - background, grid,
+  // axis labels and the curves themselves - is painted once into a pixmap
+  // and blitted on later repaints. Moving the time tracker repaints every
+  // plot in the grid on every mouse move, and restroking thousands of
+  // polyline segments per plot per move is what made the window feel
+  // stuck; blitting a pixmap costs nothing by comparison.
+  void ensureStaticLayer(const QRectF& canvas);
+  // `bands` comes back holding the curves whose dense min/max band is
+  // rasterized afterwards, once the painter has released the image.
+  void paintStaticLayer(QPainter& painter, const QRectF& canvas, QVector<int>& bands);
+  // Writes the grid and a decimated curve's min/max band straight into the
+  // layer's pixels - see the definitions for why neither is left to
+  // QPainter.
+  static void rasterizeGrid(QImage& image, const QVector<double>& xPixels, const QVector<double>& yPixels,
+                            const QColor& colour, const QRectF& canvas, qreal dpr);
+  static void rasterizeBand(QImage& image, const QPolygonF& poly, const QColor& colour, const QRectF& canvas,
+                            qreal dpr);
 
   QRectF canvasRect() const;
   void recomputeYRange();
@@ -253,4 +276,18 @@ private:
   double _cacheYMin = 0.0;
   double _cacheYMax = 0.0;
   QRectF _cacheCanvas;
+
+  // See ensureStaticLayer().
+  QImage _layer;
+  bool _layerDirty = true;
+
+  // Set when a pan or zoom has moved the X window: the auto-scaled Y
+  // range is then recomputed once, in the next repaint, rather than on
+  // every input event. See setViewXRange().
+  bool _yDirty = false;
+
+  // See scheduleUpdate().
+  QElapsedTimer _sinceLastPaint;
+  qint64 _lastPaintMs = 0;
+  bool _updatePending = false;
 };

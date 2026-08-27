@@ -21,7 +21,11 @@ namespace
 {
 constexpr int kTileSize = 256;
 constexpr int kMinZoom = 2;
-constexpr int kMaxZoom = 21;
+// Past the provider's own deepest level (see maxTileZoom()) there is no
+// more imagery to fetch, so these last levels are the deepest tiles blown
+// up - blurry, but they let the view get close enough to read a landing
+// site or a metre-scale wobble in the track.
+constexpr int kMaxZoom = 24;
 // A 256x256 tile costs a quarter of a megabyte, so the cache is sized by
 // what it is worth holding rather than by what fits: this covers several
 // screenfuls at once plus the low-zoom pyramid underneath them.
@@ -390,9 +394,12 @@ void ULogMapWidget::zoomToTrack()
   const int w = std::max(1, width());
   const int h = std::max(1, height());
 
-  // Largest zoom at which the whole track still fits on screen.
+  // Largest zoom at which the whole track still fits on screen. Fitting
+  // stops at the provider's deepest level: the levels past it exist for
+  // zooming in by hand, and starting there would only show a hovering
+  // vehicle's few metres of track as a blur.
   int best = kMinZoom;
-  for (int z = kMaxZoom; z >= kMinZoom; --z)
+  for (int z = maxTileZoom(); z >= kMinZoom; --z)
   {
     const double dx = std::abs(lonToTileX(lonMax, z) - lonToTileX(lonMin, z)) * kTileSize;
     const double dy = std::abs(latToTileY(latMin, z) - latToTileY(latMax, z)) * kTileSize;
@@ -480,9 +487,20 @@ void ULogMapWidget::beginTileFrame()
 
 void ULogMapWidget::requestTile(int x, int y, int zoom, double priority)
 {
-  if (zoom > maxTileZoom() || zoom < kMinZoom)
+  if (zoom < kMinZoom)
   {
-    return;  // nothing to fetch up here; cachedTile() upscales instead
+    return;
+  }
+  // Past the provider's deepest level, ask for the tile that covers this
+  // one at that level instead. cachedTile() then upscales it. Without this
+  // an overzoomed view can only show whatever happened to be cached on the
+  // way in, so zooming straight to the bottom left it grey.
+  if (zoom > maxTileZoom())
+  {
+    const int shift = zoom - maxTileZoom();
+    x >>= shift;
+    y >>= shift;
+    zoom = maxTileZoom();
   }
   const QString key = tileKey(x, y, zoom);
   if (_tiles.contains(key) || _pending.contains(key) || _wantedKeys.contains(key) || tileBlocked(key))
@@ -809,6 +827,11 @@ void ULogMapWidget::ensureTrackCache()
 
 void ULogMapWidget::paintGroundFlat(QPainter& painter)
 {
+  // Past the provider's deepest level the tiles on screen are blown-up
+  // ancestors; smoothing makes that read as a soft image rather than as
+  // ranks of hard squares. At 1:1 it costs nothing - the blit is not
+  // scaled at all.
+  painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
   const double scale = std::pow(2.0, _zoom);
   const QPointF centrePix(_centerTile.x() * kTileSize, _centerTile.y() * kTileSize);
   const QPointF origin(width() / 2.0 - centrePix.x(), height() / 2.0 - centrePix.y());

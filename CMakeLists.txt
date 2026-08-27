@@ -99,6 +99,8 @@ set(AUTOPILOT_TOOLS_SOURCES
     app/src/dataflash_parser.h
     app/src/ulog_viewer_window.cpp
     app/src/ulog_viewer_window.h
+    app/src/ulog_curve_data.h
+    app/src/ulog_curve_lod.cpp
     app/src/ulog_plot_widget.cpp
     app/src/ulog_plot_widget.h
     app/src/ulog_plot_grid.cpp
