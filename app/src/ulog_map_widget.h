@@ -110,11 +110,28 @@ public:
   double measuredDistance() const;
   double measuredArea() const;
 
+  // Coordinate readout. With it on, clicking the map pins that spot and
+  // draws its WGS-84 latitude and longitude - the same datum the log
+  // records, so a coordinate read off the map can be typed straight into a
+  // mission or compared with a fix. Clicking within reach of the flight
+  // path reads out that logged fix instead of the bare ground position,
+  // with its altitude and time.
+  //
+  //   double click - copy the coordinates to the clipboard
+  //   right click  - clear the pin
+  //   Esc          - clear it and leave the tool
+  void setPointInfoMode(bool on);
+  bool pointInfoMode() const { return _pointInfoMode; }
+  void clearPickedPoint();
+
   // Google serves WGS-84 tiles, AMap serves GCJ-02 ("Mars coordinates")
   // ones. PX4 logs WGS-84, so a track drawn straight onto AMap tiles sits
   // a few hundred metres off inside China unless it is shifted first.
   // Outside China GCJ-02 is defined to equal WGS-84 and this is a no-op.
   static void wgs84ToGcj02(double lat, double lon, double& outLat, double& outLon);
+  // The way back, for turning a position picked off AMap tiles into the
+  // datum the log (and every other tool) speaks.
+  static void gcj02ToWgs84(double lat, double lon, double& outLat, double& outLon);
 
 signals:
   // Emitted when the tool turns itself off (Esc), so a toolbar button
@@ -124,6 +141,12 @@ signals:
   // the same summary the map draws, or an empty string when there is
   // nothing measured.
   void measurementChanged(const QString& summary);
+
+  // Same idea for the coordinate readout.
+  void pointInfoModeChanged(bool on);
+  // A point was picked, in WGS-84. Hosts use it to show the coordinates
+  // outside the map as well - the panel's summary line, a status bar.
+  void pointPicked(double lat, double lon);
 
 protected:
   void paintEvent(QPaintEvent* event) override;
@@ -231,6 +254,13 @@ private:
   // enclose, drawn straight onto the widget - it changes with the cursor,
   // so it does not belong in either cached layer.
   void paintMeasure(QPainter& painter);
+
+  // The picked point's pin and its coordinate box.
+  void paintPickedPoint(QPainter& painter);
+  void pickPointAt(const QPointF& screen);
+  // Text of the coordinate box: the position itself, plus the logged fix
+  // when the click was near one.
+  QString pickedPointSummary() const;
   // Adds a point at a screen position; ignored when that position is not
   // on the ground.
   void addMeasurePoint(const QPointF& screen);
@@ -381,6 +411,19 @@ private:
     double lat = 0.0;
     double lon = 0.0;
   };
+
+  bool _pointInfoMode = false;
+  bool _hasPickedPoint = false;
+  // In the map's datum, like a measure point, so the pin stays on the
+  // ground it was put on; the readout converts to WGS-84.
+  double _pickedLat = 0.0;
+  double _pickedLon = 0.0;
+  // Index into _track of the fix the click landed on, or -1 when it was
+  // not close enough to one to be reading a logged position.
+  int _pickedFix = -1;
+  // Shown for a moment after a double click has put the coordinates on
+  // the clipboard.
+  bool _showCopiedNotice = false;
 
   bool _measureMode = false;
   QVector<MeasurePoint> _measurePoints;

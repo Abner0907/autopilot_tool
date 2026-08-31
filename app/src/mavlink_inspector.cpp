@@ -1,5 +1,7 @@
 #include "mavlink_inspector.h"
 
+#include "mavlink_fields.h"
+
 #include <algorithm>
 #include <cstring>
 
@@ -7,110 +9,11 @@ namespace
 {
 constexpr int kRateTimerIntervalMs = 1000;
 
-// MAVLink2 trims trailing all-zero bytes from a message before it's
-// considered "sent" (msg.len shrinks accordingly), and the CRC checksum is
-// then written *directly into that trimmed region* of payload64
-// (mavlink_ck_a/mavlink_ck_b in mavlink_types.h: "checksum is immediately
-// after the payload bytes"). So any field whose bytes fall at or past
-// msg.len isn't really there anymore - reading it back out of payload64
-// returns checksum bytes, not the field's (untransmitted, implicitly
-// zero) value. The generated mavlink_msg_..._decode() functions guard
-// against this (returning 0 for such fields); this must too, since it
-// reads directly from payload64 instead of going through those functions
-// (matching QGCMAVLinkMessage::_updateFields in FlyDynamics3/QGC, which
-// reads directly from message.payload64 the same way - but does NOT
-// appear to guard against this trimmed-checksum-aliasing case).
-bool fieldWasTransmitted(unsigned int offset, unsigned int size, uint8_t msgLen)
-{
-  return offset + size <= msgLen;
-}
-
-// Reads a single numeric field out of a message's raw payload at the given
-// wire_offset. Caller must have already checked fieldWasTransmitted().
-double readNumeric(const uint8_t* payload, unsigned int offset, uint8_t mavlinkType)
-{
-  switch (mavlinkType)
-  {
-    case MAVLINK_TYPE_UINT8_T:
-      return *(payload + offset);
-    case MAVLINK_TYPE_INT8_T:
-      return *reinterpret_cast<const int8_t*>(payload + offset);
-    case MAVLINK_TYPE_UINT16_T:
-    {
-      uint16_t v;
-      std::memcpy(&v, payload + offset, sizeof(v));
-      return v;
-    }
-    case MAVLINK_TYPE_INT16_T:
-    {
-      int16_t v;
-      std::memcpy(&v, payload + offset, sizeof(v));
-      return v;
-    }
-    case MAVLINK_TYPE_UINT32_T:
-    {
-      uint32_t v;
-      std::memcpy(&v, payload + offset, sizeof(v));
-      return v;
-    }
-    case MAVLINK_TYPE_INT32_T:
-    {
-      int32_t v;
-      std::memcpy(&v, payload + offset, sizeof(v));
-      return v;
-    }
-    case MAVLINK_TYPE_UINT64_T:
-    {
-      uint64_t v;
-      std::memcpy(&v, payload + offset, sizeof(v));
-      return static_cast<double>(v);
-    }
-    case MAVLINK_TYPE_INT64_T:
-    {
-      int64_t v;
-      std::memcpy(&v, payload + offset, sizeof(v));
-      return static_cast<double>(v);
-    }
-    case MAVLINK_TYPE_FLOAT:
-    {
-      float v;
-      std::memcpy(&v, payload + offset, sizeof(v));
-      return v;
-    }
-    case MAVLINK_TYPE_DOUBLE:
-    {
-      double v;
-      std::memcpy(&v, payload + offset, sizeof(v));
-      return v;
-    }
-    default:
-      return 0.0;
-  }
-}
-
-int typeSize(uint8_t mavlinkType)
-{
-  switch (mavlinkType)
-  {
-    case MAVLINK_TYPE_CHAR:
-    case MAVLINK_TYPE_UINT8_T:
-    case MAVLINK_TYPE_INT8_T:
-      return 1;
-    case MAVLINK_TYPE_UINT16_T:
-    case MAVLINK_TYPE_INT16_T:
-      return 2;
-    case MAVLINK_TYPE_UINT32_T:
-    case MAVLINK_TYPE_INT32_T:
-    case MAVLINK_TYPE_FLOAT:
-      return 4;
-    case MAVLINK_TYPE_UINT64_T:
-    case MAVLINK_TYPE_INT64_T:
-    case MAVLINK_TYPE_DOUBLE:
-      return 8;
-    default:
-      return 1;
-  }
-}
+// Field reads go through mavlink_fields.h, which explains the MAVLink 2
+// payload trimming these have to account for.
+using ::mavlinkFieldWasTransmitted;
+using ::mavlinkReadNumeric;
+using ::mavlinkTypeSize;
 }  // namespace
 
 MavlinkInspector::MavlinkInspector(QObject* parent) : QObject(parent)
@@ -218,7 +121,7 @@ QVector<MavlinkInspector::Field> MavlinkInspector::fields(quint32 msgid) const
       continue;
     }
 
-    const unsigned int elementSize = typeSize(fieldInfo.type);
+    const unsigned int elementSize = mavlinkTypeSize(fieldInfo.type);
 
     if (fieldInfo.array_length > 0)
     {
@@ -226,7 +129,7 @@ QVector<MavlinkInspector::Field> MavlinkInspector::fields(quint32 msgid) const
       {
         const unsigned int offset = fieldInfo.wire_offset + index * elementSize;
         const double value =
-            fieldWasTransmitted(offset, elementSize, msg.len) ? readNumeric(payload, offset, fieldInfo.type) : 0.0;
+            mavlinkFieldWasTransmitted(offset, elementSize, msg.len) ? mavlinkReadNumeric(payload, offset, fieldInfo.type) : 0.0;
 
         Field field;
         field.name = QString("%1[%2]").arg(fieldInfo.name).arg(index);
@@ -238,8 +141,8 @@ QVector<MavlinkInspector::Field> MavlinkInspector::fields(quint32 msgid) const
     }
     else
     {
-      const double value = fieldWasTransmitted(fieldInfo.wire_offset, elementSize, msg.len)
-                                ? readNumeric(payload, fieldInfo.wire_offset, fieldInfo.type)
+      const double value = mavlinkFieldWasTransmitted(fieldInfo.wire_offset, elementSize, msg.len)
+                                ? mavlinkReadNumeric(payload, fieldInfo.wire_offset, fieldInfo.type)
                                 : 0.0;
 
       Field field;

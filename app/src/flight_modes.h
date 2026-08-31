@@ -16,6 +16,12 @@ QString ardupilotModeName(int mode);
 // Whichever of the two applies, falling back to "Mode <n>".
 QString flightModeName(int mode, bool dataflash);
 
+// The mode a HEARTBEAT reports, which is neither of the above: the number
+// in custom_mode is firmware-specific, so it can only be read once
+// `autopilotType` (MAV_AUTOPILOT_*) says whose it is. `baseMode`
+// (MAV_MODE_FLAG_*) is the fallback for an autopilot this does not know.
+QString mavlinkFlightModeName(int autopilotType, unsigned customMode, unsigned baseMode);
+
 // ArduPilot FRAME_CLASS.
 QString frameClassName(int frameClass);
 

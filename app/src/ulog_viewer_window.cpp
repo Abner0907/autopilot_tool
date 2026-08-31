@@ -65,6 +65,18 @@ QString formatParamValue(const LogSource::Parameter& param)
   return QString::number(static_cast<qlonglong>(param.value));
 }
 
+// A log's timestamps are absolute when they are UNIX microseconds rather
+// than microseconds since boot: telemetry logs record wall-clock time, so
+// a message's "time" comes out as 1756652424.205, which is a date and not
+// a number anyone can read as one. Anything at or past 2000-01-01 has to
+// be wall clock - no autopilot has been running for 30 years.
+constexpr uint64_t kAbsoluteTimeThresholdUSecs = 946684800ULL * 1000000ULL;
+
+bool isAbsoluteTime(uint64_t timestampUSecs)
+{
+  return timestampUSecs >= kAbsoluteTimeThresholdUSecs;
+}
+
 // ULog LOGGING level bytes are syslog levels (0=EMERG .. 7=DEBUG); see
 // ulog_message_logging_s::log_level in ulog_messages.h.
 QString logLevelName(char level)
@@ -413,6 +425,13 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
                             "Dragging still pans the map.");
   mapToolbar->addWidget(measureButton);
 
+  auto* coordButton = new QPushButton("Coordinates", mapTab);
+  coordButton->setCheckable(true);
+  coordButton->setToolTip("Click the map to read out a position in WGS-84, the datum the log records.\n"
+                          "Clicking on the flight path reads that logged fix, with its time and altitude.\n"
+                          "Double-click copies the coordinates, right-click clears the pin, Esc leaves.");
+  mapToolbar->addWidget(coordButton);
+
   _trackInfoLabel = new QLabel("No GPS track loaded.", mapTab);
   mapToolbar->addWidget(_trackInfoLabel, /*stretch=*/1);
   mapLayout->addLayout(mapToolbar);
@@ -421,6 +440,8 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   connect(measureButton, &QPushButton::toggled, _map, &ULogMapWidget::setMeasureMode);
   // Esc on the map turns the tool off; the button has to follow it back up.
   connect(_map, &ULogMapWidget::measureModeChanged, measureButton, &QPushButton::setChecked);
+  connect(coordButton, &QPushButton::toggled, _map, &ULogMapWidget::setPointInfoMode);
+  connect(_map, &ULogMapWidget::pointInfoModeChanged, coordButton, &QPushButton::setChecked);
   mapLayout->addWidget(_map, /*stretch=*/1);
   tabs->addTab(mapTab, "Trajectory");
 
@@ -564,8 +585,8 @@ void ULogViewerWindow::onOpenFileClicked()
 {
   const QString path =
       QFileDialog::getOpenFileName(this, "Open log file", QString(),
-                                   "Flight logs (*.ulg *.bin *.BIN);;PX4 ULog (*.ulg);;"
-                                   "ArduPilot dataflash (*.bin *.BIN);;All files (*)");
+                                   "Flight logs (*.ulg *.bin *.BIN *.tlog);;PX4 ULog (*.ulg);;"
+                                   "ArduPilot dataflash (*.bin *.BIN);;MAVLink telemetry (*.tlog);;All files (*)");
   if (path.isEmpty())
   {
     return;
@@ -617,6 +638,11 @@ void ULogViewerWindow::loadFile(const QString& path)
   // extension - ArduPilot logs come off the SD card as .BIN, but also as
   // .bin/.log copies, and a mis-named file should still open.
   const bool isDataflash = DataflashParser::looksLikeDataflash(_fileBytes.data(), _fileBytes.size());
+  // A telemetry log has no magic number - it starts with a timestamp - so
+  // it is recognised by that timestamp being a plausible one followed by a
+  // MAVLink start byte.
+  const bool isTelemetry = !isDataflash && TlogParser::looksLikeTlog(_fileBytes.data(), _fileBytes.size());
+  _sourceFormat = isDataflash ? "dataflash" : (isTelemetry ? "telemetry" : "ULog");
   try
   {
     // parseData=true: the Plot tab needs the actual timeseries. The
@@ -625,6 +651,10 @@ void ULogViewerWindow::loadFile(const QString& path)
     if (isDataflash)
     {
       _parser = std::make_unique<DataflashParser>(_fileBytes.data(), _fileBytes.size(), /*parseData=*/true);
+    }
+    else if (isTelemetry)
+    {
+      _parser = std::make_unique<TlogParser>(_fileBytes.data(), _fileBytes.size());
     }
     else
     {
@@ -644,7 +674,7 @@ void ULogViewerWindow::loadFile(const QString& path)
     applyLayout(previousLayout, /*refit=*/false);
     QMessageBox::warning(this, "Parse Failed",
                          QString("Failed to parse %1 file:\n%2")
-                             .arg(isDataflash ? "dataflash" : "ULog")
+                             .arg(_sourceFormat)
                              .arg(e.what()));
     _fileLabel->setText("No file loaded.");
     // No log is open, so no 3D window can be showing one.
@@ -1919,12 +1949,38 @@ void ULogViewerWindow::populateLogs()
   const auto& logs = _parser->logs();
   _logTable->setRowCount(static_cast<int>(logs.size()));
 
+  // A telemetry log timestamps its messages with wall-clock time, so the
+  // column holds dates there and seconds-since-boot everywhere else; the
+  // header says which.
+  const bool absolute = !logs.empty() && isAbsoluteTime(logs.front().timestamp);
+  _logTable->setHorizontalHeaderLabels({ absolute ? "Time (local)" : "Time (s)", "Level", "Message" });
+
   for (int row = 0; row < static_cast<int>(logs.size()); ++row)
   {
     const LogSource::MessageLog& log = logs[static_cast<size_t>(row)];
 
-    auto* timeItem = new QTableWidgetItem(QString::number(log.timestamp / 1e6, 'f', 3));
+    QString timeText;
+    QString timeTooltip;
+    if (isAbsoluteTime(log.timestamp))
+    {
+      timeText = QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(log.timestamp / 1000))
+                     .toString("yyyy-MM-dd hh:mm:ss.zzz");
+      // The elapsed time is still what lines a message up with the plots,
+      // whose X axis starts at zero.
+      timeTooltip = QString("%1 s into the log")
+                        .arg((static_cast<double>(log.timestamp) - _logStartUsec) / 1e6, 0, 'f', 3);
+    }
+    else
+    {
+      timeText = QString::number(log.timestamp / 1e6, 'f', 3);
+    }
+
+    auto* timeItem = new QTableWidgetItem(timeText);
     timeItem->setFlags(timeItem->flags() & ~Qt::ItemIsEditable);
+    if (!timeTooltip.isEmpty())
+    {
+      timeItem->setToolTip(timeTooltip);
+    }
     _logTable->setItem(row, kLogColumnTime, timeItem);
 
     auto* levelItem = new QTableWidgetItem(logLevelName(log.level));
@@ -1952,6 +2008,22 @@ void ULogViewerWindow::populateAnalysis()
   // for the analysis either - it is re-run from the unlock itself.
   if (!_parser || !_analysisUnlocked)
   {
+    return;
+  }
+
+  // Every check is written against a flight log's onboard topics, none of
+  // which a telemetry log has - it carries what was downlinked, at a few
+  // Hz, under MAVLink's names. Running them anyway would produce a report
+  // of nothing but "no data", which reads as a finding about the flight.
+  if (_sourceFormat == "telemetry")
+  {
+    _report = loganalysis::Report();
+    _reportView->setPlainText("Analysis is not available for MAVLink telemetry logs (.tlog): the checks read the "
+                              "autopilot's own logged topics, which a downlinked telemetry stream does not carry.\n\n"
+                              "The Plot, Trajectory and Replay tabs work on this log as usual.");
+    _exportReportButton->setEnabled(false);
+    _exportWordButton->setEnabled(false);
+    _reportSummaryLabel->setText("Telemetry log - no analysis.");
     return;
   }
 

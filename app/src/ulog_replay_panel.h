@@ -83,6 +83,7 @@ private:
   QCheckBox* _followCheck;
   QCheckBox* _view3dCheck;
   QPushButton* _measureButton;
+  QPushButton* _coordButton;
   QLabel* _tiltLabel;
   QSlider* _tiltSlider;
   QLabel* _altScaleLabel;

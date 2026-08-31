@@ -68,6 +68,82 @@ QString flightModeName(int mode, bool dataflash)
   return name.isEmpty() ? QString("Mode %1").arg(mode) : name;
 }
 
+QString mavlinkFlightModeName(int autopilotType, unsigned customMode, unsigned baseMode)
+{
+  // MAV_AUTOPILOT_ARDUPILOTMEGA. ArduPilot puts the mode number straight
+  // into custom_mode, so it is the same value MODE.Mode carries in a
+  // dataflash log.
+  if (autopilotType == 3)
+  {
+    const QString name = ardupilotModeName(static_cast<int>(customMode));
+    return name.isEmpty() ? QString("Mode %1").arg(customMode) : name;
+  }
+
+  // MAV_AUTOPILOT_PX4. PX4 packs its mode into the upper two bytes:
+  // main mode in bits 16-23, sub mode in bits 24-31 (px4_custom_mode.h).
+  // That is a different enumeration from vehicle_status.nav_state, which
+  // is why this cannot go through px4NavStateName().
+  if (autopilotType == 12)
+  {
+    const unsigned mainMode = (customMode >> 16) & 0xFF;
+    const unsigned subMode = (customMode >> 24) & 0xFF;
+    switch (mainMode)
+    {
+      case 1: return "Manual";
+      case 2: return "Altitude";
+      case 3: return "Position";
+      case 4:
+        switch (subMode)
+        {
+          case 1: return "Auto: ready";
+          case 2: return "Takeoff";
+          case 3: return "Loiter";
+          case 4: return "Mission";
+          case 5: return "RTL";
+          case 6: return "Land";
+          case 7: return "RTGS";
+          case 8: return "Follow target";
+          case 9: return "Precision land";
+          case 10: return "VTOL takeoff";
+          default: return "Auto";
+        }
+      case 5: return "Acro";
+      case 6: return "Offboard";
+      case 7: return "Stabilized";
+      case 8: return "Rattitude";
+      case 9: return "Simple";
+      case 10: return "Terrain follow";
+      default: break;
+    }
+    return QString("Mode %1.%2").arg(mainMode).arg(subMode);
+  }
+
+  // Some other (or unidentified) autopilot. MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
+  // says the number means something firmware-specific that cannot be named
+  // from here; without it there is nothing but the base-mode flags.
+  if (baseMode & 0x01)  // MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
+  {
+    return QString("Mode %1").arg(customMode);
+  }
+  if (baseMode & 0x04)  // MAV_MODE_FLAG_AUTO_ENABLED
+  {
+    return "Auto";
+  }
+  if (baseMode & 0x08)  // MAV_MODE_FLAG_GUIDED_ENABLED
+  {
+    return "Guided";
+  }
+  if (baseMode & 0x10)  // MAV_MODE_FLAG_STABILIZE_ENABLED
+  {
+    return "Stabilized";
+  }
+  if (baseMode & 0x40)  // MAV_MODE_FLAG_MANUAL_INPUT_ENABLED
+  {
+    return "Manual";
+  }
+  return QString("Mode %1").arg(customMode);
+}
+
 QString frameClassName(int frameClass)
 {
   switch (frameClass)

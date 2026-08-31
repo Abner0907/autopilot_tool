@@ -160,6 +160,9 @@ set(AUTOPILOT_TOOLS_SOURCES
     app/src/udp_link.h
     app/src/tcp_link.cpp
     app/src/tcp_link.h
+    app/src/tlog_parser.cpp
+    app/src/tlog_parser.h
+    app/src/mavlink_fields.h
     app/src/mavlink_receiver.cpp
     app/src/mavlink_receiver.h
     resources/resources.qrc

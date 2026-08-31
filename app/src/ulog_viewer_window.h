@@ -11,6 +11,7 @@ class QVBoxLayout;
 #include <vector>
 
 #include "dataflash_parser.h"
+#include "tlog_parser.h"
 #include "log_source.h"
 #include "ulog_parser.h"
 #include "ulog_replay_track.h"
@@ -54,8 +55,11 @@ private:
   mutable bool _xyDrag = false;
 };
 
-// Standalone flight-log viewer, for both PX4 ULog (.ulg) and ArduPilot
-// dataflash (.bin) files.
+// Standalone flight-log viewer, for PX4 ULog (.ulg), ArduPilot dataflash
+// (.bin) and QGroundControl telemetry (.tlog) files. All three arrive here
+// as a LogSource, so the tabs never have to know which one they are
+// showing - a tlog plots, maps and replays exactly as a flight log does,
+// only from what was downlinked rather than from what was logged onboard.
 //
 // The "Plot" tab is modeled directly on PlotJuggler: a searchable tree of
 // every logged field on the left, a tiled grid of time-synchronized plots
@@ -240,9 +244,12 @@ private:
   QLabel* _reportSummaryLabel;
   loganalysis::Report _report;
 
-  // Either a ULogParser (.ulg) or a DataflashParser (.bin), picked from
-  // the file's magic bytes in loadFile().
+  // A ULogParser (.ulg), a DataflashParser (.bin) or a TlogParser
+  // (.tlog), picked from the file's leading bytes in loadFile().
   std::unique_ptr<LogSource> _parser;
+  // Which of the three it was, for the messages that have to name the
+  // format ("Failed to parse ... file").
+  QString _sourceFormat = "ULog";
   std::vector<char> _fileBytes;
 
   // All topics share this origin so plots of different topics line up on

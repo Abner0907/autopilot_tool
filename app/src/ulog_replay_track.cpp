@@ -18,6 +18,9 @@ struct GpsLayout
   const char* lat;
   const char* lon;
   const char* alt;
+  // Null when the topic has no fix-quality field, as MAVLink's filtered
+  // GLOBAL_POSITION_INT does not - it is only published once the estimator
+  // has a position, so there is nothing to screen out.
   const char* fix;
   double latLonScale;
   double altScale;
@@ -27,6 +30,10 @@ const GpsLayout kGpsLayouts[] = {
   { "vehicle_gps_position", "/lat", "/lon", "/alt", "/fix_type", 1e-7, 1e-3 },
   { "GPS[0]", "/Lat", "/Lng", "/Alt", "/Status", 1.0, 1.0 },
   { "GPS", "/Lat", "/Lng", "/Alt", "/Status", 1.0, 1.0 },
+  // MAVLink telemetry: the estimator's position first, the raw receiver
+  // only if the log has no estimate in it.
+  { "GLOBAL_POSITION_INT", "/lat", "/lon", "/alt", nullptr, 1e-7, 1e-3 },
+  { "GPS_RAW_INT", "/lat", "/lon", "/alt", "/fix_type", 1e-7, 1e-3 },
 };
 
 struct AttitudeLayout
@@ -35,16 +42,50 @@ struct AttitudeLayout
   const char* roll;
   const char* pitch;
   const char* yaw;
+  double scale;  // to degrees
 };
 
 // PX4 has no Euler columns of its own - ULogParser derives them from the
 // attitude quaternion (see addEulerAngleData) and appends them as
 // q_euler/*_deg, which is exactly what the replay needs.
 const AttitudeLayout kAttitudeLayouts[] = {
-  { "vehicle_attitude", "/q_euler/roll_deg", "/q_euler/pitch_deg", "/q_euler/yaw_deg" },
-  { "vehicle_attitude_groundtruth", "/q_euler/roll_deg", "/q_euler/pitch_deg", "/q_euler/yaw_deg" },
-  { "ATT", "/Roll", "/Pitch", "/Yaw" },
+  { "vehicle_attitude", "/q_euler/roll_deg", "/q_euler/pitch_deg", "/q_euler/yaw_deg", 1.0 },
+  { "vehicle_attitude_groundtruth", "/q_euler/roll_deg", "/q_euler/pitch_deg", "/q_euler/yaw_deg", 1.0 },
+  { "ATT", "/Roll", "/Pitch", "/Yaw", 1.0 },
+  // MAVLink ATTITUDE is in radians.
+  { "ATTITUDE", "/roll", "/pitch", "/yaw", 180.0 / 3.14159265358979323846 },
 };
+
+struct FoundTopic
+{
+  std::string name;
+  const LogSource::Timeseries* ts = nullptr;
+};
+
+// Looks a topic up by name, falling back to a suffixed one.
+//
+// A telemetry log carries several MAVLink systems, and TlogParser names
+// the ones that are not the vehicle "TOPIC.<sysid>_<compid>". Some of the
+// channels the replay wants live there by nature: MANUAL_CONTROL is sent
+// *to* the vehicle by the ground station, so it only ever exists under a
+// suffix.
+FoundTopic findTopic(const LogSource& log, const std::string& topic)
+{
+  const auto exact = log.timeseries().find(topic);
+  if (exact != log.timeseries().end())
+  {
+    return { exact->first, &exact->second };
+  }
+  const std::string prefix = topic + ".";
+  for (const auto& [name, ts] : log.timeseries())
+  {
+    if (name.rfind(prefix, 0) == 0)
+    {
+      return { name, &ts };
+    }
+  }
+  return {};
+}
 
 const std::vector<double>* findColumn(const LogSource::Timeseries& ts, const std::string& name)
 {
@@ -144,11 +185,11 @@ void ULogReplayTrack::clear()
 bool ULogReplayTrack::buildPosition(const LogSource& log, double logStartUsec)
 {
   const GpsLayout* layout = nullptr;
-  auto tsIt = log.timeseries().end();
+  FoundTopic found;
   for (const GpsLayout& candidate : kGpsLayouts)
   {
-    tsIt = log.timeseries().find(candidate.topic);
-    if (tsIt != log.timeseries().end())
+    found = findTopic(log, candidate.topic);
+    if (found.ts)
     {
       layout = &candidate;
       break;
@@ -159,18 +200,19 @@ bool ULogReplayTrack::buildPosition(const LogSource& log, double logStartUsec)
     return false;
   }
 
-  const LogSource::Timeseries& ts = tsIt->second;
+  const LogSource::Timeseries& ts = *found.ts;
   const std::vector<double>* lat = findColumn(ts, layout->lat);
   const std::vector<double>* lon = findColumn(ts, layout->lon);
   const std::vector<double>* alt = findColumn(ts, layout->alt);
-  const std::vector<double>* fix = findColumn(ts, layout->fix);
-  if (!lat || !lon || !fix)
+  const std::vector<double>* fix = layout->fix ? findColumn(ts, layout->fix) : nullptr;
+  if (!lat || !lon || (layout->fix && !fix))
   {
     return false;
   }
-  _positionTopic = layout->topic;
+  _positionTopic = QString::fromStdString(found.name);
 
-  const size_t count = std::min({ lat->size(), lon->size(), fix->size(), ts.timestamps.size() });
+  const size_t count =
+      std::min({ lat->size(), lon->size(), fix ? fix->size() : lat->size(), ts.timestamps.size() });
   _fixes.reserve(static_cast<int>(count));
   _positions.t.reserve(count);
   _positions.v.reserve(count);
@@ -179,7 +221,7 @@ bool ULogReplayTrack::buildPosition(const LogSource& log, double logStartUsec)
   {
     // >= 3 is a 3D fix in both PX4's fix_type and ArduPilot's GPS.Status;
     // 0-2 (no fix / dead reckoning / 2D) have no trustworthy position.
-    if ((*fix)[i] < 3.0)
+    if (fix && (*fix)[i] < 3.0)
     {
       ++_rejectedFixes;
       continue;
@@ -210,12 +252,12 @@ bool ULogReplayTrack::buildAttitude(const LogSource& log, double logStartUsec)
 {
   for (const AttitudeLayout& layout : kAttitudeLayouts)
   {
-    const auto tsIt = log.timeseries().find(layout.topic);
-    if (tsIt == log.timeseries().end())
+    const FoundTopic found = findTopic(log, layout.topic);
+    if (!found.ts)
     {
       continue;
     }
-    const LogSource::Timeseries& ts = tsIt->second;
+    const LogSource::Timeseries& ts = *found.ts;
     const std::vector<double>* roll = findColumn(ts, layout.roll);
     const std::vector<double>* pitch = findColumn(ts, layout.pitch);
     const std::vector<double>* yaw = findColumn(ts, layout.yaw);
@@ -229,13 +271,13 @@ bool ULogReplayTrack::buildAttitude(const LogSource& log, double logStartUsec)
     {
       continue;
     }
-    _attitudeTopic = layout.topic;
+    _attitudeTopic = QString::fromStdString(found.name);
     _attitude.t.reserve(count);
     _attitude.v.reserve(count);
     for (size_t i = 0; i < count; ++i)
     {
       _attitude.t.push_back((static_cast<double>(ts.timestamps[i]) - logStartUsec) / 1e6);
-      _attitude.v.push_back({ (*roll)[i], (*pitch)[i], (*yaw)[i], 0.0 });
+      _attitude.v.push_back({ (*roll)[i] * layout.scale, (*pitch)[i] * layout.scale, (*yaw)[i] * layout.scale, 0.0 });
     }
     return true;
   }
@@ -252,23 +294,28 @@ bool ULogReplayTrack::buildSticks(const LogSource& log, double logStartUsec)
     const char* pitch;
     const char* yaw;
     const char* throttle;
+    double scale;  // to -1..1
   };
   // The field names were renamed in PX4 v1.13 (x/y/z/r -> the axis
   // names); accept both so old and new logs replay.
   static const ManualLayout kManualLayouts[] = {
-    { "manual_control_setpoint", "/roll", "/pitch", "/yaw", "/throttle" },
-    { "manual_control_setpoint", "/y", "/x", "/r", "/z" },
-    { "manual_control_input", "/roll", "/pitch", "/yaw", "/throttle" },
+    { "manual_control_setpoint", "/roll", "/pitch", "/yaw", "/throttle", 1.0 },
+    { "manual_control_setpoint", "/y", "/x", "/r", "/z", 1.0 },
+    { "manual_control_input", "/roll", "/pitch", "/yaw", "/throttle", 1.0 },
+    // MAVLink telemetry: axes are -1000..1000, throttle either that or
+    // 0..1000 - which the bipolar check below tells apart, as it does for
+    // PX4's two conventions.
+    { "MANUAL_CONTROL", "/y", "/x", "/r", "/z", 1e-3 },
   };
 
   for (const ManualLayout& layout : kManualLayouts)
   {
-    const auto tsIt = log.timeseries().find(layout.topic);
-    if (tsIt == log.timeseries().end())
+    const FoundTopic found = findTopic(log, layout.topic);
+    if (!found.ts)
     {
       continue;
     }
-    const LogSource::Timeseries& ts = tsIt->second;
+    const LogSource::Timeseries& ts = *found.ts;
     const std::vector<double>* roll = findColumn(ts, layout.roll);
     const std::vector<double>* pitch = findColumn(ts, layout.pitch);
     const std::vector<double>* yaw = findColumn(ts, layout.yaw);
@@ -287,25 +334,50 @@ bool ULogReplayTrack::buildSticks(const LogSource& log, double logStartUsec)
 
     // Throttle is 0..1 in older logs and -1..1 in newer ones; the only
     // reliable tell is whether it ever goes negative.
+    const double scale = layout.scale;
     const bool bipolarThrottle = std::any_of(throttle->begin(), throttle->begin() + static_cast<std::ptrdiff_t>(count),
-                                             [](double v) { return v < -0.05; });
+                                             [scale](double v) { return v * scale < -0.05; });
 
-    _sticksTopic = layout.topic;
+    _sticksTopic = QString::fromStdString(found.name);
     _sticks.t.reserve(count);
     _sticks.v.reserve(count);
     for (size_t i = 0; i < count; ++i)
     {
-      const double thr = bipolarThrottle ? ((*throttle)[i] + 1.0) / 2.0 : (*throttle)[i];
+      const double raw = (*throttle)[i] * scale;
+      const double thr = bipolarThrottle ? (raw + 1.0) / 2.0 : raw;
       _sticks.t.push_back((static_cast<double>(ts.timestamps[i]) - logStartUsec) / 1e6);
-      _sticks.v.push_back({ clampUnit((*roll)[i]), clampUnit((*pitch)[i]), clampUnit((*yaw)[i]),
-                            std::max(0.0, std::min(1.0, thr)) });
+      _sticks.v.push_back({ clampUnit((*roll)[i] * scale), clampUnit((*pitch)[i] * scale),
+                            clampUnit((*yaw)[i] * scale), std::max(0.0, std::min(1.0, thr)) });
     }
     return true;
   }
 
-  // --- ArduPilot: RCIN, raw PWM ------------------------------------
-  const auto rcIt = log.timeseries().find("RCIN");
-  if (rcIt == log.timeseries().end())
+  // --- raw PWM: ArduPilot's RCIN, or MAVLink's RC_CHANNELS ----------
+  // Same data under two spellings: "C1".."C4" against "chan1_raw"..
+  struct PwmLayout
+  {
+    const char* topic;
+    const char* prefix;
+    const char* suffix;
+  };
+  static const PwmLayout kPwmLayouts[] = {
+    { "RCIN", "/C", "" },
+    { "RC_CHANNELS", "/chan", "_raw" },
+    { "RC_CHANNELS_RAW", "/chan", "_raw" },
+  };
+
+  const PwmLayout* pwm = nullptr;
+  FoundTopic pwmTopic;
+  for (const PwmLayout& candidate : kPwmLayouts)
+  {
+    pwmTopic = findTopic(log, candidate.topic);
+    if (pwmTopic.ts)
+    {
+      pwm = &candidate;
+      break;
+    }
+  }
+  if (!pwm)
   {
     return false;
   }
@@ -331,9 +403,9 @@ bool ULogReplayTrack::buildSticks(const LogSource& log, double logStartUsec)
   const int throttleCh = mappedChannel("RCMAP_THROTTLE", 3);
   const int yawCh = mappedChannel("RCMAP_YAW", 4);
 
-  const LogSource::Timeseries& ts = rcIt->second;
-  const auto channel = [&ts](int number) {
-    return findColumn(ts, "/C" + std::to_string(number));
+  const LogSource::Timeseries& ts = *pwmTopic.ts;
+  const auto channel = [&ts, pwm](int number) {
+    return findColumn(ts, pwm->prefix + std::to_string(number) + pwm->suffix);
   };
   const std::vector<double>* roll = channel(rollCh);
   const std::vector<double>* pitch = channel(pitchCh);
@@ -350,7 +422,7 @@ bool ULogReplayTrack::buildSticks(const LogSource& log, double logStartUsec)
   {
     return false;
   }
-  _sticksTopic = "RCIN";
+  _sticksTopic = QString::fromStdString(pwmTopic.name);
   _sticks.t.reserve(count);
   _sticks.v.reserve(count);
   // Nominal RC range: 1000-2000us, centred at 1500us. Using the nominal
@@ -381,6 +453,54 @@ bool ULogReplayTrack::buildModes(const LogSource& log, double logStartUsec)
     { "vehicle_status", "/nav_state", false },
     { "MODE", "/Mode", true },
   };
+
+  // --- MAVLink telemetry: HEARTBEAT --------------------------------
+  // A tlog usually holds more than one heartbeat source (the ground
+  // station sends its own), which TlogParser keeps as separate topics -
+  // so every HEARTBEAT topic is tried, and the ones that are not a
+  // vehicle's are skipped sample by sample.
+  for (const auto& [topicName, ts] : log.timeseries())
+  {
+    if (topicName != "HEARTBEAT" && topicName.rfind("HEARTBEAT.", 0) != 0)
+    {
+      continue;
+    }
+    const std::vector<double>* custom = findColumn(ts, "/custom_mode");
+    const std::vector<double>* autopilot = findColumn(ts, "/autopilot");
+    const std::vector<double>* base = findColumn(ts, "/base_mode");
+    const std::vector<double>* type = findColumn(ts, "/type");
+    if (!custom || !autopilot || !base)
+    {
+      continue;
+    }
+
+    const size_t count = std::min({ custom->size(), autopilot->size(), base->size(), ts.timestamps.size() });
+    QString previous;
+    for (size_t i = 0; i < count; ++i)
+    {
+      // MAV_TYPE_GCS / MAV_AUTOPILOT_INVALID: a ground station or a
+      // peripheral announcing itself, not a vehicle with a flight mode.
+      const int autopilotType = static_cast<int>((*autopilot)[i]);
+      if (autopilotType == 8 || (type && static_cast<int>((*type)[i]) == 6))
+      {
+        continue;
+      }
+      const QString name = mavlinkFlightModeName(autopilotType, static_cast<unsigned>((*custom)[i]),
+                                                 static_cast<unsigned>((*base)[i]));
+      if (name == previous)
+      {
+        continue;
+      }
+      previous = name;
+      _modeTimes.push_back((static_cast<double>(ts.timestamps[i]) - logStartUsec) / 1e6);
+      _modeNames.push_back(name);
+    }
+    if (!_modeTimes.empty())
+    {
+      _modeTopic = QString::fromStdString(topicName);
+      return true;
+    }
+  }
 
   for (const ModeLayout& layout : kLayouts)
   {

@@ -95,6 +95,13 @@ ULogReplayPanel::ULogReplayPanel(QWidget* parent) : QWidget(parent)
                              "Dragging still pans the map.");
   toolbar->addWidget(_measureButton);
 
+  _coordButton = new QPushButton("Coordinates", this);
+  _coordButton->setCheckable(true);
+  _coordButton->setToolTip("Click the map to read out a position in WGS-84, the datum the log records.\n"
+                           "Clicking on the flight path reads that logged fix, with its time and altitude.\n"
+                           "Double-click copies the coordinates, right-click clears the pin, Esc leaves.");
+  toolbar->addWidget(_coordButton);
+
   auto* findButton = new QPushButton("Find vehicle", this);
   findButton->setToolTip("Re-centre on the replay marker, keeping the current zoom.");
   connect(findButton, &QPushButton::clicked, this, [this]() { _map->centreOnVehicle(); });
@@ -155,8 +162,11 @@ ULogReplayPanel::ULogReplayPanel(QWidget* parent) : QWidget(parent)
                             "border-radius: 8px; color: #e6e9ef; font-weight: bold;");
 
   connect(_measureButton, &QPushButton::toggled, _map, &ULogMapWidget::setMeasureMode);
-  // Esc on the map turns the tool off; the button has to follow it back up.
+  // Esc on the map turns the tool off, and turning one tool on turns the
+  // other off; the buttons have to follow both.
   connect(_map, &ULogMapWidget::measureModeChanged, _measureButton, &QPushButton::setChecked);
+  connect(_coordButton, &QPushButton::toggled, _map, &ULogMapWidget::setPointInfoMode);
+  connect(_map, &ULogMapWidget::pointInfoModeChanged, _coordButton, &QPushButton::setChecked);
 
   connect(_followCheck, &QCheckBox::toggled, this, [this](bool on) { _map->setFollowVehicle(on); });
   connect(_modelSizeSlider, &QSlider::valueChanged, this, [this](int value) { _map->setVehicleIconSize(value); });

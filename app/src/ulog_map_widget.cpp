@@ -8,6 +8,8 @@
 #include <QNetworkRequest>
 #include <QNetworkReply>
 #include <QPainter>
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QTimer>
@@ -196,6 +198,25 @@ void ULogMapWidget::wgs84ToGcj02(double lat, double lon, double& outLat, double&
 
   outLat = lat + (dLat * 180.0) / ((a * (1 - ee)) / (magic * sqrtMagic) * kPi);
   outLon = lon + (dLon * 180.0) / (a / sqrtMagic * std::cos(radLat) * kPi);
+}
+
+void ULogMapWidget::gcj02ToWgs84(double lat, double lon, double& outLat, double& outLon)
+{
+  // GCJ-02's offset is a closed-form function of the WGS-84 point, but not
+  // invertible in closed form. Applying it at the shifted point and
+  // subtracting converges fast because the offset varies slowly: three
+  // rounds put the result well inside a centimetre, far below the
+  // hundreds of metres the shift itself is.
+  outLat = lat;
+  outLon = lon;
+  for (int i = 0; i < 3; ++i)
+  {
+    double shiftedLat = 0.0;
+    double shiftedLon = 0.0;
+    wgs84ToGcj02(outLat, outLon, shiftedLat, shiftedLon);
+    outLat += lat - shiftedLat;
+    outLon += lon - shiftedLon;
+  }
 }
 
 double ULogMapWidget::lonToTileX(double lon, int zoom)
@@ -730,6 +751,7 @@ void ULogMapWidget::paintEvent(QPaintEvent*)
   paintOffscreenHint(painter);
   paintCompass(painter);
   paintMeasure(painter);
+  paintPickedPoint(painter);
 
   // Scale/attribution strip.
   painter.setRenderHint(QPainter::Antialiasing, false);
@@ -744,6 +766,11 @@ void ULogMapWidget::paintEvent(QPaintEvent*)
     {
       info += QString("  |  alt %1-%2 m").arg(_altMin, 0, 'f', 0).arg(_altMax, 0, 'f', 0);
     }
+  }
+  if (_pointInfoMode)
+  {
+    info += _hasPickedPoint ? "  |  coordinates: double-click copies, right-click clears, Esc leaves"
+                            : "  |  coordinates: click a point on the map or on the track";
   }
   if (_measureMode)
   {
@@ -1940,7 +1967,7 @@ void ULogMapWidget::mouseReleaseEvent(QMouseEvent* event)
   {
     _panning = false;
     const bool click = (event->pos() - _panStart).manhattanLength() <= kClickSlop;
-    if (_measureMode)
+    if (_measureMode || _pointInfoMode)
     {
       setCursor(Qt::CrossCursor);
     }
@@ -1951,6 +1978,10 @@ void ULogMapWidget::mouseReleaseEvent(QMouseEvent* event)
     if (click && _measureMode)
     {
       addMeasurePoint(QPointF(event->pos()));
+    }
+    else if (click && _pointInfoMode)
+    {
+      pickPointAt(QPointF(event->pos()));
     }
   }
   else if (event->button() == Qt::RightButton)
@@ -1964,6 +1995,10 @@ void ULogMapWidget::mouseReleaseEvent(QMouseEvent* event)
     if (click && _measureMode)
     {
       undoMeasurePoint();
+    }
+    else if (click && _pointInfoMode)
+    {
+      clearPickedPoint();
     }
   }
 }
@@ -1997,6 +2032,29 @@ void ULogMapWidget::mouseDoubleClickEvent(QMouseEvent* event)
     update();
     return;
   }
+
+  // Coordinates are read off the map to be used somewhere else, so the
+  // obvious gesture puts them on the clipboard rather than needing them
+  // typed back in by hand.
+  if (_pointInfoMode && event->button() == Qt::LeftButton && _hasPickedPoint)
+  {
+    double lat = _pickedLat;
+    double lon = _pickedLon;
+    if (sourceUsesGcj02())
+    {
+      gcj02ToWgs84(_pickedLat, _pickedLon, lat, lon);
+    }
+    QGuiApplication::clipboard()->setText(QString("%1, %2").arg(lat, 0, 'f', 7).arg(lon, 0, 'f', 7));
+    // Briefly say so: a copy that leaves no trace looks like nothing
+    // happened.
+    _showCopiedNotice = true;
+    QTimer::singleShot(1500, this, [this]() {
+      _showCopiedNotice = false;
+      update();
+    });
+    update();
+    return;
+  }
   QWidget::mouseDoubleClickEvent(event);
 }
 
@@ -2011,6 +2069,12 @@ void ULogMapWidget::keyPressEvent(QKeyEvent* event)
   if (_measureMode && (event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete))
   {
     undoMeasurePoint();
+    return;
+  }
+  if (_pointInfoMode && event->key() == Qt::Key_Escape)
+  {
+    setPointInfoMode(false);
+    emit pointInfoModeChanged(false);
     return;
   }
   QWidget::keyPressEvent(event);
@@ -2177,6 +2241,12 @@ void ULogMapWidget::setMeasureMode(bool on)
     return;
   }
   _measureMode = on;
+  if (on && _pointInfoMode)
+  {
+    // Both tools want the left click; only one can have it.
+    setPointInfoMode(false);
+    emit pointInfoModeChanged(false);
+  }
   if (!on)
   {
     // Leaving the tool takes the measurement with it; keeping a stale
@@ -2433,5 +2503,181 @@ void ULogMapWidget::paintMeasure(QPainter& painter)
   {
     drawChip(painter, QPointF(bounds.left() + 8, bounds.top() + 8), summary, bounds, /*centred=*/false);
   }
+  painter.restore();
+}
+
+// ---------------------------------------------------------------------
+// Coordinate readout
+// ---------------------------------------------------------------------
+
+void ULogMapWidget::setPointInfoMode(bool on)
+{
+  if (_pointInfoMode == on)
+  {
+    return;
+  }
+  _pointInfoMode = on;
+  if (on)
+  {
+    if (_measureMode)
+    {
+      // Both tools want the left click; only one can have it.
+      setMeasureMode(false);
+      emit measureModeChanged(false);
+    }
+    setCursor(Qt::CrossCursor);
+  }
+  else
+  {
+    _hasPickedPoint = false;
+    _pickedFix = -1;
+    unsetCursor();
+  }
+  update();
+}
+
+void ULogMapWidget::clearPickedPoint()
+{
+  if (!_hasPickedPoint)
+  {
+    return;
+  }
+  _hasPickedPoint = false;
+  _pickedFix = -1;
+  update();
+}
+
+void ULogMapWidget::pickPointAt(const QPointF& screen)
+{
+  double lat = 0.0;
+  double lon = 0.0;
+  if (!screenToMap(screen, &lat, &lon))
+  {
+    return;  // clicked past the horizon - there is no ground there
+  }
+
+  // A click within reach of the flight path is taken as asking about that
+  // fix, not about the patch of ground it happens to be over: it is the
+  // logged position that is worth reading out, and it comes with the time
+  // and altitude the bare ground point has no answer for.
+  constexpr double kSnapPixels = 14.0;
+  // The track is stored in WGS-84; the screen mapping works in the tiles'
+  // datum, which differs on the AMap sources.
+  const auto mapDatumOf = [this](const ULogGpsFix& fix, double* fixLat, double* fixLon) {
+    if (sourceUsesGcj02())
+    {
+      wgs84ToGcj02(fix.lat, fix.lon, *fixLat, *fixLon);
+    }
+    else
+    {
+      *fixLat = fix.lat;
+      *fixLon = fix.lon;
+    }
+  };
+
+  _pickedFix = -1;
+  double best = kSnapPixels * kSnapPixels;
+  for (int i = 0; i < _track.size(); ++i)
+  {
+    double fixLat = 0.0;
+    double fixLon = 0.0;
+    mapDatumOf(_track[i], &fixLat, &fixLon);
+    QPointF fixScreen;
+    if (!mapToScreen(fixLat, fixLon, &fixScreen))
+    {
+      continue;
+    }
+    const QPointF delta = fixScreen - screen;
+    const double distanceSq = delta.x() * delta.x() + delta.y() * delta.y();
+    if (distanceSq < best)
+    {
+      best = distanceSq;
+      _pickedFix = i;
+    }
+  }
+
+  if (_pickedFix >= 0)
+  {
+    // Pin the fix itself rather than where the cursor landed near it.
+    mapDatumOf(_track[_pickedFix], &_pickedLat, &_pickedLon);
+  }
+  else
+  {
+    _pickedLat = lat;
+    _pickedLon = lon;
+  }
+  _hasPickedPoint = true;
+
+  double wgsLat = _pickedLat;
+  double wgsLon = _pickedLon;
+  if (sourceUsesGcj02())
+  {
+    gcj02ToWgs84(_pickedLat, _pickedLon, wgsLat, wgsLon);
+  }
+  emit pointPicked(wgsLat, wgsLon);
+  update();
+}
+
+QString ULogMapWidget::pickedPointSummary() const
+{
+  if (!_hasPickedPoint)
+  {
+    return QString();
+  }
+
+  // Reported in WGS-84 whatever the tiles use, because that is what the
+  // log holds and what a mission planner expects; 7 decimals is the
+  // resolution the autopilot itself logs to (1e-7 degrees, ~1 cm).
+  double lat = _pickedLat;
+  double lon = _pickedLon;
+  if (sourceUsesGcj02())
+  {
+    gcj02ToWgs84(_pickedLat, _pickedLon, lat, lon);
+  }
+  QString summary = QString("%1, %2").arg(lat, 0, 'f', 7).arg(lon, 0, 'f', 7);
+
+  if (_pickedFix >= 0 && _pickedFix < _track.size())
+  {
+    const ULogGpsFix& fix = _track[_pickedFix];
+    summary += QString("  |  t %1 s  |  alt %2 m").arg(fix.timeSec, 0, 'f', 1).arg(fix.altMeters, 0, 'f', 1);
+  }
+  return summary;
+}
+
+void ULogMapWidget::paintPickedPoint(QPainter& painter)
+{
+  if (!_hasPickedPoint)
+  {
+    return;
+  }
+  QPointF screen;
+  if (!mapToScreen(_pickedLat, _pickedLon, &screen))
+  {
+    return;  // the pin is behind the camera or over the horizon
+  }
+
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing, true);
+
+  // A ring with a cross through it: the exact spot stays visible at the
+  // centre instead of being covered by the marker.
+  const QColor accent = (_pickedFix >= 0) ? QColor(0xff, 0xd5, 0x4f) : QColor(0x4f, 0xc3, 0xf7);
+  painter.setPen(QPen(QColor(0, 0, 0, 160), 4.0));
+  painter.drawEllipse(screen, 7.0, 7.0);
+  painter.setPen(QPen(accent, 2.0));
+  painter.drawEllipse(screen, 7.0, 7.0);
+  painter.setPen(QPen(accent, 1.5));
+  painter.drawLine(screen + QPointF(-11, 0), screen + QPointF(-3, 0));
+  painter.drawLine(screen + QPointF(3, 0), screen + QPointF(11, 0));
+  painter.drawLine(screen + QPointF(0, -11), screen + QPointF(0, -3));
+  painter.drawLine(screen + QPointF(0, 3), screen + QPointF(0, 11));
+
+  painter.setRenderHint(QPainter::Antialiasing, false);
+  QString text = pickedPointSummary();
+  if (_showCopiedNotice)
+  {
+    text += "  (copied)";
+  }
+  drawChip(painter, QPointF(screen.x() + 14, screen.y() + 12), text, rect(), /*centred=*/false);
   painter.restore();
 }
