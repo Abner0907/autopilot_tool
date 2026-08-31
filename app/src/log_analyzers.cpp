@@ -2087,7 +2087,7 @@ void analyzeAttitudeControl(Context& ctx, Section& section)
                 "attitude loops.");
   }
   outcome = worse(outcome, gradeControlBehaviour(section, "attitude", rollStats.valid ? rollStats : pitchStats,
-                                                  2.0, "deg"));
+                                                  15.0, "deg"));
 
   addText(section, "Attitude loop assessment", controlVerdict(outcome));
   addMatrix(section, "Attitude", "actual vs setpoint", "RMSE, overshoot, lag, oscillation",
