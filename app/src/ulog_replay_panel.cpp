@@ -84,6 +84,17 @@ ULogReplayPanel::ULogReplayPanel(QWidget* parent) : QWidget(parent)
   connect(fitButton, &QPushButton::clicked, this, [this]() { _map->zoomToTrack(); });
   toolbar->addWidget(fitButton);
 
+  // Measure tool: distances and areas read straight off the map, for
+  // sizing a survey area or checking how far a landing missed by.
+  _measureButton = new QPushButton("Measure", this);
+  _measureButton->setCheckable(true);
+  _measureButton->setToolTip("Click the map to lay out a path: each leg is labelled with its length,\n"
+                             "and from three points on, the enclosed area is measured too.\n"
+                             "Double-click finishes it; the next click starts a new one.\n"
+                             "Right-click or Backspace undoes a point, Esc clears it.\n"
+                             "Dragging still pans the map.");
+  toolbar->addWidget(_measureButton);
+
   auto* findButton = new QPushButton("Find vehicle", this);
   findButton->setToolTip("Re-centre on the replay marker, keeping the current zoom.");
   connect(findButton, &QPushButton::clicked, this, [this]() { _map->centreOnVehicle(); });
@@ -142,6 +153,10 @@ ULogReplayPanel::ULogReplayPanel(QWidget* parent) : QWidget(parent)
   _modeLabel->setStyleSheet("background-color: rgba(28, 31, 38, 205);"
                             "border: 1px solid rgba(255, 255, 255, 40);"
                             "border-radius: 8px; color: #e6e9ef; font-weight: bold;");
+
+  connect(_measureButton, &QPushButton::toggled, _map, &ULogMapWidget::setMeasureMode);
+  // Esc on the map turns the tool off; the button has to follow it back up.
+  connect(_map, &ULogMapWidget::measureModeChanged, _measureButton, &QPushButton::setChecked);
 
   connect(_followCheck, &QCheckBox::toggled, this, [this](bool on) { _map->setFollowVehicle(on); });
   connect(_modelSizeSlider, &QSlider::valueChanged, this, [this](int value) { _map->setVehicleIconSize(value); });

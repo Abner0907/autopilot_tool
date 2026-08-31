@@ -302,15 +302,17 @@ void PlotWidget::paintEvent(QPaintEvent*)
 
   painter.setPen(textColor);
   const QFontMetrics fm = painter.fontMetrics();
+  const double xStep = (xTicks.size() > 1) ? (xTicks[1] - xTicks[0]) : 0.0;
+  const double yStep = (yTicks.size() > 1) ? (yTicks[1] - yTicks[0]) : 0.0;
   for (double t : xTicks)
   {
-    const QString label = QString::number(t, 'g', 5);
+    const QString label = plotFormatTick(t, xStep);
     painter.drawText(QPointF(xToPix(t) - fm.horizontalAdvance(label) / 2.0, canvas.bottom() + fm.ascent() + 2),
                       label);
   }
   for (double v : yTicks)
   {
-    const QString label = QString::number(v, 'g', 5);
+    const QString label = plotFormatTick(v, yStep);
     painter.drawText(QPointF(canvas.left() - fm.horizontalAdvance(label) - 4, yToPix(v) + fm.ascent() / 2.0 - 1),
                       label);
   }
@@ -390,7 +392,7 @@ void PlotWidget::paintEvent(QPaintEvent*)
     QString label = it.key();
     if (!series.samples.isEmpty())
     {
-      label += QString("  =  %1").arg(series.samples.last().y(), 0, 'g', 6);
+      label += "  =  " + plotFormatValue(series.samples.last().y());
     }
     painter.setPen(textColor);
     painter.drawText(static_cast<int>(canvas.left()) + 20, y, label);

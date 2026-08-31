@@ -367,16 +367,39 @@ void ULogPlotWidget::changeEvent(QEvent* event)
   QWidget::changeEvent(event);
 }
 
+// Width to leave for the Y tick labels. A latitude axis needs labels like
+// "22.5432107" to say anything at all, which do not fit the default strip
+// - so the strip grows to whatever the labels of the current view need,
+// rather than the labels being drawn off the left edge.
+int ULogPlotWidget::leftMargin(const QFontMetrics& metrics, int canvasHeight) const
+{
+  if (_curves.isEmpty() || canvasHeight < 10 || !(_yMax > _yMin))
+  {
+    return kMarginLeft;
+  }
+  QVector<double> ticks;
+  niceTicks(_yMin, _yMax, std::max(2, canvasHeight / 40), ticks);
+  const double step = (ticks.size() > 1) ? (ticks[1] - ticks[0]) : 0.0;
+  int widest = 0;
+  for (double t : ticks)
+  {
+    widest = std::max(widest, metrics.horizontalAdvance(plotFormatTick(t, step)));
+  }
+  // Cap it so a pathological label cannot squeeze the canvas away.
+  return std::min(std::max(kMarginLeft, widest + 8), std::max(kMarginLeft, width() / 3));
+}
+
 QRectF ULogPlotWidget::canvasRect() const
 {
   const QFontMetrics metrics(font());
   const int legendRows = _curves.isEmpty() ? 0 : _curves.size();
   const int bottom = tickBandHeight(metrics) + legendRows * legendRowHeight(metrics) + 4;
-  QRectF r = QRectF(rect()).adjusted(kMarginLeft, kMarginTop, -kMarginRight, -bottom);
+  const int left = leftMargin(metrics, static_cast<int>(height()) - kMarginTop - bottom);
+  QRectF r = QRectF(rect()).adjusted(left, kMarginTop, -kMarginRight, -bottom);
   if (r.width() < 10 || r.height() < 10)
   {
     // Too small for the legend; keep the plot itself usable.
-    r = QRectF(rect()).adjusted(kMarginLeft, kMarginTop, -kMarginRight, -tickBandHeight(metrics));
+    r = QRectF(rect()).adjusted(left, kMarginTop, -kMarginRight, -tickBandHeight(metrics));
   }
   return r;
 }
@@ -798,15 +821,17 @@ void ULogPlotWidget::paintStaticLayer(QPainter& p, const QRectF& canvas, QVector
     p.drawText(QPointF(canvas.left() + 4, canvas.top() - 2), "XY");
   }
   const QFontMetrics fm = p.fontMetrics();
+  const double xStep = (xTicks.size() > 1) ? (xTicks[1] - xTicks[0]) : 0.0;
+  const double yStep = (yTicks.size() > 1) ? (yTicks[1] - yTicks[0]) : 0.0;
   for (double t : xTicks)
   {
-    const QString label = QString::number(t, 'g', 6);
+    const QString label = plotFormatTick(t, xStep);
     p.drawText(QPointF(xToPixel(t, canvas) - fm.horizontalAdvance(label) / 2.0, canvas.bottom() + fm.ascent() + 3),
                label);
   }
   for (double t : yTicks)
   {
-    const QString label = QString::number(t, 'g', 6);
+    const QString label = plotFormatTick(t, yStep);
     p.drawText(QPointF(canvas.left() - fm.horizontalAdvance(label) - 5, yToPixel(t, canvas) + fm.ascent() / 2.0 - 1),
                label);
   }
@@ -1035,7 +1060,7 @@ void ULogPlotWidget::paintEvent(QPaintEvent*)
         {
           --idx;
         }
-        label += QString("  =  %1").arg(d.y[idx], 0, 'g', 6);
+        label += "  =  " + plotFormatValue(d.y[idx]);
       }
     }
     p.setPen(palette().color(QPalette::Text));
@@ -1091,7 +1116,7 @@ void ULogPlotWidget::drawValueTooltip(QPainter& p, const QRectF& canvas) const
     {
       --idx;  // snap to whichever neighbouring sample is closer in time
     }
-    rows.append({ c.color, QString("%1 = %2").arg(c.name).arg(d.y[idx], 0, 'g', 6) });
+    rows.append({ c.color, c.name + " = " + plotFormatValue(d.y[idx]) });
   }
   if (rows.isEmpty())
   {

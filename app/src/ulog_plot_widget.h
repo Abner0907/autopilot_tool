@@ -209,6 +209,9 @@ private:
                             qreal dpr);
 
   QRectF canvasRect() const;
+  // Width of the Y tick-label strip for the current view - wide enough for
+  // labels the view's precision needs (a latitude axis needs a lot).
+  int leftMargin(const QFontMetrics& metrics, int canvasHeight) const;
   void recomputeYRange();
   double xToPixel(double x, const QRectF& canvas) const;
   double yToPixel(double y, const QRectF& canvas) const;

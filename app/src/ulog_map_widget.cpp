@@ -8,6 +8,7 @@
 #include <QNetworkRequest>
 #include <QNetworkReply>
 #include <QPainter>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QTimer>
 #include <QWheelEvent>
@@ -26,11 +27,15 @@ constexpr int kMinZoom = 2;
 // up - blurry, but they let the view get close enough to read a landing
 // site or a metre-scale wobble in the track.
 constexpr int kMaxZoom = 24;
-// A 256x256 tile costs a quarter of a megabyte, so the cache is sized by
-// what it is worth holding rather than by what fits: this covers several
-// screenfuls at once plus the low-zoom pyramid underneath them.
-constexpr int kMaxCachedTiles = 256;
-constexpr int kEvictTo = 224;
+// A 256x256 tile costs a quarter of a megabyte. The floor here is not
+// taste, it is correctness: a tilted view covers the ground at several
+// levels of detail at once and can want three hundred tiles for a single
+// frame, and a cache smaller than one frame's working set spends every
+// arrival evicting something still on screen - which is what made the map
+// flash. Eviction also refuses to touch the frame being drawn, so this is
+// a target rather than a hard ceiling.
+constexpr int kMaxCachedTiles = 512;
+constexpr int kEvictTo = 440;
 // Tiles at or below this zoom are the fallback the whole view falls back
 // on, and there are only ever a handful of them, so they are evicted
 // last.
@@ -59,6 +64,9 @@ ULogMapWidget::ULogMapWidget(QWidget* parent) : QWidget(parent)
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
   // Hover feedback for the compass, which is clickable.
   setMouseTracking(true);
+  // Esc and Backspace drive the measure tool, which needs the keyboard
+  // once the map has been clicked on.
+  setFocusPolicy(Qt::ClickFocus);
   // Every paint covers the widget, so Qt need not clear it first.
   setAttribute(Qt::WA_OpaquePaintEvent, true);
 
@@ -432,12 +440,18 @@ int ULogMapWidget::maxTileZoom() const
   return sourceUsesGcj02() ? 18 : 21;
 }
 
+void ULogMapWidget::touchTile(CachedTile& tile, int zoom) const
+{
+  tile.used = ++_tileClock + (zoom <= kPinnedZoom ? kPinBonus : 0);
+  tile.frame = _tileFrame;
+}
+
 bool ULogMapWidget::cachedTile(int x, int y, int zoom, QPixmap* pixmap, QRectF* source) const
 {
   const auto exact = _tiles.find(tileKey(x, y, zoom));
   if (exact != _tiles.end())
   {
-    exact->used = ++_tileClock + (zoom <= kPinnedZoom ? kPinBonus : 0);
+    touchTile(*exact, zoom);
     *pixmap = exact->pixmap;
     *source = QRectF(0, 0, kTileSize, kTileSize);
     return true;
@@ -458,7 +472,7 @@ bool ULogMapWidget::cachedTile(int x, int y, int zoom, QPixmap* pixmap, QRectF* 
     {
       continue;
     }
-    it->used = ++_tileClock + (zoom - up <= kPinnedZoom ? kPinBonus : 0);
+    touchTile(*it, zoom - up);
     const double part = static_cast<double>(kTileSize) / factor;
     *source = QRectF((x - ancestorX * factor) * part, (y - ancestorY * factor) * part, part, part);
     *pixmap = it->pixmap;
@@ -483,6 +497,9 @@ void ULogMapWidget::beginTileFrame()
   // paint; whatever is still wanted is about to be asked for again.
   _wanted.clear();
   _wantedKeys.clear();
+  // Tiles marked with the previous frame are free to be evicted again;
+  // what this frame draws with is about to be marked afresh.
+  ++_tileFrame;
 }
 
 void ULogMapWidget::requestTile(int x, int y, int zoom, double priority)
@@ -585,7 +602,10 @@ void ULogMapWidget::insertTile(const QString& key, const QPixmap& pixmap, int zo
 {
   CachedTile& entry = _tiles[key];
   entry.pixmap = pixmap;
-  entry.used = ++_tileClock + (zoom <= kPinnedZoom ? kPinBonus : 0);
+  // It was asked for by the frame on screen, so it is protected until
+  // that frame is replaced - otherwise a burst of arrivals can evict each
+  // other before any of them is ever drawn.
+  touchTile(entry, zoom);
   // The ground layer now shows something out of date; the track layer
   // does not care.
   ++_tileGeneration;
@@ -603,19 +623,33 @@ void ULogMapWidget::evictTiles()
   // eviction by insertion order threw away the tiles currently on screen
   // (and the low-zoom ones the fallback stands on), so a busy view spent
   // its bandwidth refetching what it had just discarded.
+  //
+  // Whatever the frame on screen is drawing with is off limits entirely.
+  // An LRU stamp only says a tile is the oldest of the ones held, not
+  // that it is unused, so once a view wanted more tiles than the cache
+  // held every arrival threw out a tile still being drawn - it came back
+  // as a grey square, was refetched, and evicted something else in turn.
+  // That loop is the flashing.
   QVector<quint64> stamps;
   stamps.reserve(_tiles.size());
   for (auto it = _tiles.constBegin(); it != _tiles.constEnd(); ++it)
   {
-    stamps.append(it->used);
+    if (it->frame != _tileFrame)
+    {
+      stamps.append(it->used);
+    }
   }
-  const int drop = _tiles.size() - kEvictTo;
+  const int drop = std::min(static_cast<int>(_tiles.size()) - kEvictTo, static_cast<int>(stamps.size()));
+  if (drop <= 0)
+  {
+    return;  // the whole cache is in use; it shrinks again on the next frame
+  }
   std::nth_element(stamps.begin(), stamps.begin() + (drop - 1), stamps.end());
   const quint64 cutoff = stamps[drop - 1];
 
   for (auto it = _tiles.begin(); it != _tiles.end();)
   {
-    if (it->used <= cutoff)
+    if (it->frame != _tileFrame && it->used <= cutoff)
     {
       it = _tiles.erase(it);
     }
@@ -695,6 +729,7 @@ void ULogMapWidget::paintEvent(QPaintEvent*)
 
   paintOffscreenHint(painter);
   paintCompass(painter);
+  paintMeasure(painter);
 
   // Scale/attribution strip.
   painter.setRenderHint(QPainter::Antialiasing, false);
@@ -708,6 +743,21 @@ void ULogMapWidget::paintEvent(QPaintEvent*)
     if (!_track.isEmpty())
     {
       info += QString("  |  alt %1-%2 m").arg(_altMin, 0, 'f', 0).arg(_altMax, 0, 'f', 0);
+    }
+  }
+  if (_measureMode)
+  {
+    if (_measurePoints.isEmpty())
+    {
+      info += "  |  measure: click to start";
+    }
+    else if (_measureFinished)
+    {
+      info += "  |  measure: click to start a new one, Esc clears";
+    }
+    else
+    {
+      info += "  |  measure: double-click to finish, right-click undoes";
     }
   }
   const QRect strip(0, height() - 18, width(), 18);
@@ -1284,6 +1334,17 @@ void ULogMapWidget::paintGroundTiles(QPainter& painter, const Camera3D& camera, 
         {
           continue;  // too far away to be worth this much detail
         }
+        // ...and near enough that the next finer level covers it in full
+        // detail is not worth drawing, or fetching, here either. Without
+        // this every level redrew the whole near ground, so a single
+        // tilted frame wanted about four times the tiles it had any use
+        // for - and a working set that large is what overran the cache in
+        // the first place. The coarsest level is exempt: it is the one
+        // layer that has to leave no holes.
+        if (level != coarsest && level > 0 && area > kMinQuadArea * 4.0)
+        {
+          continue;
+        }
 
         const QPointF offset = quad.boundingRect().center() - screenCentre;
         // Coarse levels first: they are few, and they are what puts
@@ -1314,7 +1375,7 @@ void ULogMapWidget::paintGroundTiles(QPainter& painter, const Camera3D& camera, 
           {
             continue;
           }
-          it->used = ++_tileClock + (zoom <= kPinnedZoom ? kPinBonus : 0);
+          touchTile(*it, zoom);
           pixmap = it->pixmap;
           source = QRectF(0, 0, kTileSize, kTileSize);
         }
@@ -1785,24 +1846,48 @@ void ULogMapWidget::mousePressEvent(QMouseEvent* event)
     _panCenterStart = _centerTile;
     setCursor(Qt::ClosedHandCursor);
   }
-  else if (event->button() == Qt::RightButton && _hasCenter && _viewMode == Tilted3D)
+  else if (event->button() == Qt::RightButton && _hasCenter)
   {
-    _orbiting = true;
+    // The press position is kept either way: a right *drag* orbits the 3D
+    // camera, while a right *click* undoes the last measured point, and
+    // which one it was is only known on release.
     _orbitStart = event->pos();
-    _orbitTiltStart = _tiltDeg;
-    _orbitBearingStart = _bearingDeg;
-    setCursor(Qt::SizeAllCursor);
+    if (_viewMode == Tilted3D)
+    {
+      _orbiting = true;
+      _orbitTiltStart = _tiltDeg;
+      _orbitBearingStart = _bearingDeg;
+      setCursor(Qt::SizeAllCursor);
+    }
   }
 }
 
 void ULogMapWidget::mouseMoveEvent(QMouseEvent* event)
 {
+  if (_measureMode)
+  {
+    // The leg from the last point to the cursor follows the mouse, so the
+    // next click's length is readable before it is made.
+    _measureCursor = event->pos();
+    _measureCursorValid = true;
+    // Only the leg that follows the cursor has to be redrawn, so a
+    // finished measurement costs nothing to move the mouse over.
+    if (!_measurePoints.isEmpty() && !_measureFinished)
+    {
+      update();
+    }
+  }
+
   if (!_panning && !_orbiting)
   {
     // Signpost the compass as something you can click.
     if (_viewMode == Tilted3D && compassRect().contains(event->pos()))
     {
       setCursor(Qt::PointingHandCursor);
+    }
+    else if (_measureMode)
+    {
+      setCursor(Qt::CrossCursor);
     }
     else
     {
@@ -1847,14 +1932,506 @@ void ULogMapWidget::mouseMoveEvent(QMouseEvent* event)
 
 void ULogMapWidget::mouseReleaseEvent(QMouseEvent* event)
 {
+  // A press that did not move is a click, not a drag - which is what lets
+  // the measure tool share the left button with panning.
+  constexpr int kClickSlop = 4;
+
   if (event->button() == Qt::LeftButton && _panning)
   {
     _panning = false;
-    unsetCursor();
+    const bool click = (event->pos() - _panStart).manhattanLength() <= kClickSlop;
+    if (_measureMode)
+    {
+      setCursor(Qt::CrossCursor);
+    }
+    else
+    {
+      unsetCursor();
+    }
+    if (click && _measureMode)
+    {
+      addMeasurePoint(QPointF(event->pos()));
+    }
   }
-  else if (event->button() == Qt::RightButton && _orbiting)
+  else if (event->button() == Qt::RightButton)
   {
-    _orbiting = false;
+    const bool click = (event->pos() - _orbitStart).manhattanLength() <= kClickSlop;
+    if (_orbiting)
+    {
+      _orbiting = false;
+      unsetCursor();
+    }
+    if (click && _measureMode)
+    {
+      undoMeasurePoint();
+    }
+  }
+}
+
+void ULogMapWidget::mouseDoubleClickEvent(QMouseEvent* event)
+{
+  // Double click ends the measurement. The result is left on the map to
+  // read; it is the cursor leg and any further points that stop, not the
+  // measurement itself - clearing is what Esc and the toolbar button do.
+  //
+  // The first half of the double click already landed as a click and put a
+  // point down at the same place as the one before it, so that duplicate
+  // comes back off first; a two-point distance keeps both of its ends.
+  if (_measureMode && event->button() == Qt::LeftButton)
+  {
+    if (_measurePoints.size() >= 2)
+    {
+      QPointF lastScreen;
+      QPointF previousScreen;
+      if (mapToScreen(_measurePoints.last().lat, _measurePoints.last().lon, &lastScreen) &&
+          mapToScreen(_measurePoints[_measurePoints.size() - 2].lat, _measurePoints[_measurePoints.size() - 2].lon,
+                      &previousScreen) &&
+          (lastScreen - QPointF(event->pos())).manhattanLength() <= 4.0 &&
+          (lastScreen - previousScreen).manhattanLength() <= 4.0)
+      {
+        _measurePoints.removeLast();
+      }
+    }
+    _measureFinished = true;
+    emit measurementChanged(measureSummary());
+    update();
+    return;
+  }
+  QWidget::mouseDoubleClickEvent(event);
+}
+
+void ULogMapWidget::keyPressEvent(QKeyEvent* event)
+{
+  if (_measureMode && event->key() == Qt::Key_Escape)
+  {
+    setMeasureMode(false);
+    emit measureModeChanged(false);
+    return;
+  }
+  if (_measureMode && (event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete))
+  {
+    undoMeasurePoint();
+    return;
+  }
+  QWidget::keyPressEvent(event);
+}
+
+void ULogMapWidget::leaveEvent(QEvent* event)
+{
+  // Without this the rubber-band leg would be left pointing at wherever
+  // the cursor happened to leave the widget.
+  if (_measureCursorValid)
+  {
+    _measureCursorValid = false;
+    update();
+  }
+  QWidget::leaveEvent(event);
+}
+
+// ---------------------------------------------------------------------
+// Measure tool
+// ---------------------------------------------------------------------
+
+namespace
+{
+// Metres per degree of latitude and of longitude at a given latitude, from
+// the usual series expansion of the WGS-84 meridian and parallel arcs.
+void metresPerDegree(double lat, double* perLat, double* perLon)
+{
+  const double p = lat * kPi / 180.0;
+  *perLat = 111132.92 - 559.82 * std::cos(2 * p) + 1.175 * std::cos(4 * p) - 0.0023 * std::cos(6 * p);
+  *perLon = 111412.84 * std::cos(p) - 93.5 * std::cos(3 * p) + 0.118 * std::cos(5 * p);
+}
+
+// Distance between two fixes, on the tangent plane at the leg's midpoint.
+// The obvious haversine would be a sphere of some average radius, which
+// reads ~0.4% long at mid latitudes and, worse, would not agree with the
+// area below - a 100 m square would come out with 400.5 m of perimeter
+// around 10000 m^2. Flattening the leg instead costs (d/R)^2/24 in
+// relative error: a millimetre over a kilometre.
+double groundDistanceMetres(double lat1, double lon1, double lat2, double lon2)
+{
+  double perLat = 0.0;
+  double perLon = 0.0;
+  metresPerDegree((lat1 + lat2) / 2.0, &perLat, &perLon);
+  const double dy = (lat2 - lat1) * perLat;
+  const double dx = (lon2 - lon1) * perLon;
+  return std::sqrt(dx * dx + dy * dy);
+}
+
+QString formatDistance(double metres)
+{
+  if (metres < 1000.0)
+  {
+    return QString::number(metres, 'f', metres < 100.0 ? 2 : 1) + " m";
+  }
+  return QString::number(metres / 1000.0, 'f', 3) + " km";
+}
+
+QString formatArea(double squareMetres)
+{
+  const QChar squared(ushort(0x00B2));
+  if (squareMetres < 10000.0)
+  {
+    return QString::number(squareMetres, 'f', 1) + " m" + squared;
+  }
+  if (squareMetres < 1000000.0)
+  {
+    // Hectares: the unit a survey or spray area is normally quoted in.
+    return QString::number(squareMetres / 10000.0, 'f', 3) + " ha";
+  }
+  return QString::number(squareMetres / 1000000.0, 'f', 4) + " km" + squared;
+}
+
+// Text on a dark slab, matching the map's other overlays. `anchor` is the
+// top-left unless the chip would run off `bounds`, in which case it is
+// nudged back inside.
+void drawChip(QPainter& painter, const QPointF& anchor, const QString& text, const QRect& bounds, bool centred)
+{
+  const QFontMetrics fm(painter.font());
+  const int padX = 5;
+  const int padY = 3;
+  QRectF box(0, 0, fm.horizontalAdvance(text) + 2 * padX, fm.height() + 2 * padY);
+  box.moveTo(centred ? anchor.x() - box.width() / 2.0 : anchor.x(), anchor.y());
+  if (box.right() > bounds.right() - 2)
+  {
+    box.moveRight(bounds.right() - 2);
+  }
+  if (box.left() < bounds.left() + 2)
+  {
+    box.moveLeft(bounds.left() + 2);
+  }
+  if (box.bottom() > bounds.bottom() - 2)
+  {
+    box.moveBottom(bounds.bottom() - 2);
+  }
+  if (box.top() < bounds.top() + 2)
+  {
+    box.moveTop(bounds.top() + 2);
+  }
+
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(QColor(18, 20, 26, 210));
+  painter.drawRoundedRect(box, 4, 4);
+  painter.setPen(QColor(0xe6, 0xe9, 0xef));
+  painter.drawText(box, Qt::AlignCenter, text);
+}
+}  // namespace
+
+bool ULogMapWidget::screenToMap(const QPointF& screen, double* lat, double* lon) const
+{
+  if (!_hasCenter)
+  {
+    return false;
+  }
+  QPointF tile;
+  if (_viewMode == Tilted3D)
+  {
+    QPointF world;
+    if (!camera3D().groundAt(screen, &world))
+    {
+      return false;
+    }
+    // World Y is north; tile Y grows south.
+    tile = _centerTile + QPointF(world.x() / kTileSize, -world.y() / kTileSize);
+  }
+  else
+  {
+    const QPointF origin(width() / 2.0 - _centerTile.x() * kTileSize, height() / 2.0 - _centerTile.y() * kTileSize);
+    tile = QPointF((screen.x() - origin.x()) / kTileSize, (screen.y() - origin.y()) / kTileSize);
+  }
+  *lon = tileXToLon(tile.x(), _zoom);
+  *lat = tileYToLat(tile.y(), _zoom);
+  return std::isfinite(*lat) && std::isfinite(*lon);
+}
+
+bool ULogMapWidget::mapToScreen(double lat, double lon, QPointF* screen) const
+{
+  if (!_hasCenter)
+  {
+    return false;
+  }
+  const QPointF tile(lonToTileX(lon, _zoom), latToTileY(lat, _zoom));
+  if (_viewMode == Tilted3D)
+  {
+    const Camera3D camera = camera3D();
+    double depth = 0.0;
+    const QPointF projectedPoint = camera.project((tile.x() - _centerTile.x()) * kTileSize,
+                                                  (_centerTile.y() - tile.y()) * kTileSize, 0.0, &depth);
+    if (depth <= camera.distance * 0.05)
+    {
+      return false;  // behind the camera or over the horizon
+    }
+    *screen = projectedPoint;
+    return true;
+  }
+  const QPointF origin(width() / 2.0 - _centerTile.x() * kTileSize, height() / 2.0 - _centerTile.y() * kTileSize);
+  *screen = QPointF(origin.x() + tile.x() * kTileSize, origin.y() + tile.y() * kTileSize);
+  return true;
+}
+
+void ULogMapWidget::setMeasureMode(bool on)
+{
+  if (_measureMode == on)
+  {
+    return;
+  }
+  _measureMode = on;
+  if (!on)
+  {
+    // Leaving the tool takes the measurement with it; keeping a stale
+    // path on the map only gets in the way of reading the track.
+    _measurePoints.clear();
+    _measureFinished = false;
+    _measureCursorValid = false;
+    emit measurementChanged(QString());
     unsetCursor();
   }
+  else
+  {
+    setCursor(Qt::CrossCursor);
+  }
+  update();
+}
+
+void ULogMapWidget::clearMeasurement()
+{
+  if (_measurePoints.isEmpty())
+  {
+    return;
+  }
+  _measurePoints.clear();
+  _measureFinished = false;
+  emit measurementChanged(QString());
+  update();
+}
+
+void ULogMapWidget::addMeasurePoint(const QPointF& screen)
+{
+  double lat = 0.0;
+  double lon = 0.0;
+  if (!screenToMap(screen, &lat, &lon))
+  {
+    return;  // clicked past the horizon - there is no ground there
+  }
+  // Clicking after a measurement was finished starts the next one rather
+  // than growing the old one, which is what makes measuring several things
+  // in a row a click each instead of a trip back to the toolbar.
+  if (_measureFinished)
+  {
+    _measurePoints.clear();
+    _measureFinished = false;
+  }
+  _measurePoints.append(MeasurePoint{ lat, lon });
+  emit measurementChanged(measureSummary());
+  update();
+}
+
+void ULogMapWidget::undoMeasurePoint()
+{
+  if (_measurePoints.isEmpty())
+  {
+    return;
+  }
+  // Undoing into a finished measurement picks it back up where it was, so
+  // a double click that came one point too early is not a restart.
+  _measureFinished = false;
+  _measurePoints.removeLast();
+  emit measurementChanged(measureSummary());
+  update();
+}
+
+double ULogMapWidget::measuredDistance() const
+{
+  // The path as clicked, always open: two points measure the distance
+  // between them, and the closing edge an area implies is not part of the
+  // length anyone asked for.
+  double total = 0.0;
+  for (int i = 1; i < _measurePoints.size(); ++i)
+  {
+    total += groundDistanceMetres(_measurePoints[i - 1].lat, _measurePoints[i - 1].lon, _measurePoints[i].lat,
+                                  _measurePoints[i].lon);
+  }
+  return total;
+}
+
+double ULogMapWidget::measuredArea() const
+{
+  if (_measurePoints.size() < 3)
+  {
+    return 0.0;
+  }
+  // Shoelace on a local tangent plane through the centroid: over an area
+  // one flight can cover, the curvature the plane ignores is far below the
+  // precision anyone reads off it.
+  double latSum = 0.0;
+  double lonSum = 0.0;
+  for (const MeasurePoint& p : _measurePoints)
+  {
+    latSum += p.lat;
+    lonSum += p.lon;
+  }
+  const double lat0 = latSum / _measurePoints.size();
+  const double lon0 = lonSum / _measurePoints.size();
+  double perLat = 0.0;
+  double perLon = 0.0;
+  metresPerDegree(lat0, &perLat, &perLon);
+
+  double twiceArea = 0.0;
+  for (int i = 0; i < _measurePoints.size(); ++i)
+  {
+    const MeasurePoint& a = _measurePoints[i];
+    const MeasurePoint& b = _measurePoints[(i + 1) % _measurePoints.size()];
+    const double ax = (a.lon - lon0) * perLon;
+    const double ay = (a.lat - lat0) * perLat;
+    const double bx = (b.lon - lon0) * perLon;
+    const double by = (b.lat - lat0) * perLat;
+    twiceArea += ax * by - bx * ay;
+  }
+  return std::abs(twiceArea) / 2.0;
+}
+
+QString ULogMapWidget::measureSummary() const
+{
+  if (_measurePoints.size() < 2)
+  {
+    return QString();
+  }
+  QString summary = "Path " + formatDistance(measuredDistance());
+  if (_measurePoints.size() >= 3)
+  {
+    summary += "  |  Area " + formatArea(measuredArea());
+  }
+  return summary;
+}
+
+void ULogMapWidget::paintMeasure(QPainter& painter)
+{
+  if (_measurePoints.isEmpty())
+  {
+    return;
+  }
+
+  // Points that are not on screen-able ground (tilted view, past the
+  // horizon) drop out, and the legs touching them with them.
+  QVector<QPointF> screenPoints;
+  QVector<bool> valid;
+  screenPoints.reserve(_measurePoints.size());
+  valid.reserve(_measurePoints.size());
+  for (const MeasurePoint& p : _measurePoints)
+  {
+    QPointF s;
+    const bool ok = mapToScreen(p.lat, p.lon, &s);
+    screenPoints.append(s);
+    valid.append(ok);
+  }
+
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  const QColor accent(0x00, 0xe5, 0xff);
+
+  // The enclosed area, shaded, once there is one.
+  if (_measurePoints.size() >= 3)
+  {
+    QPolygonF ring;
+    bool allValid = true;
+    for (int i = 0; i < screenPoints.size(); ++i)
+    {
+      allValid = allValid && valid[i];
+      ring << screenPoints[i];
+    }
+    if (allValid)
+    {
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(QColor(0x00, 0xe5, 0xff, 45));
+      painter.drawPolygon(ring);
+    }
+  }
+
+  // Legs: a dark casing under a bright line, the same treatment the track
+  // gets, so they stay readable over both imagery and street tiles.
+  const int legs = _measurePoints.size() - 1;
+  for (int i = 0; i < legs; ++i)
+  {
+    const int j = i + 1;
+    if (!valid[i] || !valid[j])
+    {
+      continue;
+    }
+    painter.setPen(QPen(QColor(0, 0, 0, 160), 5.0, Qt::SolidLine, Qt::RoundCap));
+    painter.drawLine(screenPoints[i], screenPoints[j]);
+    painter.setPen(QPen(accent, 2.5, Qt::SolidLine, Qt::RoundCap));
+    painter.drawLine(screenPoints[i], screenPoints[j]);
+  }
+
+  // The edge that closes the ring an area is measured over is drawn thin
+  // and dashed: it says where the area comes from without pretending to be
+  // part of the path that was clicked.
+  if (_measurePoints.size() >= 3 && valid.first() && valid.last())
+  {
+    painter.setPen(QPen(QColor(0x00, 0xe5, 0xff, 150), 1.5, Qt::DashLine));
+    painter.drawLine(screenPoints.last(), screenPoints.first());
+  }
+
+  // The leg being aimed, from the last point to the cursor.
+  QPointF cursorPoint;
+  bool showCursorLeg = false;
+  double cursorLegMetres = 0.0;
+  if (_measureMode && _measureCursorValid && !_measureFinished && valid.last())
+  {
+    double lat = 0.0;
+    double lon = 0.0;
+    if (screenToMap(_measureCursor, &lat, &lon))
+    {
+      cursorPoint = _measureCursor;
+      showCursorLeg = true;
+      cursorLegMetres = groundDistanceMetres(_measurePoints.last().lat, _measurePoints.last().lon, lat, lon);
+      painter.setPen(QPen(QColor(0, 0, 0, 130), 4.0, Qt::DashLine));
+      painter.drawLine(screenPoints.last(), cursorPoint);
+      painter.setPen(QPen(accent, 1.5, Qt::DashLine));
+      painter.drawLine(screenPoints.last(), cursorPoint);
+    }
+  }
+
+  // Vertices.
+  for (int i = 0; i < screenPoints.size(); ++i)
+  {
+    if (!valid[i])
+    {
+      continue;
+    }
+    painter.setPen(QPen(Qt::black, 1.5));
+    painter.setBrush(i == 0 ? QColor(0x2e, 0xb8, 0x2e) : QColor(0xff, 0xff, 0xff));
+    painter.drawEllipse(screenPoints[i], 4.5, 4.5);
+  }
+
+  // Per-leg lengths at the leg midpoints, plus the aimed leg's length.
+  painter.setRenderHint(QPainter::Antialiasing, false);
+  const QRect bounds = rect();
+  const QFontMetrics fm(painter.font());
+  for (int i = 0; i < legs; ++i)
+  {
+    const int j = i + 1;
+    if (!valid[i] || !valid[j])
+    {
+      continue;
+    }
+    const double metres = groundDistanceMetres(_measurePoints[i].lat, _measurePoints[i].lon, _measurePoints[j].lat,
+                                               _measurePoints[j].lon);
+    const QPointF mid = (screenPoints[i] + screenPoints[j]) / 2.0;
+    drawChip(painter, QPointF(mid.x(), mid.y() - fm.height()), formatDistance(metres), bounds, /*centred=*/true);
+  }
+  if (showCursorLeg)
+  {
+    drawChip(painter, QPointF(cursorPoint.x() + 14, cursorPoint.y() + 10), formatDistance(cursorLegMetres), bounds,
+             /*centred=*/false);
+  }
+
+  // Totals, over the top-left corner where nothing else is drawn.
+  const QString summary = measureSummary();
+  if (!summary.isEmpty())
+  {
+    drawChip(painter, QPointF(bounds.left() + 8, bounds.top() + 8), summary, bounds, /*centred=*/false);
+  }
+  painter.restore();
 }

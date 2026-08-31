@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QPolygonF>
+#include <QString>
 #include <QVector>
 #include <algorithm>
 #include <cmath>
@@ -10,6 +11,61 @@
 // (plot_widget.h) and the ULog viewer's plot (ulog_plot_widget.h), so both
 // draw curves the same way PlotJuggler does and there is only one copy of
 // the logic.
+
+// Formats one sample value for a legend row or a cursor readout.
+//
+// The obvious QString::number(v, 'g', 6) quietly throws away digits that
+// matter: sensor_gps latitude/longitude are logged to 1e-7 degrees, and
+// six significant digits round 22.5432107 to 22.5432 - a ~12 m error in
+// what the readout claims the sample was. So: the shortest form that
+// reads back as the same number, up to 12 significant digits.
+//
+// Values that came from a float32 field (most ULog fields are) only have
+// to round-trip as a float, which keeps their binary representation error
+// out of the label - "0.1", not "0.100000001".
+inline QString plotFormatValue(double v)
+{
+  if (!std::isfinite(v))
+  {
+    return QString::number(v);
+  }
+  const bool fromFloat = static_cast<double>(static_cast<float>(v)) == v;
+  for (int precision = 6; precision < 12; ++precision)
+  {
+    const QString s = QString::number(v, 'g', precision);
+    if (fromFloat ? (s.toFloat() == static_cast<float>(v)) : (s.toDouble() == v))
+    {
+      return s;
+    }
+  }
+  return QString::number(v, 'g', 12);
+}
+
+// Formats an axis tick, given the spacing between ticks. Six significant
+// digits label neighbouring latitude ticks identically once zoomed in
+// (22.5432, 22.5432, 22.5432 ...); the digits actually needed are the ones
+// the step distinguishes, so derive the precision from the step instead of
+// fixing it.
+inline QString plotFormatTick(double v, double step)
+{
+  if (!std::isfinite(v) || !(step > 0.0) || !std::isfinite(step))
+  {
+    return QString::number(v, 'g', 6);
+  }
+  const int stepExp = static_cast<int>(std::floor(std::log10(step)));
+  // Ticks far from zero relative to the step (a latitude axis) need the
+  // extra significant digits; small ones stay short.
+  const int valueExp = (v == 0.0) ? 0 : static_cast<int>(std::floor(std::log10(std::abs(v))));
+  const int precision = std::min(15, std::max(1, valueExp - stepExp + 2));
+  QString s = QString::number(v, 'g', precision);
+  // 'g' trims to the shortest form, which can leave a rounded tick looking
+  // exact; that is fine, but strip a lone trailing "." if one survives.
+  if (s.endsWith('.'))
+  {
+    s.chop(1);
+  }
+  return s;
+}
 
 // "Nice" axis tick positions (1/2/5 x 10^n) covering [lo, hi].
 inline void plotNiceTicks(double lo, double hi, int maxTicks, QVector<double>& ticks)

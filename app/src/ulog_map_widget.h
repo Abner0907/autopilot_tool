@@ -91,11 +91,39 @@ public:
   void setAltitudeScale(double factor);
   double altitudeScale() const { return _altScale; }
 
+  // Measure tool. With it on, clicking the map lays out a path: every leg
+  // is labelled with its length and the running total is drawn beside the
+  // last point; from the third point on, the polygon those points enclose
+  // is shaded and labelled with its area. Dragging still pans - only a
+  // click that does not move adds a point.
+  //
+  //   double click            - finish; the result stays on the map and
+  //                             the next click starts a new measurement
+  //   right click / Backspace - undo the last point
+  //   Esc                     - clear it and leave the tool
+  void setMeasureMode(bool on);
+  bool measureMode() const { return _measureMode; }
+  void clearMeasurement();
+  bool hasMeasurement() const { return !_measurePoints.isEmpty(); }
+  // Path length in metres, and the enclosed area in square metres (zero
+  // with fewer than three points).
+  double measuredDistance() const;
+  double measuredArea() const;
+
   // Google serves WGS-84 tiles, AMap serves GCJ-02 ("Mars coordinates")
   // ones. PX4 logs WGS-84, so a track drawn straight onto AMap tiles sits
   // a few hundred metres off inside China unless it is shifted first.
   // Outside China GCJ-02 is defined to equal WGS-84 and this is a no-op.
   static void wgs84ToGcj02(double lat, double lon, double& outLat, double& outLon);
+
+signals:
+  // Emitted when the tool turns itself off (Esc), so a toolbar button
+  // following it can come back up.
+  void measureModeChanged(bool on);
+  // The measurement changed: a point added, undone, or cleared. Carries
+  // the same summary the map draws, or an empty string when there is
+  // nothing measured.
+  void measurementChanged(const QString& summary);
 
 protected:
   void paintEvent(QPaintEvent* event) override;
@@ -103,6 +131,9 @@ protected:
   void mousePressEvent(QMouseEvent* event) override;
   void mouseMoveEvent(QMouseEvent* event) override;
   void mouseReleaseEvent(QMouseEvent* event) override;
+  void mouseDoubleClickEvent(QMouseEvent* event) override;
+  void keyPressEvent(QKeyEvent* event) override;
+  void leaveEvent(QEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
 
 private slots:
@@ -189,6 +220,23 @@ private:
   void paintCompass(QPainter& painter);
   QRectF compassRect() const;
 
+  // Screen position to the map's own datum and back (that datum is GCJ-02
+  // on the AMap sources, WGS-84 everywhere else - see wgs84ToGcj02). Both
+  // fail for a point that is not on the visible ground, which in the
+  // tilted view means beyond the horizon or behind the camera.
+  bool screenToMap(const QPointF& screen, double* lat, double* lon) const;
+  bool mapToScreen(double lat, double lon, QPointF* screen) const;
+
+  // The measured path, its legs and (from three points) the polygon they
+  // enclose, drawn straight onto the widget - it changes with the cursor,
+  // so it does not belong in either cached layer.
+  void paintMeasure(QPainter& painter);
+  // Adds a point at a screen position; ignored when that position is not
+  // on the ground.
+  void addMeasurePoint(const QPointF& screen);
+  void undoMeasurePoint();
+  QString measureSummary() const;
+
   QString tileUrl(int x, int y, int zoom) const;
   QString tileKey(int x, int y, int zoom) const;
   // Notes that a tile is wanted this frame. Nothing is fetched here: the
@@ -217,7 +265,8 @@ private:
   struct CachedTile
   {
     QPixmap pixmap;
-    quint64 used = 0;  // LRU stamp; low-zoom tiles carry a large bonus
+    quint64 used = 0;   // LRU stamp; low-zoom tiles carry a large bonus
+    quint64 frame = 0;  // last ground frame that drew with this tile
   };
 
   // Why a tile is not being fetched, and when (if ever) to try again.
@@ -263,12 +312,19 @@ private:
 
   ViewKey currentViewKey() const;
 
+  // Refreshes a cache hit's LRU stamp and marks it as in use by the frame
+  // being drawn, which is what keeps eviction off the tiles on screen.
+  void touchTile(CachedTile& tile, int zoom) const;
+
   QNetworkAccessManager* _network;
   // Mutable so a cache hit can refresh the LRU stamp from const paint
   // helpers - eviction that ignores use is what threw away the tiles
   // still on screen.
   mutable QHash<QString, CachedTile> _tiles;
   mutable quint64 _tileClock = 0;
+  // Bumped once per ground-layer rebuild. Tiles carrying the current
+  // value are the ones that frame is drawing with, and are never evicted.
+  quint64 _tileFrame = 1;
   QSet<QString> _pending;
   // Tiles that failed. A 404 is permanent; a 403 (which is how the
   // providers say "slow down") or a dropped connection is retried with a
@@ -317,6 +373,25 @@ private:
   bool _vehicleVisible = false;
   int _vehicleIconSize = 30;  // wingtip-to-wingtip, in pixels
   bool _followVehicle = false;
+
+  // One clicked point, in the map's datum, so it stays on the ground it
+  // was put on through any zoom, pan, tilt or bearing.
+  struct MeasurePoint
+  {
+    double lat = 0.0;
+    double lon = 0.0;
+  };
+
+  bool _measureMode = false;
+  QVector<MeasurePoint> _measurePoints;
+  // Set by the double click that ends a measurement: the result stays on
+  // the map, but no more points are added to it and the leg that was
+  // following the cursor stops. The next click starts a fresh one.
+  bool _measureFinished = false;
+  // Where the next point would land, for the leg drawn from the last
+  // point to the cursor.
+  QPointF _measureCursor;
+  bool _measureCursorValid = false;
 
   bool _panning = false;
   QPoint _panStart;

@@ -10,7 +10,12 @@ constexpr size_t kMinSamplesForLod = 512;
 // the range accurate at the edges of the window.
 constexpr size_t kYRangeBudget = 2048;
 
-inline void merge(float& mn, float& mx, bool& any, float bmn, float bmx)
+// Accumulator and bucket types differ: the pyramid stores floats, but a
+// range is accumulated in double. A latitude is ~2e-6 degrees (20 cm) away
+// from its float, which is the whole span of a zoomed-in view - so
+// accumulating in float collapses the Y range there.
+template <typename T, typename U>
+inline void merge(T& mn, T& mx, bool& any, U bmn, U bmx)
 {
   if (std::isnan(bmn))
   {
@@ -24,8 +29,8 @@ inline void merge(float& mn, float& mx, bool& any, float bmn, float bmx)
   }
   else
   {
-    mn = std::min(mn, bmn);
-    mx = std::max(mx, bmx);
+    mn = std::min(mn, static_cast<T>(bmn));
+    mx = std::max(mx, static_cast<T>(bmx));
   }
 }
 }  // namespace
@@ -156,8 +161,8 @@ void ulogCurveYRange(const ULogCurveData& d, double xMin, double xMax, double& o
     return;
   }
 
-  float mn = 0.0f;
-  float mx = 0.0f;
+  double mn = 0.0;
+  double mx = 0.0;
   bool found = false;
 
   auto scanRaw = [&](size_t from, size_t to) {
@@ -166,7 +171,7 @@ void ulogCurveYRange(const ULogCurveData& d, double xMin, double xMax, double& o
       const double v = d.y[i];
       if (std::isfinite(v))
       {
-        merge(mn, mx, found, static_cast<float>(v), static_cast<float>(v));
+        merge(mn, mx, found, v, v);
       }
     }
   };
@@ -208,8 +213,9 @@ void ulogCurveYRange(const ULogCurveData& d, double xMin, double xMax, double& o
     return;
   }
   any = true;
-  // The pyramid stores floats, so widen by one ulp on each side rather
-  // than reporting a range that clips the sample it came from.
-  outMin = std::nextafter(static_cast<double>(mn), -std::numeric_limits<double>::infinity());
-  outMax = std::nextafter(static_cast<double>(mx), std::numeric_limits<double>::infinity());
+  // Values that came from the pyramid are floats, so widen by one ulp on
+  // each side rather than reporting a range that clips the sample it came
+  // from.
+  outMin = std::nextafter(mn, -std::numeric_limits<double>::infinity());
+  outMax = std::nextafter(mx, std::numeric_limits<double>::infinity());
 }

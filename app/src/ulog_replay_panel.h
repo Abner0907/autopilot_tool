@@ -82,6 +82,7 @@ private:
   QComboBox* _mapSourceCombo;
   QCheckBox* _followCheck;
   QCheckBox* _view3dCheck;
+  QPushButton* _measureButton;
   QLabel* _tiltLabel;
   QSlider* _tiltSlider;
   QLabel* _altScaleLabel;

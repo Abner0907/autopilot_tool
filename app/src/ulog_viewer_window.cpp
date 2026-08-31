@@ -404,11 +404,23 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   connect(fitTrackButton, &QPushButton::clicked, this, [this]() { _map->zoomToTrack(); });
   mapToolbar->addWidget(fitTrackButton);
 
+  auto* measureButton = new QPushButton("Measure", mapTab);
+  measureButton->setCheckable(true);
+  measureButton->setToolTip("Click the map to lay out a path: each leg is labelled with its length,\n"
+                            "and from three points on, the enclosed area is measured too.\n"
+                            "Double-click finishes it; the next click starts a new one.\n"
+                            "Right-click or Backspace undoes a point, Esc clears it.\n"
+                            "Dragging still pans the map.");
+  mapToolbar->addWidget(measureButton);
+
   _trackInfoLabel = new QLabel("No GPS track loaded.", mapTab);
   mapToolbar->addWidget(_trackInfoLabel, /*stretch=*/1);
   mapLayout->addLayout(mapToolbar);
 
   _map = new ULogMapWidget(mapTab);
+  connect(measureButton, &QPushButton::toggled, _map, &ULogMapWidget::setMeasureMode);
+  // Esc on the map turns the tool off; the button has to follow it back up.
+  connect(_map, &ULogMapWidget::measureModeChanged, measureButton, &QPushButton::setChecked);
   mapLayout->addWidget(_map, /*stretch=*/1);
   tabs->addTab(mapTab, "Trajectory");
 
