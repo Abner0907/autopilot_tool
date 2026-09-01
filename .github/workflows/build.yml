@@ -42,7 +42,10 @@ jobs:
       - name: Install Qt5 dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y qtbase5-dev qtbase5-dev-tools libqt5serialport5-dev
+          # libsdl2-dev is the joystick backend (vehicle_ui manual control).
+          # Without it CMake falls back to building SDL from source, which
+          # works but costs a couple of minutes per run.
+          sudo apt-get install -y qtbase5-dev qtbase5-dev-tools libqt5serialport5-dev libsdl2-dev
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DAUTOPILOT_TOOLS_VERSION=${{ needs.version.outputs.version }}

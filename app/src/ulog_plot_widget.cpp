@@ -162,6 +162,35 @@ QColor ULogPlotWidget::curveColor(const QString& name) const
   return QColor();
 }
 
+void ULogPlotWidget::setCurveHidden(const QString& name, bool hidden)
+{
+  for (Curve& c : _curves)
+  {
+    if (c.name == name && c.hidden != hidden)
+    {
+      c.hidden = hidden;
+      // The auto Y range follows what is on screen, so hiding the curve
+      // that was setting the scale should let the rest fill the plot.
+      _yDirty = true;
+      _layerDirty = true;
+      update();
+      return;
+    }
+  }
+}
+
+bool ULogPlotWidget::isCurveHidden(const QString& name) const
+{
+  for (const Curve& c : _curves)
+  {
+    if (c.name == name)
+    {
+      return c.hidden;
+    }
+  }
+  return false;
+}
+
 void ULogPlotWidget::removeCurve(const QString& name)
 {
   for (int i = 0; i < _curves.size(); ++i)
@@ -209,10 +238,26 @@ QRectF ULogPlotWidget::dataBounds() const
   double yMax = std::numeric_limits<double>::lowest();
   for (const Curve& c : _curves)
   {
+    if (c.hidden)
+    {
+      continue;  // fitting to a curve that is not drawn would look wrong
+    }
     xMin = std::min(xMin, c.data->xMin);
     xMax = std::max(xMax, c.data->xMax);
     yMin = std::min(yMin, c.data->yMin);
     yMax = std::max(yMax, c.data->yMax);
+  }
+  if (xMax <= xMin && yMax <= yMin)
+  {
+    // Every curve hidden: fall back to their full extent rather than the
+    // 0..1 placeholder, so unhiding one does not jump the view.
+    for (const Curve& c : _curves)
+    {
+      xMin = std::min(xMin, c.data->xMin);
+      xMax = std::max(xMax, c.data->xMax);
+      yMin = std::min(yMin, c.data->yMin);
+      yMax = std::max(yMax, c.data->yMax);
+    }
   }
   if (xMax <= xMin)
   {
@@ -274,6 +319,10 @@ void ULogPlotWidget::recomputeYRange()
   // every step of a pan and every wheel notch, for every curve.
   for (const Curve& c : _curves)
   {
+    if (c.hidden)
+    {
+      continue;
+    }
     double lo = 0.0;
     double hi = 0.0;
     bool found = false;
@@ -335,6 +384,16 @@ void ULogPlotWidget::setSelected(bool selected)
     _selected = selected;
     update();
   }
+}
+
+void ULogPlotWidget::setMaximized(bool maximized)
+{
+  if (_maximized == maximized)
+  {
+    return;
+  }
+  _maximized = maximized;
+  update();
 }
 
 void ULogPlotWidget::setValueTooltipEnabled(bool enabled)
@@ -597,7 +656,12 @@ void ULogPlotWidget::ensureStaticLayer(const QRectF& canvas)
   // of the image - see rasterizeBand().
   for (int index : bands)
   {
-    rasterizeBand(_layer, _curves[index].cachedPoly, _curves[index].color, canvas, dpr);
+    // The draw loop above never adds a hidden curve to `bands`, but this
+    // runs off indices collected earlier - so check rather than assume.
+    if (!_curves[index].hidden)
+    {
+      rasterizeBand(_layer, _curves[index].cachedPoly, _curves[index].color, canvas, dpr);
+    }
   }
   _layerDirty = false;
 }
@@ -842,6 +906,10 @@ void ULogPlotWidget::paintStaticLayer(QPainter& p, const QRectF& canvas, QVector
   for (int index = 0; index < _curves.size(); ++index)
   {
     Curve& c = _curves[index];
+    if (c.hidden)
+    {
+      continue;
+    }
     if (!c.cacheValid)
     {
       c.cacheDecimated = decimate(*c.data, canvas, c.cachedPoly);
@@ -1044,8 +1112,20 @@ void ULogPlotWidget::paintEvent(QPaintEvent*)
     const QFontMetrics metrics(p.font());
     const int y = static_cast<int>(canvas.bottom()) + tickBandHeight(metrics) + row * legendRowHeight(metrics) +
                   metrics.ascent();
-    p.setPen(QPen(c.color, 2));
+    // A hidden curve keeps its row so it can be brought back, but is
+    // drawn faded with a dashed swatch - it has to be obvious at a glance
+    // which signals are on the plot and which are only listed.
     const int swatch = y - metrics.ascent() / 2 + 1;
+    if (c.hidden)
+    {
+      QColor faded = c.color;
+      faded.setAlpha(90);
+      p.setPen(QPen(faded, 2, Qt::DotLine));
+    }
+    else
+    {
+      p.setPen(QPen(c.color, 2));
+    }
     p.drawLine(static_cast<int>(canvas.left()), swatch, static_cast<int>(canvas.left()) + 14, swatch);
 
     QString label = c.name;
@@ -1063,7 +1143,12 @@ void ULogPlotWidget::paintEvent(QPaintEvent*)
         label += "  =  " + plotFormatValue(d.y[idx]);
       }
     }
-    p.setPen(palette().color(QPalette::Text));
+    QColor textColour = palette().color(QPalette::Text);
+    if (c.hidden)
+    {
+      textColour.setAlpha(110);
+    }
+    p.setPen(textColour);
     p.drawText(static_cast<int>(canvas.left()) + 20, y, label);
     ++row;
   }
@@ -1101,6 +1186,12 @@ void ULogPlotWidget::drawValueTooltip(QPainter& p, const QRectF& canvas) const
   QVector<Row> rows;
   for (const Curve& c : _curves)
   {
+    // A hidden curve is not under the cursor, so it does not belong in
+    // the box that says what is.
+    if (c.hidden)
+    {
+      continue;
+    }
     const ULogCurveData& d = *c.data;
     if (d.x.empty())
     {
@@ -1342,12 +1433,28 @@ void ULogPlotWidget::mouseReleaseEvent(QMouseEvent* event)
   }
 }
 
-void ULogPlotWidget::mouseDoubleClickEvent(QMouseEvent*)
+void ULogPlotWidget::mouseDoubleClickEvent(QMouseEvent* event)
 {
   if (_curves.isEmpty())
   {
     return;
   }
+
+  // Double-clicking a curve - either its line on the canvas or its row in
+  // the legend - takes it off the plot and puts it back, so one signal can
+  // be pulled out of a crowded plot without losing it. Anywhere else keeps
+  // the old meaning: zoom to fit.
+  int index = legendRowAt(event->pos());
+  if (index < 0)
+  {
+    index = curveLineAt(event->pos());
+  }
+  if (index >= 0 && index < _curves.size())
+  {
+    setCurveHidden(_curves[index].name, !_curves[index].hidden);
+    return;
+  }
+
   _autoY = true;
   zoomToFit();
   emit viewXRangeChangedByUser(_xMin, _xMax);
@@ -1381,6 +1488,11 @@ void ULogPlotWidget::contextMenuEvent(QContextMenuEvent* event)
   autoY->setCheckable(true);
   autoY->setChecked(_autoY);
   menu.addSeparator();
+  // Filling the grid with one plot and going back again. With a single
+  // plot there is nothing to fill, so the entry is only useful once the
+  // grid has been split.
+  QAction* maximize = menu.addAction(_maximized ? "Restore Tiled Layout" : "Maximize This Plot");
+  menu.addSeparator();
   QAction* splitH = menu.addAction("Split Horizontally");
   QAction* splitV = menu.addAction("Split Vertically");
   menu.addSeparator();
@@ -1400,6 +1512,19 @@ void ULogPlotWidget::contextMenuEvent(QContextMenuEvent* event)
     colourActions.append(action);
   }
 
+  // Checkable, so the menu shows which curves are currently on the plot -
+  // the same state double-clicking a line toggles.
+  QMenu* showMenu = menu.addMenu("Show Curve");
+  showMenu->setEnabled(!_curves.isEmpty());
+  QVector<QAction*> showActions;
+  for (const Curve& c : _curves)
+  {
+    QAction* action = showMenu->addAction(c.name);
+    action->setCheckable(true);
+    action->setChecked(!c.hidden);
+    showActions.append(action);
+  }
+
   QMenu* removeMenu = menu.addMenu("Remove Curve");
   removeMenu->setEnabled(!_curves.isEmpty());
   QVector<QAction*> removeActions;
@@ -1414,6 +1539,13 @@ void ULogPlotWidget::contextMenuEvent(QContextMenuEvent* event)
   QAction* chosen = menu.exec(event->globalPos());
   if (!chosen)
   {
+    return;
+  }
+
+  const int showIdx = showActions.indexOf(chosen);
+  if (showIdx >= 0 && showIdx < _curves.size())
+  {
+    setCurveHidden(_curves[showIdx].name, !_curves[showIdx].hidden);
     return;
   }
 
@@ -1432,6 +1564,12 @@ void ULogPlotWidget::contextMenuEvent(QContextMenuEvent* event)
     {
       setCurveTransform(dialog.selectedCurve(), dialog.spec());
     }
+    return;
+  }
+
+  if (chosen == maximize)
+  {
+    emit maximizeRequested();
     return;
   }
 
@@ -1488,6 +1626,66 @@ void ULogPlotWidget::pickCurveColor(const QString& name)
   const QColor chosen = QColorDialog::getColor(current.isValid() ? current : Qt::white, this,
                                                 QString("Colour for %1").arg(name));
   setCurveColor(name, chosen);
+}
+
+// Which drawn curve, if any, passes within a few pixels of `pos`.
+//
+// Hit-tested against the cached polylines - what is actually on screen -
+// so a decimated curve is picked where its zigzag is drawn rather than
+// where its raw samples would have been.
+int ULogPlotWidget::curveLineAt(const QPoint& pos) const
+{
+  // Generous enough to hit a 1 px line without having to be exact, tight
+  // enough that two curves a few pixels apart stay separable.
+  constexpr double kTolerance = 5.0;
+  const QPointF point(pos);
+
+  int best = -1;
+  double bestDistance = kTolerance;
+
+  // Backwards, so the curve drawn last (on top) wins where lines overlap.
+  for (int i = _curves.size() - 1; i >= 0; --i)
+  {
+    const Curve& c = _curves[i];
+    // Only what is drawn can be clicked; a hidden curve is brought back
+    // from its legend row instead.
+    if (c.hidden || !c.cacheValid || c.cachedPoly.size() < 2)
+    {
+      continue;
+    }
+
+    for (int k = 0; k + 1 < c.cachedPoly.size(); ++k)
+    {
+      const QPointF a = c.cachedPoly[k];
+      const QPointF b = c.cachedPoly[k + 1];
+      const QPointF ab = b - a;
+      const double lengthSq = ab.x() * ab.x() + ab.y() * ab.y();
+
+      // Distance from the point to this segment, clamped to its ends so a
+      // gap between segments cannot report a false hit.
+      double distance = 0.0;
+      if (lengthSq < 1e-9)
+      {
+        distance = std::hypot(point.x() - a.x(), point.y() - a.y());
+      }
+      else
+      {
+        const QPointF ap = point - a;
+        double u = (ap.x() * ab.x() + ap.y() * ab.y()) / lengthSq;
+        u = std::max(0.0, std::min(1.0, u));
+        const QPointF closest = a + ab * u;
+        distance = std::hypot(point.x() - closest.x(), point.y() - closest.y());
+      }
+
+      if (distance < bestDistance)
+      {
+        bestDistance = distance;
+        best = i;
+        break;  // this curve is already close enough; try the next one
+      }
+    }
+  }
+  return best;
 }
 
 // Which legend row, if any, a point below the canvas falls on.

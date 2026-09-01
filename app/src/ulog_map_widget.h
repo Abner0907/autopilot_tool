@@ -22,6 +22,19 @@ struct ULogGpsFix
   double timeSec = 0.0;  // seconds since the log started
 };
 
+// One mission waypoint as the map draws it: a position in WGS-84 and the
+// label to put in its marker (its number, normally).
+struct ULogMapMissionPoint
+{
+  double lat = 0.0;
+  double lon = 0.0;
+  // Height above home, in metres. The tilted view lifts the marker to it,
+  // as it does the vehicle - a plan drawn flat on the ground says nothing
+  // about whether it clears anything.
+  double altMeters = 0.0;
+  QString label;
+};
+
 // Slippy-map view of a flight's GPS track, drawn over XYZ raster tiles
 // fetched on demand (Google or AMap/Gaode, selectable) - the same tile
 // sources mavftp_gui.py offers in its map view.
@@ -55,7 +68,11 @@ public:
 
   explicit ULogMapWidget(QWidget* parent = nullptr);
 
-  void setTrack(const QVector<ULogGpsFix>& track);
+  // `refit` frames the whole track, which is what opening a log wants.
+  // A live track that grows as the vehicle flies must pass false: refitting
+  // on every new fix re-zooms the map out from under whoever is looking at
+  // it, and undoes every zoom and pan as soon as the vehicle moves.
+  void setTrack(const QVector<ULogGpsFix>& track, bool refit = true);
   void clearTrack();
   bool hasTrack() const { return !_track.isEmpty(); }
 
@@ -124,6 +141,25 @@ public:
   bool pointInfoMode() const { return _pointInfoMode; }
   void clearPickedPoint();
 
+  // Mission overlay: the waypoints are drawn in order, joined by a dashed
+  // line, each in a numbered marker. Positions are WGS-84, like the track.
+  void setMissionPoints(const QVector<ULogMapMissionPoint>& points);
+  // With this on, clicking the map asks for a waypoint there rather than
+  // measuring or reading out a coordinate (missionPointRequested).
+  void setMissionEditMode(bool on);
+  bool missionEditMode() const { return _missionEditMode; }
+  // Marks one waypoint as the one being edited.
+  void setHighlightedMissionPoint(int index);
+
+  // Area tool: clicking lays out the corners of a polygon - the ground a
+  // survey covers, or a structure's footprint. It is drawn shaded and
+  // handed to whoever asked for it; the map does not know what it is for.
+  void setAreaEditMode(bool on);
+  bool areaEditMode() const { return _areaEditMode; }
+  void clearArea();
+  // Corners in WGS-84, in the order they were clicked.
+  QVector<ULogMapMissionPoint> areaPoints() const { return _areaPoints; }
+
   // Google serves WGS-84 tiles, AMap serves GCJ-02 ("Mars coordinates")
   // ones. PX4 logs WGS-84, so a track drawn straight onto AMap tiles sits
   // a few hundred metres off inside China unless it is shifted first.
@@ -132,6 +168,9 @@ public:
   // The way back, for turning a position picked off AMap tiles into the
   // datum the log (and every other tool) speaks.
   static void gcj02ToWgs84(double lat, double lon, double& outLat, double& outLon);
+
+
+
 
 signals:
   // Emitted when the tool turns itself off (Esc), so a toolbar button
@@ -144,6 +183,16 @@ signals:
 
   // Same idea for the coordinate readout.
   void pointInfoModeChanged(bool on);
+  void missionEditModeChanged(bool on);
+  // A click while the mission tool is on, in WGS-84. The window decides
+  // what to make of it - this widget draws waypoints, it does not own them.
+  void missionPointRequested(double lat, double lon);
+  // A marker was dragged to a new place, in WGS-84.
+  void missionPointMoved(int index, double lat, double lon);
+  void areaEditModeChanged(bool on);
+  // A corner was added or removed; the area is areaPoints().
+  void areaChanged();
+
   // A point was picked, in WGS-84. Hosts use it to show the coordinates
   // outside the map as well - the panel's summary line, a status bar.
   void pointPicked(double lat, double lon);
@@ -249,11 +298,20 @@ private:
   // tilted view means beyond the horizon or behind the camera.
   bool screenToMap(const QPointF& screen, double* lat, double* lon) const;
   bool mapToScreen(double lat, double lon, QPointF* screen) const;
+  // The same, for a point at an altitude: `screen` is where it appears in
+  // the air and `ground` where its shadow falls. In the flat view the two
+  // are the same point.
+  bool mapToScreenAtAltitude(double lat, double lon, double altMeters, QPointF* screen, QPointF* ground) const;
 
   // The measured path, its legs and (from three points) the polygon they
   // enclose, drawn straight onto the widget - it changes with the cursor,
   // so it does not belong in either cached layer.
   void paintMeasure(QPainter& painter);
+
+  void paintMission(QPainter& painter);
+  void paintArea(QPainter& painter);
+  // Index of the mission marker under a screen position, or -1.
+  int missionPointAt(const QPointF& screen) const;
 
   // The picked point's pin and its coordinate box.
   void paintPickedPoint(QPainter& painter);
@@ -411,6 +469,17 @@ private:
     double lat = 0.0;
     double lon = 0.0;
   };
+
+  bool _missionEditMode = false;
+  QVector<ULogMapMissionPoint> _missionPoints;
+  // Marker being dragged, or -1. Dragging one moves that waypoint rather
+  // than the map, which is how a plan is adjusted in QGC.
+  int _draggedMissionPoint = -1;
+  bool _areaEditMode = false;
+  QVector<ULogMapMissionPoint> _areaPoints;
+  // Which one is selected in the plan, drawn larger so the table and the
+  // map agree on what is being worked on.
+  int _highlightedMissionPoint = -1;
 
   bool _pointInfoMode = false;
   bool _hasPickedPoint = false;

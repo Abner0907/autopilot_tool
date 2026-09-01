@@ -112,6 +112,75 @@ public:
   double yaw() const { return _yaw; }
   bool hasAttitude() const { return _hasAttitude; }
 
+  // Latest position from GLOBAL_POSITION_INT - the estimator's fused
+  // position, in degrees and metres. hasGlobalPosition() stays false while
+  // the estimate is still 0/0, which is what a vehicle without a fix
+  // reports.
+  double latitude() const { return _latitude; }
+  double longitude() const { return _longitude; }
+  double altitudeAmsl() const { return _altitudeAmsl; }
+  double altitudeRelative() const { return _altitudeRelative; }
+  double headingDeg() const { return _headingDeg; }
+  bool hasGlobalPosition() const { return _hasGlobalPosition; }
+
+  // The vehicle's home position (HOME_POSITION), which is the datum every
+  // "relative" altitude is relative to. Without it an AMSL altitude and a
+  // relative one cannot be told apart, let alone converted.
+  double homeLatitude() const { return _homeLatitude; }
+  double homeLongitude() const { return _homeLongitude; }
+  double homeAltitudeAmsl() const { return _homeAltitudeAmsl; }
+  bool hasHomePosition() const { return _hasHomePosition; }
+
+  // Latest VFR_HUD figures: ground speed (m/s), climb rate (m/s) and the
+  // autopilot's own throttle percentage.
+  double groundSpeed() const { return _groundSpeed; }
+  double climbRate() const { return _climbRate; }
+  double throttlePercent() const { return _throttlePercent; }
+  bool hasVfrHud() const { return _hasVfrHud; }
+
+  // What the vehicle's HEARTBEAT last said about itself: whether it is
+  // armed, and the mode it is in (custom_mode is firmware-specific - see
+  // mavlinkFlightModeName() in flight_modes.h to name it).
+  bool armed() const { return _armed; }
+  quint8 baseMode() const { return _baseMode; }
+  quint32 customMode() const { return _customMode; }
+  quint8 autopilotType() const { return _autopilotType; }
+  quint8 vehicleType() const { return _vehicleType; }
+  quint8 systemStatus() const { return _systemStatus; }
+  bool hasVehicleState() const { return _hasVehicleState; }
+
+  // Asks the vehicle for a flight mode. `customMode` is firmware-specific:
+  // PX4 packs main mode into bits 16-23 and sub mode into 24-31, which is
+  // the same value its heartbeat reports.
+  //
+  // How it goes on the wire depends on the autopilot, as it does in QGC:
+  // ArduPilot gets MAV_CMD_DO_SET_MODE (which it acknowledges), PX4 gets
+  // the SET_MODE message (it does not accept the command from a GCS).
+  void setFlightMode(quint32 customMode);
+
+  // MAV_CMD_COMPONENT_ARM_DISARM. `force` sends the spec's 21196 magic
+  // number, which skips the vehicle's arming checks - only for a caller
+  // that has asked for exactly that.
+  void armDisarm(bool arm, bool force = false);
+
+  // Sends an already-packed message to the link. Callers that speak a
+  // protocol of their own (MissionManager) build their own messages; this
+  // is the one way out onto the wire, so they do not each need a copy of
+  // the pack-and-emit dance.
+  void sendMavlinkMessage(mavlink_message_t& message);
+
+  // Who this station is on the wire, and who it is talking to. Only
+  // meaningful for the target once hasVehicle() is true.
+  static constexpr quint8 ownSystemId() { return kOwnSystemId; }
+  static constexpr quint8 ownComponentId() { return kOwnComponentId; }
+  quint8 targetSystem() const { return _targetSystem; }
+  quint8 targetComponent() const { return _targetComponent; }
+
+  // MANUAL_CONTROL: stick positions as the vehicle's own RC would give
+  // them. x is pitch, y roll, z throttle and r yaw, each -1000..1000
+  // (throttle usually 0..1000), matching what QGC's Joystick sends.
+  void sendManualControl(int x, int y, int z, int r, quint16 buttons);
+
   // Custom firmware version ("major.minor.patch") from AUTOPILOT_VERSION's
   // flight_custom_version[2]/[1]/[0] - matching
   // InitialConnectStateMachine's PX4 handling and AirframeComponentSummary
@@ -147,6 +216,10 @@ public:
   void requestLogList();
   void requestLogEnd();
   void requestLogData(quint16 logId, quint32 offset, quint32 count);
+  // LOG_ERASE: deletes every log on the vehicle's storage. There is no
+  // reply and no undo - see LogDownloadWindow::onEraseAllClicked(), which
+  // is the only caller and does the confirming.
+  void eraseAllLogs();
 
   // Sends a raw MAVLink FTP (FILE_TRANSFER_PROTOCOL) operation, matching
   // pymavlink's MAVFTP.__send in mavftp_gui.py/mavftp.py: opPayload is the
@@ -164,6 +237,15 @@ signals:
   void batteryStatusUpdated();
   void escStatusUpdated();
   void attitudeUpdated();
+  void globalPositionUpdated();
+  void vfrHudUpdated();
+  void homePositionUpdated();
+  // Armed state or flight mode changed (and once on discovery).
+  void vehicleStateChanged();
+  // The vehicle's answer to a command it was sent: `command` is a MAV_CMD
+  // and `result` a MAV_RESULT. Without this a refused arm or mode change
+  // looks exactly like one that was never sent.
+  void commandAckReceived(quint16 command, quint8 result);
   void firmwareVersionReceived(const QString& version);
 
   // Emitted for each fully-reassembled STATUSTEXT (chunks joined per
@@ -229,6 +311,10 @@ private:
   void handleSerialControl(const mavlink_message_t& msg);
   void completeChunkedStatusText(quint8 compId);
   void handleHeartbeat(const mavlink_message_t& msg);
+  void handleGlobalPosition(const mavlink_message_t& msg);
+  void handleVfrHud(const mavlink_message_t& msg);
+  void handleCommandAck(const mavlink_message_t& msg);
+  void handleHomePosition(const mavlink_message_t& msg);
   void handleParamValue(const mavlink_message_t& msg);
   void handleLogEntry(const mavlink_message_t& msg);
   void handleLogData(const mavlink_message_t& msg);
@@ -267,6 +353,31 @@ private:
   double _pitch = 0.0;
   double _yaw = 0.0;
   bool _hasAttitude = false;
+
+  double _latitude = 0.0;
+  double _longitude = 0.0;
+  double _altitudeAmsl = 0.0;
+  double _altitudeRelative = 0.0;
+  double _headingDeg = 0.0;
+  bool _hasGlobalPosition = false;
+
+  double _groundSpeed = 0.0;
+  double _climbRate = 0.0;
+  double _throttlePercent = 0.0;
+  bool _hasVfrHud = false;
+
+  double _homeLatitude = 0.0;
+  double _homeLongitude = 0.0;
+  double _homeAltitudeAmsl = 0.0;
+  bool _hasHomePosition = false;
+
+  bool _armed = false;
+  quint8 _baseMode = 0;
+  quint32 _customMode = 0;
+  quint8 _autopilotType = 0;
+  quint8 _vehicleType = 0;
+  quint8 _systemStatus = 0;
+  bool _hasVehicleState = false;
 
   QString _firmwareVersion;
   bool _hasFirmwareVersion = false;

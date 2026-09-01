@@ -93,6 +93,8 @@ set(AUTOPILOT_TOOLS_SOURCES
     app/src/log_download_window.cpp
     app/src/log_download_window.h
     app/src/log_source.h
+    app/src/log_csv_export.cpp
+    app/src/log_csv_export.h
     app/src/ulog_parser.cpp
     app/src/ulog_parser.h
     app/src/dataflash_parser.cpp
@@ -153,6 +155,18 @@ set(AUTOPILOT_TOOLS_SOURCES
     app/src/esc_file_transfer_panel.h
     app/src/advanced_window.cpp
     app/src/advanced_window.h
+    app/src/vehicle_ui_window.cpp
+    app/src/vehicle_ui_window.h
+    app/src/joystick.cpp
+    app/src/joystick.h
+    app/src/mission_manager.cpp
+    app/src/mission_manager.h
+    app/src/mission_patterns.cpp
+    app/src/mission_patterns.h
+    app/src/mission_plan_file.cpp
+    app/src/mission_plan_file.h
+    app/src/mission_plan_panel.cpp
+    app/src/mission_plan_panel.h
     app/src/mavlink_link.h
     app/src/serial_link.cpp
     app/src/serial_link.h
@@ -162,6 +176,10 @@ set(AUTOPILOT_TOOLS_SOURCES
     app/src/tcp_link.h
     app/src/tlog_parser.cpp
     app/src/tlog_parser.h
+    app/src/aes256.cpp
+    app/src/aes256.h
+    app/src/ulog_decrypt.cpp
+    app/src/ulog_decrypt.h
     app/src/mavlink_fields.h
     app/src/mavlink_receiver.cpp
     app/src/mavlink_receiver.h
@@ -280,5 +298,91 @@ target_link_libraries(Autopilot_Tools PRIVATE
     Qt${QT_VERSION_MAJOR}::Network
     Qt${QT_VERSION_MAJOR}::SerialPort
 )
+
+# Joystick support (vehicle_ui's manual control), through SDL2 as
+# QGroundControl does it.
+#
+# A system SDL2 is used when there is one; otherwise it is fetched and
+# built from source, statically, the way QGC pulls SDL in through CPM (see
+# its src/Utilities/SDL/CMakeLists.txt). Relying on a system package alone
+# is what left the Windows CI build without joystick support: the runners
+# have no SDL, find_package quietly failed, and the feature compiled out
+# of the released binary while local Linux builds worked.
+#
+# -DAUTOPILOT_TOOLS_FETCH_SDL=OFF for a build that must not reach the
+# network; the app still builds and says why the joystick panel is empty.
+#
+# Android is left out on purpose. SDL's Android backend is not a plain
+# library: SDL_android.c is always compiled and reaches into the video
+# backend (Android_Window, Android_SendResize) and the platform's sensor
+# and looper APIs, so a joystick-only, video-less static build does not
+# link at all - which is what broke the Android CI job. Building it whole
+# would then need SDL's own Java glue (SDLActivity) inside the APK, an
+# activity this app does not have and does not want. A phone running this
+# app has no USB joystick plugged into it either, so there is nothing to
+# gain from carrying that.
+option(AUTOPILOT_TOOLS_FETCH_SDL "Download and build SDL2 when the system has none" ON)
+
+set(AUTOPILOT_TOOLS_SDL_TARGET "")
+
+if(ANDROID)
+    message(STATUS "SDL2: skipped on Android (see the note in CMakeLists.txt)")
+else()
+find_package(SDL2 QUIET)
+
+if(SDL2_FOUND)
+    message(STATUS "SDL2: using the system package")
+    # SDL2's own config exports either a target or the old-style variables,
+    # depending on how the platform packages it.
+    if(TARGET SDL2::SDL2)
+        set(AUTOPILOT_TOOLS_SDL_TARGET SDL2::SDL2)
+    else()
+        target_include_directories(Autopilot_Tools PRIVATE ${SDL2_INCLUDE_DIRS})
+        target_link_libraries(Autopilot_Tools PRIVATE ${SDL2_LIBRARIES})
+        set(AUTOPILOT_TOOLS_SDL_TARGET "system-variables")
+    endif()
+elseif(AUTOPILOT_TOOLS_FETCH_SDL)
+    message(STATUS "SDL2: not installed, building it from source")
+    include(FetchContent)
+    # Only what a joystick needs is built - no audio, video, or renderer -
+    # which keeps this to a fraction of a full SDL build.
+    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+    set(SDL_STATIC ON CACHE BOOL "" FORCE)
+    set(SDL_STATIC_PIC ON CACHE BOOL "" FORCE)
+    set(SDL_TEST OFF CACHE BOOL "" FORCE)
+    # SDL's own spelling: without this its install rules join ours and the
+    # package ends up carrying SDL headers and a static library.
+    set(SDL2_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
+    set(SDL2_DISABLE_UNINSTALL ON CACHE BOOL "" FORCE)
+    set(SDL_AUDIO OFF CACHE BOOL "" FORCE)
+    set(SDL_VIDEO OFF CACHE BOOL "" FORCE)
+    set(SDL_RENDER OFF CACHE BOOL "" FORCE)
+    set(SDL_JOYSTICK ON CACHE BOOL "" FORCE)
+    set(SDL_HAPTIC ON CACHE BOOL "" FORCE)  # joystick support does not build without it
+    set(SDL_HIDAPI ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        SDL2
+        GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
+        GIT_TAG release-2.30.9
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(SDL2)
+    if(TARGET SDL2-static)
+        set(AUTOPILOT_TOOLS_SDL_TARGET SDL2-static)
+    endif()
+endif()
+endif()  # NOT ANDROID
+
+if(AUTOPILOT_TOOLS_SDL_TARGET)
+    target_compile_definitions(Autopilot_Tools PRIVATE AUTOPILOT_TOOLS_HAS_SDL)
+    if(NOT AUTOPILOT_TOOLS_SDL_TARGET STREQUAL "system-variables")
+        target_link_libraries(Autopilot_Tools PRIVATE ${AUTOPILOT_TOOLS_SDL_TARGET})
+    endif()
+    message(STATUS "Joystick support: enabled")
+elseif(ANDROID)
+    message(STATUS "Joystick support: disabled (Android)")
+else()
+    message(STATUS "Joystick support: DISABLED - no SDL2 and fetching is off")
+endif()
 
 install(TARGETS Autopilot_Tools DESTINATION bin)

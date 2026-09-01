@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QWidget>
+#include <QList>
 #include <QVector>
 #include <QJsonObject>
 #include <functional>
@@ -32,6 +33,13 @@ public:
 
   QVector<ULogPlotWidget*> plots() const { return _plots; }
 
+  // Fills the grid with one plot, hiding the tiling, and puts it back.
+  // Toggling on a second plot moves the maximization to that one.
+  void toggleMaximize(ULogPlotWidget* plot);
+  void restoreFromMaximized();
+  bool isMaximized() const { return _maximizedPlot != nullptr; }
+  ULogPlotWidget* maximizedPlot() const { return _maximizedPlot; }
+
   void clearAllCurves();
   void zoomAllToFit();
 
@@ -61,6 +69,8 @@ private:
   ULogPlotWidget* createPlot();
   void registerPlot(ULogPlotWidget* plot);
   void splitPlot(ULogPlotWidget* plot, Qt::Orientation orientation);
+  // Divides a splitter's extent evenly between its panes.
+  static void equalizeSplitter(QSplitter* splitter);
   void closePlot(ULogPlotWidget* plot);
   void setActivePlot(ULogPlotWidget* plot);
   void broadcastXRange(ULogPlotWidget* source, double xMin, double xMax);
@@ -68,6 +78,14 @@ private:
 
   QWidget* _root = nullptr;  // either a ULogPlotWidget or a QSplitter
   QVector<ULogPlotWidget*> _plots;
+  // The plot currently filling the grid, and where to put it back: its
+  // splitter, its index in it, and that splitter's sizes. Null when the
+  // grid is showing its normal tiling.
+  ULogPlotWidget* _maximizedPlot = nullptr;
+  QSplitter* _maximizedParent = nullptr;
+  int _maximizedIndex = -1;
+  QList<int> _maximizedParentSizes;
+
   ULogPlotWidget* _activePlot = nullptr;
 
   // Guards against the X-sync signal chain re-entering itself when a

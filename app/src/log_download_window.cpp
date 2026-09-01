@@ -9,6 +9,9 @@
 #include <QPushButton>
 #include <QLabel>
 #include <QFileDialog>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QDateTime>
 #include <QTimer>
@@ -57,6 +60,21 @@ LogDownloadWindow::LogDownloadWindow(MavlinkReceiver* receiver, QWidget* parent)
   buttonRow->addWidget(_cancelButton);
 
   buttonRow->addStretch();
+
+  // Erasing wipes the vehicle's whole log storage and cannot be undone, so
+  // it sits apart from the others, is coloured for it, and is the only
+  // control here that asks before acting.
+  _eraseButton = new QPushButton("Erase All Logs", this);
+  _eraseButton->setEnabled(_receiver->hasVehicle());
+  _eraseButton->setStyleSheet("QPushButton { background-color: #c62828; color: #ffffff; font-weight: bold; }"
+                              "QPushButton:hover { background-color: #d63b3b; }"
+                              "QPushButton:pressed { background-color: #a32020; }"
+                              "QPushButton:disabled { background-color: #6b4141; color: #c8bcbc; }");
+  _eraseButton->setToolTip("Delete every log on the vehicle's SD card. This cannot be undone -\n"
+                           "download anything you want to keep first.");
+  connect(_eraseButton, &QPushButton::clicked, this, &LogDownloadWindow::onEraseAllClicked);
+  buttonRow->addWidget(_eraseButton);
+
   layout->addLayout(buttonRow);
 
   _statusLabel = new QLabel("Click Refresh to list logs.", this);
@@ -78,6 +96,7 @@ LogDownloadWindow::LogDownloadWindow(MavlinkReceiver* receiver, QWidget* parent)
   connect(_receiver, &MavlinkReceiver::vehicleDiscovered, this, [this]() {
     _refreshButton->setEnabled(true);
     _downloadButton->setEnabled(true);
+    _eraseButton->setEnabled(true);
   });
 
   auto* tickTimer = new QTimer(this);
@@ -494,4 +513,69 @@ void LogDownloadWindow::finishCurrentDownload(bool success)
 void LogDownloadWindow::onCancelClicked()
 {
   _cancelRequested = true;
+}
+
+void LogDownloadWindow::onEraseAllClicked()
+{
+  if (_hasActiveDownload)
+  {
+    QMessageBox::information(this, "Download in progress",
+                             "Wait for the download to finish (or cancel it) before erasing the logs.");
+    return;
+  }
+
+  // Typed rather than clicked: a plain Yes/No box is the kind of dialog
+  // that gets dismissed without being read, and what is behind this one -
+  // every flight the vehicle has recorded - does not come back.
+  //
+  // Built by hand rather than through QInputDialog::getText() so the
+  // warning can carry the same red the button does, and so OK stays
+  // disabled until the word is actually typed.
+  const int logCount = _entries.size();
+  const QString what = logCount > 0 ? QString("all %1 logs listed here").arg(logCount) : QString("every log");
+
+  QDialog dialog(this);
+  dialog.setWindowTitle("Erase All Logs");
+  auto* dialogLayout = new QVBoxLayout(&dialog);
+
+  auto* warning = new QLabel(&dialog);
+  warning->setTextFormat(Qt::RichText);
+  warning->setText(QString("This deletes %1 from the vehicle's SD card.<br><br>"
+                           "<span style=\"color:#c62828; font-weight:bold;\">The logs are gone for good</span> - "
+                           "there is no undo, and the vehicle keeps no copy.<br>"
+                           "Anything you still want should be downloaded first.<br><br>"
+                           "Type <span style=\"color:#c62828; font-weight:bold;\">yes</span> to confirm:")
+                       .arg(what));
+  dialogLayout->addWidget(warning);
+
+  auto* confirmEdit = new QLineEdit(&dialog);
+  dialogLayout->addWidget(confirmEdit);
+
+  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+  buttons->button(QDialogButtonBox::Ok)->setText("Erase");
+  buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
+  connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+  connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  connect(confirmEdit, &QLineEdit::textChanged, buttons, [buttons](const QString& text) {
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(text.trimmed().compare("yes", Qt::CaseInsensitive) == 0);
+  });
+  dialogLayout->addWidget(buttons);
+
+  if (dialog.exec() != QDialog::Accepted ||
+      confirmEdit->text().trimmed().compare("yes", Qt::CaseInsensitive) != 0)
+  {
+    _statusLabel->setText("Erase cancelled - nothing was deleted.");
+    return;
+  }
+
+  // LOG_ERASE is not acknowledged, so the list is simply asked for again:
+  // an empty list is what confirms the erase went through. Erasing a full
+  // card takes the vehicle a moment, hence the delay before refreshing.
+  _receiver->eraseAllLogs();
+  _statusLabel->setText("Erase requested - waiting for the vehicle, then refreshing the list...");
+  _eraseButton->setEnabled(false);
+  QTimer::singleShot(3000, this, [this]() {
+    _eraseButton->setEnabled(_receiver->hasVehicle());
+    onRefreshClicked();
+  });
 }

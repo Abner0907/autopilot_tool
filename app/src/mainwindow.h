@@ -19,7 +19,7 @@
 #include "ulog_viewer_window.h"
 #include "firmware_upgrade_window.h"
 #include "esc_file_transfer_panel.h"
-#include "advanced_window.h"
+#include "vehicle_ui_window.h"
 
 class QLabel;
 
@@ -64,8 +64,10 @@ private:
   FirmwareUpgradeWindow* _firmwareUpgradeWindow = nullptr;
 
   // Hidden until unlocked by ten consecutive clicks on the attitude
-  // indicator - see onAttitudeIndicatorClicked().
-  AdvancedWindow* _advancedWindow = nullptr;
+  // indicator - see onAttitudeIndicatorClicked(). It can arm and fly a
+  // vehicle, which is why it is not on the toolbar; the Advanced window
+  // opens from inside it.
+  VehicleUiWindow* _vehicleUiWindow = nullptr;
   int _attitudeClickCount = 0;
   QElapsedTimer _lastAttitudeClick;
 };

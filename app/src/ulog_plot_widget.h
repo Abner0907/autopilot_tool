@@ -92,6 +92,13 @@ public:
   // overrides one, and the choice is kept in the saved layout.
   void setCurveColor(const QString& name, const QColor& color);
   QColor curveColor(const QString& name) const;
+
+  // Showing and hiding a curve without removing it: double-clicking its
+  // line (or its legend row) toggles this, so one signal can be taken out
+  // of a crowded plot and put back without losing its colour, its filter
+  // or its place in a saved layout.
+  void setCurveHidden(const QString& name, bool hidden);
+  bool isCurveHidden(const QString& name) const;
   void clearCurves();
   bool hasCurve(const QString& name) const;
   int curveCount() const { return _curves.size(); }
@@ -118,6 +125,12 @@ public:
 
   void setSelected(bool selected);
 
+  // Set by the grid when this plot is the one filling it. The plot itself
+  // does not resize anything - it only needs to know so its context menu
+  // offers the way back, and so the state is visible on the plot.
+  void setMaximized(bool maximized);
+  bool isMaximized() const { return _maximized; }
+
   // Floating readout beside the cursor listing every curve's name and its
   // value at the hovered time. On by default; the checkbox in the plot
   // toolbar turns it off. New plots (from a split or a restored layout)
@@ -134,6 +147,9 @@ signals:
   void trackerMovedByUser(double t);
   void splitRequested(Qt::Orientation orientation);
   void closeRequested();
+  // "Fill the grid with me", or "put me back" when already filling it.
+  // The grid owns the tiling, so it does the work.
+  void maximizeRequested();
   void selected();
   // The window owns the parsed data, so it resolves these names to curve
   // data and calls addCurve().
@@ -164,6 +180,10 @@ private:
     std::shared_ptr<const ULogCurveData> data;
     std::shared_ptr<const ULogCurveData> sourceData;
     ULogTransformSpec transform;  // type == None when unfiltered
+    // Hidden curves keep their place in the legend (dimmed, so they can be
+    // brought back) but are not drawn, not auto-scaled to, and not listed
+    // in the hover readout - see setCurveHidden().
+    bool hidden = false;
 
     // Decimation result for the current view, reused across repaints.
     // Moving the time tracker repaints every plot on every mouse move, so
@@ -230,6 +250,10 @@ private:
   // click on the curve's legend row.
   void pickCurveColor(const QString& name);
   int legendRowAt(const QPoint& pos) const;
+  // Index of the visible curve whose drawn line passes within a few
+  // pixels of `pos`, or -1. Hit-tests the cached polylines, so it is what
+  // is on screen that gets picked rather than what the data says.
+  int curveLineAt(const QPoint& pos) const;
   // Draws the floating name/value box beside the cursor - see
   // setValueTooltipEnabled().
   void drawValueTooltip(QPainter& painter, const QRectF& canvas) const;
@@ -265,6 +289,7 @@ private:
   static bool s_valueTooltipDefault;
 
   bool _selected = false;
+  bool _maximized = false;
   CurveStyle _style = Lines;
   bool _isXY = false;
 

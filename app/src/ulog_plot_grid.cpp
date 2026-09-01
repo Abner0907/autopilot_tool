@@ -36,6 +36,7 @@ void ULogPlotGrid::registerPlot(ULogPlotWidget* plot)
   connect(plot, &ULogPlotWidget::splitRequested, this,
           [this, plot](Qt::Orientation o) { splitPlot(plot, o); });
   connect(plot, &ULogPlotWidget::closeRequested, this, [this, plot]() { closePlot(plot); });
+  connect(plot, &ULogPlotWidget::maximizeRequested, this, [this, plot]() { toggleMaximize(plot); });
   connect(plot, &ULogPlotWidget::selected, this, [this, plot]() { setActivePlot(plot); });
   connect(plot, &ULogPlotWidget::curvesDropped, this,
           [this, plot](const QStringList& names) { emit curvesDropped(plot, names); });
@@ -96,6 +97,120 @@ void ULogPlotGrid::broadcastTracker(ULogPlotWidget* source, double t)
   _syncing = false;
 }
 
+// Filling the grid with one plot, and putting it back.
+//
+// The tile tree is not rebuilt: the plot is lifted out of its splitter
+// into the grid's own layout and the whole tree is hidden behind it, so
+// every other plot keeps its curves, its view and its place. Where it came
+// from is remembered here rather than searched for on the way back, since
+// by then it is no longer in the tree to be found.
+void ULogPlotGrid::toggleMaximize(ULogPlotWidget* plot)
+{
+  if (!plot)
+  {
+    return;
+  }
+  if (_maximizedPlot == plot)
+  {
+    restoreFromMaximized();
+    return;
+  }
+  // Maximizing a second plot puts the first one back first, so there is
+  // only ever one thing lifted out of the tree.
+  if (_maximizedPlot)
+  {
+    restoreFromMaximized();
+  }
+
+  auto* parent = qobject_cast<QSplitter*>(plot->parentWidget());
+  if (!parent || !_root)
+  {
+    return;  // a lone plot already fills the grid
+  }
+
+  _maximizedParent = parent;
+  _maximizedIndex = parent->indexOf(plot);
+  _maximizedParentSizes = parent->sizes();
+  _maximizedPlot = plot;
+
+  layout()->removeWidget(_root);
+  _root->hide();
+  // addWidget() reparents the plot out of its splitter; going through
+  // setParent(nullptr) first would flash it as a top-level window.
+  layout()->addWidget(plot);
+  plot->show();
+  plot->setMaximized(true);
+
+  setActivePlot(plot);
+}
+
+void ULogPlotGrid::restoreFromMaximized()
+{
+  if (!_maximizedPlot)
+  {
+    return;
+  }
+
+  ULogPlotWidget* plot = _maximizedPlot;
+  QSplitter* parent = _maximizedParent;
+  const int index = _maximizedIndex;
+  const QList<int> sizes = _maximizedParentSizes;
+
+  // Cleared first: closePlot() and the like consult this, and they can be
+  // reached from the calls below.
+  _maximizedPlot = nullptr;
+  _maximizedParent = nullptr;
+  _maximizedIndex = -1;
+  _maximizedParentSizes.clear();
+
+  plot->setMaximized(false);
+  layout()->removeWidget(plot);
+
+  if (parent)
+  {
+    parent->insertWidget(index, plot);  // reparents back into the tiling
+    parent->setSizes(sizes);
+  }
+  else if (!_root)
+  {
+    // Its splitter is gone (the layout was replaced while maximized), so
+    // the plot is all there is left to show.
+    _root = plot;
+  }
+
+  if (_root)
+  {
+    layout()->addWidget(_root);
+    _root->show();
+  }
+  plot->show();
+}
+
+// Gives every pane of a splitter the same share of it.
+//
+// QSplitter keeps ratios rather than absolute sizes, so equal numbers are
+// enough; the actual extent is only used to pick numbers big enough that
+// per-pane minimum sizes do not distort them. Before the first layout the
+// splitter has no size yet, hence the fallback.
+void ULogPlotGrid::equalizeSplitter(QSplitter* splitter)
+{
+  const int count = splitter->count();
+  if (count <= 0)
+  {
+    return;
+  }
+  const int extent = (splitter->orientation() == Qt::Horizontal) ? splitter->width() : splitter->height();
+  const int share = (extent > count) ? extent / count : 1000;
+
+  QList<int> sizes;
+  sizes.reserve(count);
+  for (int i = 0; i < count; ++i)
+  {
+    sizes.append(share);
+  }
+  splitter->setSizes(sizes);
+}
+
 void ULogPlotGrid::splitPlot(ULogPlotWidget* plot, Qt::Orientation orientation)
 {
   auto* newPlot = createPlot();
@@ -103,6 +218,24 @@ void ULogPlotGrid::splitPlot(ULogPlotWidget* plot, Qt::Orientation orientation)
   // momentarily desynchronize the shared X axis.
   newPlot->setViewXRange(plot->viewXMin(), plot->viewXMax());
 
+  auto* parentSplitter = qobject_cast<QSplitter*>(plot->parentWidget());
+
+  // Splitting the same way as the row (or column) the plot already sits
+  // in adds a sibling to it rather than nesting a splitter inside its
+  // slot. Nesting is what made every further split halve one pane instead
+  // of resharing the row: three plots came out 1/2, 1/4, 1/4 rather than
+  // thirds. As siblings they divide the row evenly however many there
+  // are.
+  if (parentSplitter && parentSplitter->orientation() == orientation)
+  {
+    parentSplitter->insertWidget(parentSplitter->indexOf(plot) + 1, newPlot);
+    equalizeSplitter(parentSplitter);
+    setActivePlot(newPlot);
+    return;
+  }
+
+  // Splitting across the grain still nests: a column inside a row is the
+  // only way to express it.
   auto* splitter = new QSplitter(orientation, this);
   splitter->setChildrenCollapsible(false);
 
@@ -117,9 +250,6 @@ void ULogPlotGrid::splitPlot(ULogPlotWidget* plot, Qt::Orientation orientation)
   }
   else
   {
-    // Otherwise the plot sits inside some splitter - swap it in place for
-    // a new splitter holding it plus the new plot.
-    auto* parentSplitter = qobject_cast<QSplitter*>(plot->parentWidget());
     if (!parentSplitter)
     {
       delete splitter;
@@ -127,6 +257,8 @@ void ULogPlotGrid::splitPlot(ULogPlotWidget* plot, Qt::Orientation orientation)
       return;
     }
     const int index = parentSplitter->indexOf(plot);
+    // The parent's own proportions are restored afterwards: only the slot
+    // being split changes, so the other panes of that row keep their size.
     const QList<int> sizes = parentSplitter->sizes();
 
     splitter->addWidget(plot);  // reparents out of parentSplitter
@@ -135,10 +267,7 @@ void ULogPlotGrid::splitPlot(ULogPlotWidget* plot, Qt::Orientation orientation)
     parentSplitter->setSizes(sizes);
   }
 
-  // Even halves.
-  const int total = (orientation == Qt::Horizontal) ? splitter->width() : splitter->height();
-  splitter->setSizes({ total / 2, total / 2 });
-
+  equalizeSplitter(splitter);
   setActivePlot(newPlot);
 }
 
@@ -281,6 +410,11 @@ QJsonObject ULogPlotGrid::nodeToJson(QWidget* node) const
       QJsonObject c;
       c["name"] = name;
       c["color"] = plot->curveColor(name).name();
+      // Only written when true, so an ordinary layout file is unchanged.
+      if (plot->isCurveHidden(name))
+      {
+        c["hidden"] = true;
+      }
       const ULogTransformSpec spec = plot->curveTransform(name);
       if (spec.type != ULogTransformSpec::None)
       {
@@ -423,6 +557,10 @@ QWidget* ULogPlotGrid::nodeFromJson(const QJsonObject& obj, const CurveResolver&
         if (c.contains("color"))
         {
           plot->setCurveColor(name, QColor(c["color"].toString()));
+        }
+        if (c["hidden"].toBool())
+        {
+          plot->setCurveHidden(name, true);
         }
         if (c.contains("filter"))
         {

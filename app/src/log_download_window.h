@@ -36,6 +36,10 @@ private slots:
   void onRefreshClicked();
   void onDownloadClicked();
   void onCancelClicked();
+  // Deletes every log on the vehicle's SD card (LOG_ERASE), after a
+  // confirmation the user has to type "yes" into rather than click
+  // through.
+  void onEraseAllClicked();
   void onLogEntryReceived(quint16 logId, quint32 size, quint32 timeUtc, quint16 numLogs, quint16 lastLogNum);
   void onLogDataReceived(quint16 logId, quint32 offset, const QByteArray& data);
   void onTick();
@@ -80,6 +84,7 @@ private:
   QPushButton* _refreshButton;
   QPushButton* _downloadButton;
   QPushButton* _cancelButton;
+  QPushButton* _eraseButton;
   QLabel* _statusLabel;
 
   QMap<quint16, LogEntry> _entries;

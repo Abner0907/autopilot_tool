@@ -331,14 +331,17 @@ void MainWindow::onAttitudeIndicatorClicked()
   }
   _attitudeClickCount = 0;
 
-  if (!_advancedWindow)
+  // The gesture opens the live flight view; the Advanced window (raw
+  // PARAM_SET) hangs off that one rather than opening alongside it, since
+  // it is a tool used while flying rather than a second place to start.
+  if (!_vehicleUiWindow)
   {
-    _advancedWindow = new AdvancedWindow(_receiver, this);
-    _advancedWindow->setAttribute(Qt::WA_DeleteOnClose, false);
+    _vehicleUiWindow = new VehicleUiWindow(_receiver, this);
+    _vehicleUiWindow->setAttribute(Qt::WA_DeleteOnClose, false);
   }
-  _advancedWindow->show();
-  _advancedWindow->raise();
-  _advancedWindow->activateWindow();
+  _vehicleUiWindow->show();
+  _vehicleUiWindow->raise();
+  _vehicleUiWindow->activateWindow();
 }
 
 void MainWindow::onConnectClicked()

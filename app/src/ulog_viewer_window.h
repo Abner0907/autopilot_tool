@@ -12,6 +12,7 @@ class QVBoxLayout;
 
 #include "dataflash_parser.h"
 #include "tlog_parser.h"
+#include "log_csv_export.h"
 #include "log_source.h"
 #include "ulog_parser.h"
 #include "ulog_replay_track.h"
@@ -85,6 +86,8 @@ private slots:
   // Turns the timeseries selected in the tree into one derived curve
   // holding their Euclidean norm.
   void onPlotNormClicked();
+  // Adds the sum of the selected timeseries as one curve.
+  void onPlotSumClicked();
   // Opens the three selected timeseries as one rotatable 3D plot.
   void onPlot3DClicked();
   // Turns the two selected timeseries into one derived atan2(y, x) curve.
@@ -94,6 +97,7 @@ private slots:
   void onMapSourceChanged(int index);
   void onParamSearchChanged(const QString& text);
   void onExportParamsClicked();
+  void onExportCsvClicked();
   void onExportReportClicked();
   void onExportWordClicked();
 
@@ -104,6 +108,10 @@ protected:
 
 private:
   void loadFile(const QString& path);
+  // Turns an encrypted .ulg back into a plain one, asking for the key the
+  // firmware was built with unless one that fits is already known. Returns
+  // an empty array when the user cancels or the file cannot be read.
+  QByteArray decryptLogFile(const QByteArray& fileBytes, const QString& path);
   void populateCurveTree();
   void populateInfo();
   void populateParameters();
@@ -115,6 +123,10 @@ private:
   // Runs the analysis framework over the loaded log and shows the report.
   void populateAnalysis();
   void applyLogFilter(const QString& text);
+  // Topics (and fields within them) currently picked in the curve tree.
+  // A selected topic row means the whole topic; selected field rows mean
+  // just those signals, plus their topic's timestamps.
+  logcsv::Selection selectedTopicsForCsv() const;
   // The plot layout - tabs, tiling, curves, styles - as JSON. Used by the
   // Save/Load Layout buttons and to carry the layout across a file load,
   // since curve names are resolved against whatever log is open.
@@ -142,16 +154,29 @@ private:
   // layout by name, and curveData() rebuilds it from its sources when
   // that layout is applied to another log.
   static QString makeDerivedName(const QString& function, const QStringList& sources);
+  // How buildCombinedCurve() folds its sources together at each instant.
+  enum class Combine
+  {
+    Sum,   // a + b + c, for splitting a total between contributors
+    Norm,  // sqrt(a^2 + b^2 + ...)
+  };
   // The source curve names, or an empty list if `name` is not a curve of
   // that function.
   static QStringList derivedSources(const QString& function, const QString& name);
   static bool isDerivedCurve(const QString& name);
-  std::shared_ptr<const ULogCurveData> buildNormCurve(const QStringList& sources);
+  // One curve from several, combined sample by sample. Sum and norm differ only
+  // in how they fold, so they share the timebase and nearest-in-time
+  // sampling rather than each carrying a copy of it.
+  std::shared_ptr<const ULogCurveData> buildCombinedCurve(const QStringList& sources, Combine combine);
   // sources are [y, x] - the order atan2 is written in.
   std::shared_ptr<const ULogCurveData> buildAtan2Curve(const QStringList& sources, bool degrees);
   // Adds a derived curve to the tree under "computed", so it can be
   // dragged onto other plots like a logged one.
   void addComputedCurveItem(const QString& curveName);
+  // Shared body of the Sum and Norm buttons: validate what is selected,
+  // build the derived curve, and put it in the tree and on the plot.
+  // `what` names the operation in the messages ("Sum", "Norm").
+  void addFoldedCurveFromSelection(const QString& function, const QString& what, const QString& help);
   // Puts the derived curves back in the tree of a newly opened log,
   // recomputed from its data. Without this, a norm survives only where it
   // happens to sit on a plot, and disappears from the list it was added
@@ -180,6 +205,7 @@ private:
 
   QPushButton* _openButton;
   QLabel* _fileLabel;
+  QPushButton* _exportCsvButton;
 
   QLineEdit* _curveSearch;
   ULogCurveTree* _curveTree;
@@ -250,6 +276,14 @@ private:
   // Which of the three it was, for the messages that have to name the
   // format ("Failed to parse ... file").
   QString _sourceFormat = "ULog";
+  // Full path of the open log. The label only holds the file name, and
+  // the CSV export needs the folder it came from and its base name.
+  QString _loadedPath;
+  // The vehicle_drone that has already been accepted, so a session that
+  // opens several encrypted logs asks once.
+  QByteArray _vehicleDrone;
+  // Whether the file just opened was encrypted on disk.
+  bool _fileWasEncrypted = false;
   std::vector<char> _fileBytes;
 
   // All topics share this origin so plots of different topics line up on

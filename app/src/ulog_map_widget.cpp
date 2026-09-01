@@ -301,7 +301,7 @@ void ULogMapWidget::rebuildProjectedTrack()
   _projectedValid = true;
 }
 
-void ULogMapWidget::setTrack(const QVector<ULogGpsFix>& track)
+void ULogMapWidget::setTrack(const QVector<ULogGpsFix>& track, bool refit)
 {
   _track = track;
   _projectedValid = false;
@@ -322,7 +322,9 @@ void ULogMapWidget::setTrack(const QVector<ULogGpsFix>& track)
     }
   }
 
-  if (!_track.isEmpty())
+  // Without a centre there is nothing on screen at all, so the first
+  // track always frames itself even when the caller did not ask.
+  if (!_track.isEmpty() && (refit || !_hasCenter))
   {
     zoomToTrack();
   }
@@ -750,6 +752,8 @@ void ULogMapWidget::paintEvent(QPaintEvent*)
 
   paintOffscreenHint(painter);
   paintCompass(painter);
+  paintArea(painter);
+  paintMission(painter);
   paintMeasure(painter);
   paintPickedPoint(painter);
 
@@ -1866,6 +1870,21 @@ void ULogMapWidget::mousePressEvent(QMouseEvent* event)
     return;
   }
 
+  // A press on a mission marker drags that waypoint, whether or not the
+  // "add waypoint" tool is on - a plan on screen is meant to be adjusted,
+  // and needing a mode for it is the kind of thing that reads as the
+  // markers being stuck. Anywhere else still pans.
+  if (event->button() == Qt::LeftButton && !_missionPoints.isEmpty() && _hasCenter)
+  {
+    const int index = missionPointAt(QPointF(event->pos()));
+    if (index >= 0)
+    {
+      _draggedMissionPoint = index;
+      setCursor(Qt::ClosedHandCursor);
+      return;
+    }
+  }
+
   if (event->button() == Qt::LeftButton && _hasCenter)
   {
     _panning = true;
@@ -1905,14 +1924,20 @@ void ULogMapWidget::mouseMoveEvent(QMouseEvent* event)
     }
   }
 
-  if (!_panning && !_orbiting)
+  if (!_panning && !_orbiting && _draggedMissionPoint < 0)
   {
     // Signpost the compass as something you can click.
     if (_viewMode == Tilted3D && compassRect().contains(event->pos()))
     {
       setCursor(Qt::PointingHandCursor);
     }
-    else if (_measureMode)
+    // Same for a waypoint marker: an open hand is what says "this can be
+    // picked up", and without it dragging is not discoverable at all.
+    else if (!_missionPoints.isEmpty() && missionPointAt(QPointF(event->pos())) >= 0)
+    {
+      setCursor(Qt::OpenHandCursor);
+    }
+    else if (_measureMode || _pointInfoMode || _missionEditMode || _areaEditMode)
     {
       setCursor(Qt::CrossCursor);
     }
@@ -1920,6 +1945,27 @@ void ULogMapWidget::mouseMoveEvent(QMouseEvent* event)
     {
       unsetCursor();
     }
+  }
+
+  if (_draggedMissionPoint >= 0)
+  {
+    double lat = 0.0;
+    double lon = 0.0;
+    if (screenToMap(QPointF(event->pos()), &lat, &lon))
+    {
+      _missionPoints[_draggedMissionPoint].lat = lat;
+      _missionPoints[_draggedMissionPoint].lon = lon;
+      if (sourceUsesGcj02())
+      {
+        double wgsLat = lat;
+        double wgsLon = lon;
+        gcj02ToWgs84(lat, lon, wgsLat, wgsLon);
+        _missionPoints[_draggedMissionPoint].lat = wgsLat;
+        _missionPoints[_draggedMissionPoint].lon = wgsLon;
+      }
+      update();
+    }
+    return;
   }
 
   if (_orbiting)
@@ -1963,11 +2009,29 @@ void ULogMapWidget::mouseReleaseEvent(QMouseEvent* event)
   // the measure tool share the left button with panning.
   constexpr int kClickSlop = 4;
 
+  if (event->button() == Qt::LeftButton && _draggedMissionPoint >= 0)
+  {
+    const int index = _draggedMissionPoint;
+    _draggedMissionPoint = -1;
+    // Back to whatever the active tool wants, rather than assuming one is
+    // on - a drag can now start with no tool at all.
+    if (_measureMode || _pointInfoMode || _missionEditMode || _areaEditMode)
+    {
+      setCursor(Qt::CrossCursor);
+    }
+    else
+    {
+      unsetCursor();
+    }
+    emit missionPointMoved(index, _missionPoints[index].lat, _missionPoints[index].lon);
+    return;
+  }
+
   if (event->button() == Qt::LeftButton && _panning)
   {
     _panning = false;
     const bool click = (event->pos() - _panStart).manhattanLength() <= kClickSlop;
-    if (_measureMode || _pointInfoMode)
+    if (_measureMode || _pointInfoMode || _missionEditMode || _areaEditMode)
     {
       setCursor(Qt::CrossCursor);
     }
@@ -1982,6 +2046,43 @@ void ULogMapWidget::mouseReleaseEvent(QMouseEvent* event)
     else if (click && _pointInfoMode)
     {
       pickPointAt(QPointF(event->pos()));
+    }
+    else if (click && _areaEditMode)
+    {
+      double lat = 0.0;
+      double lon = 0.0;
+      if (screenToMap(QPointF(event->pos()), &lat, &lon))
+      {
+        if (sourceUsesGcj02())
+        {
+          double wgsLat = lat;
+          double wgsLon = lon;
+          gcj02ToWgs84(lat, lon, wgsLat, wgsLon);
+          lat = wgsLat;
+          lon = wgsLon;
+        }
+        _areaPoints.append(ULogMapMissionPoint{ lat, lon, 0.0, QString() });
+        emit areaChanged();
+        update();
+      }
+    }
+    else if (click && _missionEditMode)
+    {
+      double lat = 0.0;
+      double lon = 0.0;
+      if (screenToMap(QPointF(event->pos()), &lat, &lon))
+      {
+        // Handed over in WGS-84, whatever datum the tiles are in.
+        if (sourceUsesGcj02())
+        {
+          double wgsLat = lat;
+          double wgsLon = lon;
+          gcj02ToWgs84(lat, lon, wgsLat, wgsLon);
+          lat = wgsLat;
+          lon = wgsLon;
+        }
+        emit missionPointRequested(lat, lon);
+      }
     }
   }
   else if (event->button() == Qt::RightButton)
@@ -1999,6 +2100,14 @@ void ULogMapWidget::mouseReleaseEvent(QMouseEvent* event)
     else if (click && _pointInfoMode)
     {
       clearPickedPoint();
+    }
+    else if (click && _areaEditMode && !_areaPoints.isEmpty())
+    {
+      // Right click takes the last corner back off, as it undoes a
+      // measure point.
+      _areaPoints.removeLast();
+      emit areaChanged();
+      update();
     }
   }
 }
@@ -2075,6 +2184,18 @@ void ULogMapWidget::keyPressEvent(QKeyEvent* event)
   {
     setPointInfoMode(false);
     emit pointInfoModeChanged(false);
+    return;
+  }
+  if (_missionEditMode && event->key() == Qt::Key_Escape)
+  {
+    setMissionEditMode(false);
+    emit missionEditModeChanged(false);
+    return;
+  }
+  if (_areaEditMode && event->key() == Qt::Key_Escape)
+  {
+    setAreaEditMode(false);
+    emit areaEditModeChanged(false);
     return;
   }
   QWidget::keyPressEvent(event);
@@ -2231,6 +2352,37 @@ bool ULogMapWidget::mapToScreen(double lat, double lon, QPointF* screen) const
   }
   const QPointF origin(width() / 2.0 - _centerTile.x() * kTileSize, height() / 2.0 - _centerTile.y() * kTileSize);
   *screen = QPointF(origin.x() + tile.x() * kTileSize, origin.y() + tile.y() * kTileSize);
+  return true;
+}
+
+bool ULogMapWidget::mapToScreenAtAltitude(double lat, double lon, double altMeters, QPointF* screen,
+                                          QPointF* ground) const
+{
+  if (!mapToScreen(lat, lon, ground))
+  {
+    return false;
+  }
+  if (_viewMode != Tilted3D)
+  {
+    *screen = *ground;
+    return true;
+  }
+
+  // Same lift the replay marker gets: metres to pixels at this latitude,
+  // times the exaggeration, measured from the view's ground datum.
+  const QPointF tile(lonToTileX(lon, _zoom), latToTileY(lat, _zoom));
+  const Camera3D camera = camera3D();
+  const double x = (tile.x() - _centerTile.x()) * kTileSize;
+  const double y = (_centerTile.y() - tile.y()) * kTileSize;
+  const double z = std::max(0.0, altMeters - _altMin) * metresToPixels(lat) * _altScale;
+
+  double depth = 0.0;
+  const QPointF air = camera.project(x, y, z, &depth);
+  if (depth <= camera.distance * 0.05)
+  {
+    return false;
+  }
+  *screen = air;
   return true;
 }
 
@@ -2679,5 +2831,270 @@ void ULogMapWidget::paintPickedPoint(QPainter& painter)
     text += "  (copied)";
   }
   drawChip(painter, QPointF(screen.x() + 14, screen.y() + 12), text, rect(), /*centred=*/false);
+  painter.restore();
+}
+
+// ---------------------------------------------------------------------
+// Mission overlay
+// ---------------------------------------------------------------------
+
+void ULogMapWidget::setMissionPoints(const QVector<ULogMapMissionPoint>& points)
+{
+  _missionPoints = points;
+  update();
+}
+
+void ULogMapWidget::setMissionEditMode(bool on)
+{
+  if (_missionEditMode == on)
+  {
+    return;
+  }
+  _missionEditMode = on;
+  if (on)
+  {
+    // Only one tool can own the left click.
+    if (_measureMode)
+    {
+      setMeasureMode(false);
+      emit measureModeChanged(false);
+    }
+    if (_pointInfoMode)
+    {
+      setPointInfoMode(false);
+      emit pointInfoModeChanged(false);
+    }
+    setCursor(Qt::CrossCursor);
+  }
+  else
+  {
+    unsetCursor();
+  }
+  update();
+}
+
+void ULogMapWidget::setHighlightedMissionPoint(int index)
+{
+  if (_highlightedMissionPoint == index)
+  {
+    return;
+  }
+  _highlightedMissionPoint = index;
+  update();
+}
+
+int ULogMapWidget::missionPointAt(const QPointF& screen) const
+{
+  // Nearest marker within its own radius, searched backwards so the last
+  // drawn (topmost) wins where two overlap.
+  constexpr double kHitRadius = 12.0;
+  for (int i = _missionPoints.size() - 1; i >= 0; --i)
+  {
+    double lat = _missionPoints[i].lat;
+    double lon = _missionPoints[i].lon;
+    if (sourceUsesGcj02())
+    {
+      wgs84ToGcj02(_missionPoints[i].lat, _missionPoints[i].lon, lat, lon);
+    }
+    QPointF markerScreen;
+    QPointF markerGround;
+    if (!mapToScreenAtAltitude(lat, lon, _missionPoints[i].altMeters, &markerScreen, &markerGround))
+    {
+      continue;
+    }
+    const QPointF delta = markerScreen - screen;
+    if (std::hypot(delta.x(), delta.y()) <= kHitRadius)
+    {
+      return i;
+    }
+  }
+  return -1;
+}
+
+void ULogMapWidget::setAreaEditMode(bool on)
+{
+  if (_areaEditMode == on)
+  {
+    return;
+  }
+  _areaEditMode = on;
+  if (on)
+  {
+    // One tool owns the left click at a time.
+    if (_measureMode)
+    {
+      setMeasureMode(false);
+      emit measureModeChanged(false);
+    }
+    if (_pointInfoMode)
+    {
+      setPointInfoMode(false);
+      emit pointInfoModeChanged(false);
+    }
+    if (_missionEditMode)
+    {
+      setMissionEditMode(false);
+      emit missionEditModeChanged(false);
+    }
+    setCursor(Qt::CrossCursor);
+  }
+  else
+  {
+    unsetCursor();
+  }
+  update();
+}
+
+void ULogMapWidget::clearArea()
+{
+  if (_areaPoints.isEmpty())
+  {
+    return;
+  }
+  _areaPoints.clear();
+  emit areaChanged();
+  update();
+}
+
+void ULogMapWidget::paintArea(QPainter& painter)
+{
+  if (_areaPoints.isEmpty())
+  {
+    return;
+  }
+
+  QPolygonF ring;
+  QVector<QPointF> corners;
+  for (const ULogMapMissionPoint& point : _areaPoints)
+  {
+    double lat = point.lat;
+    double lon = point.lon;
+    if (sourceUsesGcj02())
+    {
+      wgs84ToGcj02(point.lat, point.lon, lat, lon);
+    }
+    QPointF screen;
+    if (!mapToScreen(lat, lon, &screen))
+    {
+      continue;
+    }
+    ring << screen;
+    corners.append(screen);
+  }
+  if (corners.isEmpty())
+  {
+    return;
+  }
+
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  const QColor accent(0x26, 0xc6, 0xda);  // teal, distinct from track and plan
+  if (ring.size() >= 3)
+  {
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(0x26, 0xc6, 0xda, 40));
+    painter.drawPolygon(ring);
+  }
+  painter.setPen(QPen(accent, 2.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+  painter.setBrush(Qt::NoBrush);
+  if (ring.size() >= 2)
+  {
+    painter.drawPolygon(ring);
+  }
+  for (const QPointF& corner : corners)
+  {
+    painter.setPen(QPen(Qt::black, 1.5));
+    painter.setBrush(accent);
+    painter.drawEllipse(corner, 5.0, 5.0);
+  }
+  painter.restore();
+}
+
+void ULogMapWidget::paintMission(QPainter& painter)
+{
+  if (_missionPoints.isEmpty())
+  {
+    return;
+  }
+
+  // The waypoints are WGS-84; the screen mapping works in the tiles' own
+  // datum, which differs on the AMap sources.
+  QVector<QPointF> screenPoints;   // where the waypoint is, in the air
+  QVector<QPointF> groundPoints;   // where its shadow falls
+  QVector<bool> valid;
+  screenPoints.reserve(_missionPoints.size());
+  groundPoints.reserve(_missionPoints.size());
+  valid.reserve(_missionPoints.size());
+  for (const ULogMapMissionPoint& point : _missionPoints)
+  {
+    double lat = point.lat;
+    double lon = point.lon;
+    if (sourceUsesGcj02())
+    {
+      wgs84ToGcj02(point.lat, point.lon, lat, lon);
+    }
+    QPointF screen;
+    QPointF ground;
+    const bool ok = mapToScreenAtAltitude(lat, lon, point.altMeters, &screen, &ground);
+    screenPoints.append(screen);
+    groundPoints.append(ground);
+    valid.append(ok);
+  }
+
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  const QColor accent(0x7c, 0x4d, 0xff);  // violet, so it is not the track's orange
+
+  // Tilted, each waypoint stands on a drop line over its shadow, so its
+  // height is readable and it is obvious which ground it is over.
+  if (_viewMode == Tilted3D)
+  {
+    for (int i = 0; i < screenPoints.size(); ++i)
+    {
+      if (!valid[i])
+      {
+        continue;
+      }
+      painter.setPen(Qt::NoPen);
+      painter.setBrush(QColor(0, 0, 0, 90));
+      painter.drawEllipse(groundPoints[i], 5.0, 5.0 * std::cos(_tiltDeg * kPi / 180.0));
+      painter.setPen(QPen(QColor(0x7c, 0x4d, 0xff, 140), 1.0, Qt::DashLine));
+      painter.drawLine(groundPoints[i], screenPoints[i]);
+    }
+  }
+
+  // The route between waypoints, dashed - it is a plan, not a path that
+  // was flown.
+  for (int i = 1; i < screenPoints.size(); ++i)
+  {
+    if (!valid[i - 1] || !valid[i])
+    {
+      continue;
+    }
+    painter.setPen(QPen(QColor(0, 0, 0, 150), 4.0, Qt::SolidLine, Qt::RoundCap));
+    painter.drawLine(screenPoints[i - 1], screenPoints[i]);
+    painter.setPen(QPen(accent, 2.0, Qt::DashLine, Qt::RoundCap));
+    painter.drawLine(screenPoints[i - 1], screenPoints[i]);
+  }
+
+  // Numbered markers.
+  const QFontMetrics fm(painter.font());
+  for (int i = 0; i < screenPoints.size(); ++i)
+  {
+    if (!valid[i])
+    {
+      continue;
+    }
+    const double radius = (i == _highlightedMissionPoint) ? 13.0 : 10.0;
+    painter.setPen(QPen(Qt::black, 1.5));
+    painter.setBrush(accent);
+    painter.drawEllipse(screenPoints[i], radius, radius);
+
+    const QString label = _missionPoints[i].label;
+    painter.setPen(Qt::white);
+    painter.drawText(QRectF(screenPoints[i].x() - radius, screenPoints[i].y() - radius, radius * 2, radius * 2),
+                     Qt::AlignCenter, label);
+    Q_UNUSED(fm)
+  }
   painter.restore();
 }

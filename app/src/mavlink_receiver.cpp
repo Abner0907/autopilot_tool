@@ -205,6 +205,22 @@ void MavlinkReceiver::feed(const QByteArray& data)
       {
         handleAttitude(_message);
       }
+      else if (_message.msgid == MAVLINK_MSG_ID_GLOBAL_POSITION_INT)
+      {
+        handleGlobalPosition(_message);
+      }
+      else if (_message.msgid == MAVLINK_MSG_ID_HOME_POSITION)
+      {
+        handleHomePosition(_message);
+      }
+      else if (_message.msgid == MAVLINK_MSG_ID_COMMAND_ACK)
+      {
+        handleCommandAck(_message);
+      }
+      else if (_message.msgid == MAVLINK_MSG_ID_VFR_HUD)
+      {
+        handleVfrHud(_message);
+      }
       else if (_message.msgid == MAVLINK_MSG_ID_AUTOPILOT_VERSION)
       {
         handleAutopilotVersion(_message);
@@ -429,6 +445,60 @@ void MavlinkReceiver::handleAttitude(const mavlink_message_t& msg)
   emit attitudeUpdated();
 }
 
+void MavlinkReceiver::handleGlobalPosition(const mavlink_message_t& msg)
+{
+  mavlink_global_position_int_t position{};
+  mavlink_msg_global_position_int_decode(&msg, &position);
+
+  _latitude = position.lat * 1e-7;
+  _longitude = position.lon * 1e-7;
+  _altitudeAmsl = position.alt * 1e-3;
+  _altitudeRelative = position.relative_alt * 1e-3;
+  // hdg is centidegrees, or UINT16_MAX when the vehicle has no heading.
+  if (position.hdg != UINT16_MAX)
+  {
+    _headingDeg = position.hdg * 1e-2;
+  }
+  // A position of exactly 0/0 is what an estimator without a fix reports,
+  // not a place off the coast of Africa.
+  _hasGlobalPosition = std::abs(_latitude) > 1e-9 || std::abs(_longitude) > 1e-9;
+
+  emit globalPositionUpdated();
+}
+
+void MavlinkReceiver::handleHomePosition(const mavlink_message_t& msg)
+{
+  mavlink_home_position_t home{};
+  mavlink_msg_home_position_decode(&msg, &home);
+
+  _homeLatitude = home.latitude * 1e-7;
+  _homeLongitude = home.longitude * 1e-7;
+  _homeAltitudeAmsl = home.altitude * 1e-3;
+  _hasHomePosition = true;
+
+  emit homePositionUpdated();
+}
+
+void MavlinkReceiver::handleCommandAck(const mavlink_message_t& msg)
+{
+  mavlink_command_ack_t ack{};
+  mavlink_msg_command_ack_decode(&msg, &ack);
+  emit commandAckReceived(ack.command, ack.result);
+}
+
+void MavlinkReceiver::handleVfrHud(const mavlink_message_t& msg)
+{
+  mavlink_vfr_hud_t hud{};
+  mavlink_msg_vfr_hud_decode(&msg, &hud);
+
+  _groundSpeed = hud.groundspeed;
+  _climbRate = hud.climb;
+  _throttlePercent = hud.throttle;
+  _hasVfrHud = true;
+
+  emit vfrHudUpdated();
+}
+
 void MavlinkReceiver::handleHeartbeat(const mavlink_message_t& msg)
 {
   // Track the vehicle that is talking to us so param requests/sets have a
@@ -440,10 +510,26 @@ void MavlinkReceiver::handleHeartbeat(const mavlink_message_t& msg)
     _targetComponent = msg.compid;
     _hasTarget = true;
 
+    mavlink_heartbeat_t heartbeat{};
+    mavlink_msg_heartbeat_decode(&msg, &heartbeat);
+    const bool wasArmed = _armed;
+    const quint32 previousMode = _customMode;
+    _armed = (heartbeat.base_mode & MAV_MODE_FLAG_SAFETY_ARMED) != 0;
+    _baseMode = heartbeat.base_mode;
+    _customMode = heartbeat.custom_mode;
+    _autopilotType = heartbeat.autopilot;
+    _vehicleType = heartbeat.type;
+    _systemStatus = heartbeat.system_status;
+    _hasVehicleState = true;
+
     if (isFirstDiscovery)
     {
       emit vehicleDiscovered();
       requestAutopilotVersion();
+    }
+    if (isFirstDiscovery || wasArmed != _armed || previousMode != _customMode)
+    {
+      emit vehicleStateChanged();
     }
   }
 }
@@ -703,6 +789,119 @@ void MavlinkReceiver::requestLogEnd()
 
   mavlink_message_t msg;
   mavlink_msg_log_request_end_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, _targetComponent);
+
+  uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
+  emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
+}
+
+void MavlinkReceiver::sendMavlinkMessage(mavlink_message_t& message)
+{
+  uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t length = mavlink_msg_to_send_buffer(buffer, &message);
+  emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
+}
+
+void MavlinkReceiver::setFlightMode(quint32 customMode)
+{
+  if (!_hasTarget)
+  {
+    return;
+  }
+
+  // The base mode keeps whatever the vehicle last reported about itself
+  // (armed state and the rest) with the custom-mode flag set, exactly as
+  // QGC's Vehicle::setFlightMode does - sending a bare flag would ask the
+  // vehicle to drop the other states.
+  const quint8 baseMode =
+      static_cast<quint8>((_baseMode & ~MAV_MODE_FLAG_DECODE_POSITION_CUSTOM_MODE) | MAV_MODE_FLAG_CUSTOM_MODE_ENABLED);
+
+  mavlink_message_t msg;
+  if (_autopilotType == MAV_AUTOPILOT_ARDUPILOTMEGA)
+  {
+    // ArduPilot answers MAV_CMD_DO_SET_MODE with a COMMAND_ACK, so QGC
+    // prefers it there (APMFirmwarePlugin::MAV_CMD_DO_SET_MODE_is_supported).
+    // Its custom_mode is a plain mode number and goes in param2 whole.
+    mavlink_msg_command_long_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, _targetComponent,
+                                  MAV_CMD_DO_SET_MODE, 0, static_cast<float>(MAV_MODE_FLAG_CUSTOM_MODE_ENABLED),
+                                  static_cast<float>(customMode), 0, 0, 0, 0, 0);
+  }
+  else
+  {
+    // PX4 does NOT accept MAV_CMD_DO_SET_MODE from a ground station the
+    // way this was first written: its FirmwarePlugin leaves
+    // MAV_CMD_DO_SET_MODE_is_supported() false, and QGC sends the SET_MODE
+    // message instead. PX4's own commander does read the command's
+    // param2/param3 as main mode and sub mode separately - not as halves
+    // of custom_mode - which is why splitting custom_mode into 16-bit
+    // pieces set neither and nothing switched.
+    //
+    // SET_MODE carries the whole packed custom_mode (main mode in bits
+    // 16-23, sub mode in 24-31), which is what the vehicle reports back in
+    // its heartbeat, so the two always agree.
+    mavlink_msg_set_mode_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, baseMode, customMode);
+  }
+
+  uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
+  emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
+}
+
+void MavlinkReceiver::armDisarm(bool arm, bool force)
+{
+  if (!_hasTarget)
+  {
+    return;
+  }
+
+  // param2 = 21196 is the "force" magic number from the MAVLink spec, which
+  // skips the vehicle's own arming checks. It is only ever sent when the
+  // caller asked for it explicitly.
+  mavlink_message_t msg;
+  mavlink_msg_command_long_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, _targetComponent,
+                                MAV_CMD_COMPONENT_ARM_DISARM, 0, arm ? 1.0f : 0.0f, force ? 21196.0f : 0.0f, 0, 0, 0, 0,
+                                0);
+
+  uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
+  emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
+}
+
+void MavlinkReceiver::sendManualControl(int x, int y, int z, int r, quint16 buttons)
+{
+  if (!_hasTarget)
+  {
+    return;
+  }
+
+  // MANUAL_CONTROL, as QGC's Joystick sends it: pitch/roll/yaw are
+  // -1000..1000 and throttle 0..1000 (or -1000..1000 where the vehicle
+  // accepts it). The axes have already been scaled by the caller.
+  const auto clamp = [](int v) { return static_cast<int16_t>(std::max(-1000, std::min(1000, v))); };
+  mavlink_message_t msg;
+  // The extension fields (buttons2, the s/t sticks and aux1-6) are not
+  // used: enabled_extensions = 0 tells the vehicle to ignore them.
+  mavlink_msg_manual_control_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, clamp(x), clamp(y), clamp(z),
+                                  clamp(r), buttons, /*buttons2=*/0, /*enabled_extensions=*/0, /*s=*/0, /*t=*/0,
+                                  /*aux1=*/0, /*aux2=*/0, /*aux3=*/0, /*aux4=*/0, /*aux5=*/0, /*aux6=*/0);
+
+  uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
+  emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
+}
+
+void MavlinkReceiver::eraseAllLogs()
+{
+  if (!_hasTarget)
+  {
+    return;
+  }
+
+  // LOG_ERASE, as QGC's OnboardLogController::eraseAll() sends it. The
+  // vehicle answers nothing at all - the only way to see what happened is
+  // to ask for the list again, which the caller does.
+  mavlink_message_t msg;
+  mavlink_msg_log_erase_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, _targetComponent);
 
   uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
   const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);

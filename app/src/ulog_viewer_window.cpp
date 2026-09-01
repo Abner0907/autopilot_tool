@@ -6,6 +6,8 @@
 #include "ulog_map_widget.h"
 #include "ulog_replay_panel.h"
 #include "log_report.h"
+#include "ulog_decrypt.h"
+#include "log_csv_export.h"
 #include "math_constants.h"
 
 #include <QVBoxLayout>
@@ -35,6 +37,10 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QInputDialog>
+#include <QProgressDialog>
+#include <QDir>
+#include <QRadioButton>
+#include <QSettings>
 #include <QTextBrowser>
 #include <QDrag>
 #include <QJsonDocument>
@@ -53,6 +59,16 @@ enum
   kLogColumnLevel,
   kLogColumnMessage,
 };
+
+// The Open button while an encrypted log is open. Only the colours are
+// set, so the button keeps the platform's own shape and metrics; a plain
+// log clears the sheet and gets the stock look back.
+QString encryptedOpenButtonStyle()
+{
+  return "QPushButton { background-color: #2e8b2e; color: #ffffff; }"
+         "QPushButton:hover { background-color: #37a337; }"
+         "QPushButton:pressed { background-color: #256f25; }";
+}
 
 // Integer parameters print without a decimal point, floats with enough
 // digits to round-trip a single-precision value (as QGC does).
@@ -229,6 +245,17 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   _openButton = new QPushButton("Open Log File...", this);
   connect(_openButton, &QPushButton::clicked, this, &ULogViewerWindow::onOpenFileClicked);
   topRow->addWidget(_openButton);
+
+  // Next to Open rather than buried in the Plot tab: exporting is
+  // something done to the whole log, and it has to be reachable from
+  // whichever tab is open.
+  _exportCsvButton = new QPushButton("Export CSV...", this);
+  _exportCsvButton->setToolTip("Write the log's messages out as CSV - one file per message,\n"
+                               "all of them in a folder named after the log.");
+  _exportCsvButton->setEnabled(false);
+  connect(_exportCsvButton, &QPushButton::clicked, this, &ULogViewerWindow::onExportCsvClicked);
+  topRow->addWidget(_exportCsvButton);
+
   _fileLabel = new QLabel("No file loaded.", this);
   _fileLabel->installEventFilter(this);  // hidden Properties tab - eventFilter()
   topRow->addWidget(_fileLabel, /*stretch=*/1);
@@ -285,6 +312,12 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
                          "Euclidean norm sqrt(a² + b² + ...) as one curve -\n"
                          "vx/vy/vz becomes ground speed, a gyro triple its total rate.");
   connect(normButton, &QPushButton::clicked, this, &ULogViewerWindow::onPlotNormClicked);
+  auto* sumButton = new QPushButton(QString("Sum %1").arg(QChar(ushort(0x03A3))), rightPane);
+  sumButton->setToolTip("Select two or more timeseries on the left, then add their\n"
+                        "sum a + b + ... as one curve - four motor outputs become the\n"
+                        "total commanded, two battery currents the current drawn between\n"
+                        "them.");
+  connect(sumButton, &QPushButton::clicked, this, &ULogViewerWindow::onPlotSumClicked);
   auto* atan2Button = new QPushButton(QString("atan2 %1").arg(QChar(ushort(0x2220))), rightPane);
   atan2Button->setToolTip("Select two timeseries on the left, then add atan2(y, x) as one\n"
                           "curve - vy/vx becomes course over ground, a magnetometer's\n"
@@ -324,6 +357,7 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   plotToolbar->addWidget(splitVButton);
   plotToolbar->addWidget(fitButton);
   plotToolbar->addWidget(normButton);
+  plotToolbar->addWidget(sumButton);
   plotToolbar->addWidget(atan2Button);
   plotToolbar->addWidget(plot3DButton);
   plotToolbar->addWidget(clearButton);
@@ -594,6 +628,79 @@ void ULogViewerWindow::onOpenFileClicked()
   loadFile(path);
 }
 
+QByteArray ULogViewerWindow::decryptLogFile(const QByteArray& fileBytes, const QString& path)
+{
+  // The key is the same for every log a given firmware build writes, so it
+  // is asked for once and then reused - within the session, and across
+  // sessions through the settings.
+  QSettings settings("autopilot_tools", "autopilot_tools");
+  const QString settingsName = "logDecryptionKey";
+
+  // Our own builds' key first, so their logs open with no dialog at all;
+  // then whatever a previous log needed. A log from a build with another
+  // key falls through to the prompt.
+  QByteArray vehicleDrone = ulogdecrypt::builtInVehicleDrone();
+  if (!ulogdecrypt::vehicleDroneMatches(fileBytes, vehicleDrone))
+  {
+    vehicleDrone = _vehicleDrone;
+  }
+  if (!ulogdecrypt::vehicleDroneMatches(fileBytes, vehicleDrone))
+  {
+    vehicleDrone = ulogdecrypt::vehicleDroneFromPassphrase(settings.value(settingsName).toString());
+  }
+
+  QString error;
+  QString lastEntered;
+  while (!ulogdecrypt::vehicleDroneMatches(fileBytes, vehicleDrone))
+  {
+    bool accepted = false;
+    const QString prompt =
+        QString("%1 is an encrypted log.\n\n"
+                "Enter the key the firmware was built with - the value of PX4_LOG_AES_KEY.\n"
+                "Any text is a passphrase (hashed with SHA-256, as the firmware's build does);\n"
+                "exactly 64 hex characters are taken as the raw 32 byte key.%2")
+            .arg(QFileInfo(path).fileName())
+            .arg(error.isEmpty() ? QString() : "\n\n" + error);
+    // Pre-filled with the last attempt: a key that fails is usually a
+    // typo in a long one, and retyping it from scratch invites another.
+    const QString entered =
+        QInputDialog::getText(this, "Encrypted Log", prompt, QLineEdit::Normal, lastEntered, &accepted);
+    if (!accepted)
+    {
+      return QByteArray();
+    }
+    lastEntered = entered;
+
+    vehicleDrone = ulogdecrypt::vehicleDroneFromPassphrase(entered);
+    if (!ulogdecrypt::vehicleDroneMatches(fileBytes, vehicleDrone) && entered != entered.trimmed())
+    {
+      // Pasted keys often arrive with a trailing space or newline. The
+      // passphrase is hashed as typed (that is what the build did), so
+      // the trimmed form is only tried as a fallback - and only ever
+      // accepted when the header's key check agrees with it.
+      vehicleDrone = ulogdecrypt::vehicleDroneFromPassphrase(entered.trimmed());
+    }
+    error = QString("\"%1\" does not match this log - the key check in its header disagrees.").arg(entered);
+  }
+
+  QString decryptError;
+  const QByteArray plain = ulogdecrypt::decrypt(fileBytes, vehicleDrone, &decryptError);
+  if (plain.isEmpty())
+  {
+    QMessageBox::warning(this, "Decryption Failed", decryptError);
+    return QByteArray();
+  }
+
+  _vehicleDrone = vehicleDrone;
+  // Only one that had to be asked for is worth remembering; the built-in
+  // one is already there next time.
+  if (vehicleDrone != ulogdecrypt::builtInVehicleDrone())
+  {
+    settings.setValue(settingsName, QString::fromLatin1(vehicleDrone.toHex()));
+  }
+  return plain;
+}
+
 void ULogViewerWindow::loadFile(const QString& path)
 {
   QFile file(path);
@@ -602,7 +709,20 @@ void ULogViewerWindow::loadFile(const QString& path)
     QMessageBox::warning(this, "Open Failed", "Could not open file:\n" + path);
     return;
   }
-  const QByteArray bytes = file.readAll();
+  QByteArray bytes = file.readAll();
+
+  // A log written by firmware built with PX4_LOG_AES_KEY is still called
+  // .ulg but holds an AES-256-CTR stream; it is decrypted here so that
+  // everything downstream sees an ordinary ULog.
+  _fileWasEncrypted = ulogdecrypt::isEncrypted(bytes.constData(), static_cast<size_t>(bytes.size()));
+  if (_fileWasEncrypted)
+  {
+    bytes = decryptLogFile(bytes, path);
+    if (bytes.isEmpty())
+    {
+      return;  // cancelled, or reported already
+    }
+  }
 
   QApplication::setOverrideCursor(Qt::WaitCursor);
 
@@ -677,6 +797,11 @@ void ULogViewerWindow::loadFile(const QString& path)
                              .arg(_sourceFormat)
                              .arg(e.what()));
     _fileLabel->setText("No file loaded.");
+    _loadedPath.clear();
+    _exportCsvButton->setEnabled(false);
+    _fileWasEncrypted = false;
+    _openButton->setStyleSheet(QString());
+    _openButton->setToolTip(QString());
     // No log is open, so no 3D window can be showing one.
     refresh3DViews();
     return;
@@ -706,6 +831,14 @@ void ULogViewerWindow::loadFile(const QString& path)
   _replayPanel->setTrack(&_replayTrack);
 
   _fileLabel->setText(QFileInfo(path).fileName());
+  _loadedPath = path;
+  _exportCsvButton->setEnabled(true);
+  // The button goes green while an encrypted log is open: nothing else on
+  // screen distinguishes one from a plain .ulg once it is decrypted, and
+  // which logs a build is protecting is worth seeing at a glance.
+  _openButton->setStyleSheet(_fileWasEncrypted ? encryptedOpenButtonStyle() : QString());
+  _openButton->setToolTip(_fileWasEncrypted ? "This log was encrypted (AES-256-CTR) and was decrypted on open."
+                                            : QString());
   populateCurveTree();
   // Derived curves and 3D windows describe signals, not one file's copy
   // of them, so they are rebuilt against the log just opened rather than
@@ -827,8 +960,8 @@ QStringList ULogViewerWindow::derivedSources(const QString& function, const QStr
 
 bool ULogViewerWindow::isDerivedCurve(const QString& name)
 {
-  return !derivedSources("norm", name).isEmpty() || !derivedSources("atan2", name).isEmpty() ||
-         !derivedSources("atan2deg", name).isEmpty();
+  return !derivedSources("sum", name).isEmpty() || !derivedSources("norm", name).isEmpty() ||
+         !derivedSources("atan2", name).isEmpty() || !derivedSources("atan2deg", name).isEmpty();
 }
 
 namespace
@@ -903,7 +1036,8 @@ std::shared_ptr<const ULogCurveData> ULogViewerWindow::buildAtan2Curve(const QSt
   return out;
 }
 
-std::shared_ptr<const ULogCurveData> ULogViewerWindow::buildNormCurve(const QStringList& sources)
+std::shared_ptr<const ULogCurveData> ULogViewerWindow::buildCombinedCurve(const QStringList& sources,
+                                                                          Combine combine)
 {
   if (sources.isEmpty())
   {
@@ -917,14 +1051,14 @@ std::shared_ptr<const ULogCurveData> ULogViewerWindow::buildNormCurve(const QStr
     auto data = curveData(name);
     if (!data || data->x.empty())
     {
-      return nullptr;  // one missing component and the norm is meaningless
+      return nullptr;  // one missing component and the result is meaningless
     }
     parts.push_back(std::move(data));
   }
 
-  // The first component sets the timebase. Components of a vector are
-  // almost always fields of one topic and so already share it; when they
-  // do not, the others are sampled at the nearest time.
+  // The first source sets the timebase. Fields being combined are almost
+  // always of one topic and so already share it; when they do not, the
+  // others are sampled at the nearest time.
   const ULogCurveData& base = *parts.front();
   auto out = std::make_shared<ULogCurveData>();
   out->x = base.x;
@@ -937,18 +1071,21 @@ std::shared_ptr<const ULogCurveData> ULogViewerWindow::buildNormCurve(const QStr
   for (size_t i = 0; i < base.x.size(); ++i)
   {
     const double t = base.x[i];
-    double sum = 0.0;
+    double accumulated = 0.0;
     for (size_t p = 0; p < parts.size(); ++p)
     {
       const double v = (p == 0) ? base.y[i] : sampleNearest(*parts[p], t, &cursors[p]);
-      sum += v * v;
+      accumulated += (combine == Combine::Norm) ? v * v : v;
     }
-    const double norm = std::sqrt(sum);
-    out->y[i] = norm;
-    if (std::isfinite(norm))
+    // A NaN in any component carries through to the result rather than
+    // being dropped: a sum that silently ignores a missing term reads as
+    // a smaller total rather than as an unknown one.
+    const double value = (combine == Combine::Norm) ? std::sqrt(accumulated) : accumulated;
+    out->y[i] = value;
+    if (std::isfinite(value))
     {
-      yMin = std::min(yMin, norm);
-      yMax = std::max(yMax, norm);
+      yMin = std::min(yMin, value);
+      yMax = std::max(yMax, value);
     }
   }
 
@@ -982,9 +1119,13 @@ std::shared_ptr<const ULogCurveData> ULogViewerWindow::curveData(const QString& 
   if (isDerivedCurve(curveName))
   {
     std::shared_ptr<const ULogCurveData> derived;
-    if (const QStringList sources = derivedSources("norm", curveName); !sources.isEmpty())
+    if (const QStringList sources = derivedSources("sum", curveName); !sources.isEmpty())
     {
-      derived = buildNormCurve(sources);
+      derived = buildCombinedCurve(sources, Combine::Sum);
+    }
+    else if (const QStringList norms = derivedSources("norm", curveName); !norms.isEmpty())
+    {
+      derived = buildCombinedCurve(norms, Combine::Norm);
     }
     else if (const QStringList degrees = derivedSources("atan2deg", curveName); !degrees.isEmpty())
     {
@@ -1389,7 +1530,8 @@ void ULogViewerWindow::restoreComputedCurves()
   }
 }
 
-void ULogViewerWindow::onPlotNormClicked()
+void ULogViewerWindow::addFoldedCurveFromSelection(const QString& function, const QString& what,
+                                                  const QString& help)
 {
   QStringList names;
   for (QTreeWidgetItem* item : _curveTree->selectedItems())
@@ -1403,23 +1545,23 @@ void ULogViewerWindow::onPlotNormClicked()
 
   if (names.size() < 2)
   {
-    QMessageBox::information(this, "Norm",
-                             "Select two or more timeseries in the list on the left "
-                             "(ctrl-click or shift-click), then press this button.\n\n"
-                             "Their Euclidean norm sqrt(a² + b² + ...) is added to the "
-                             "highlighted plot as a single curve.");
+    QMessageBox::information(this, what,
+                             QString("Select two or more timeseries in the list on the left "
+                                     "(ctrl-click or shift-click), then press this button.\n\n%1")
+                                 .arg(help));
     return;
   }
 
   for (const QString& name : names)
   {
-    // A nested norm would produce a name with commas inside its own
-    // sources, which nothing could read back.
+    // Nesting one of these would produce a name with commas inside its
+    // own sources, which nothing could read back.
     if (isDerivedCurve(name))
     {
-      QMessageBox::information(this, "Norm",
-                               "A norm cannot be taken of another computed curve.\n\n"
-                               "Select the logged timeseries themselves instead.");
+      QMessageBox::information(this, what,
+                               QString("A %1 cannot be taken of another computed curve.\n\n"
+                                       "Select the logged timeseries themselves instead.")
+                                   .arg(what.toLower()));
       return;
     }
   }
@@ -1430,15 +1572,30 @@ void ULogViewerWindow::onPlotNormClicked()
     return;
   }
 
-  const QString normName = makeDerivedName("norm", names);
-  if (!curveData(normName))
+  const QString curveName = makeDerivedName(function, names);
+  if (!curveData(curveName))
   {
-    QMessageBox::warning(this, "Norm", "Those timeseries could not be combined - one of them has no samples.");
+    QMessageBox::warning(this, what, "Those timeseries could not be combined - one of them has no samples.");
     return;
   }
 
-  addComputedCurveItem(normName);
-  addCurvesToPlot(plot, { normName });
+  addComputedCurveItem(curveName);
+  addCurvesToPlot(plot, { curveName });
+}
+
+void ULogViewerWindow::onPlotNormClicked()
+{
+  addFoldedCurveFromSelection("norm", "Norm",
+                              "Their Euclidean norm sqrt(a² + b² + ...) is added to the "
+                              "highlighted plot as a single curve.");
+}
+
+void ULogViewerWindow::onPlotSumClicked()
+{
+  addFoldedCurveFromSelection("sum", "Sum",
+                              "Their sum a + b + ... is added to the highlighted plot as a "
+                              "single curve - the four motors' outputs become the total, "
+                              "two currents become the current drawn between them.");
 }
 
 void ULogViewerWindow::onPlotAtan2Clicked()
@@ -1750,9 +1907,22 @@ void ULogViewerWindow::populateInfo()
   }
 
   const auto& info = _parser->info();
-  _infoTable->setRowCount(static_cast<int>(info.size()));
+  // One synthetic row when the file on disk was encrypted: what the log
+  // says about itself has no idea it was, and it is worth knowing which
+  // logs a build is protecting.
+  _infoTable->setRowCount(static_cast<int>(info.size()) + (_fileWasEncrypted ? 1 : 0));
 
   int row = 0;
+  if (_fileWasEncrypted)
+  {
+    auto* keyItem = new QTableWidgetItem("log_encryption");
+    keyItem->setFlags(keyItem->flags() & ~Qt::ItemIsEditable);
+    _infoTable->setItem(row, 0, keyItem);
+    auto* valueItem = new QTableWidgetItem("(decrypted on open)");
+    valueItem->setFlags(valueItem->flags() & ~Qt::ItemIsEditable);
+    _infoTable->setItem(row, 1, valueItem);
+    ++row;
+  }
   for (const auto& [key, value] : info)
   {
     auto* keyItem = new QTableWidgetItem(QString::fromStdString(key));
@@ -2037,6 +2207,207 @@ void ULogViewerWindow::populateAnalysis()
                                     .arg(_report.warningCount)
                                     .arg(_report.okCount)
                                     .arg(_report.noDataCount));
+}
+
+logcsv::Selection ULogViewerWindow::selectedTopicsForCsv() const
+{
+  logcsv::Selection selection;
+  for (QTreeWidgetItem* item : _curveTree->selectedItems())
+  {
+    const QString curveName = item->data(0, kRoleCurveName).toString();
+    if (curveName.isEmpty())
+    {
+      // A topic row. The whole topic goes, and an empty field set says so
+      // - which also overrides any individual fields of it picked too.
+      const QString topic = item->text(0);
+      if (!topic.isEmpty() && topic != "computed")
+      {
+        selection.topics.insert(topic, QSet<QString>());
+      }
+      continue;
+    }
+
+    // A field row. Derived curves are computed here rather than logged,
+    // so there is no topic in the file to write them from.
+    if (isDerivedCurve(curveName))
+    {
+      continue;
+    }
+    const int slash = curveName.indexOf('/');
+    if (slash <= 0)
+    {
+      continue;
+    }
+    const QString topic = curveName.left(slash);
+    const QString field = curveName.mid(slash);
+
+    auto existing = selection.topics.find(topic);
+    if (existing == selection.topics.end())
+    {
+      selection.topics.insert(topic, QSet<QString>{ field });
+    }
+    else if (!existing->isEmpty())
+    {
+      // Already narrowed to specific fields - add to them. If the set is
+      // empty the whole topic was picked, which subsumes this field.
+      existing->insert(field);
+    }
+  }
+  return selection;
+}
+
+void ULogViewerWindow::onExportCsvClicked()
+{
+  if (!_parser)
+  {
+    return;
+  }
+
+  const logcsv::Selection all = logcsv::everything(*_parser);
+  const logcsv::Selection selected = selectedTopicsForCsv();
+
+  // How many signals the selection covers, so the choice can say what it
+  // would actually write rather than just "selected".
+  int selectedFields = 0;
+  for (auto it = selected.topics.constBegin(); it != selected.topics.constEnd(); ++it)
+  {
+    if (it.value().isEmpty())
+    {
+      const auto series = _parser->timeseries().find(it.key().toStdString());
+      selectedFields += (series == _parser->timeseries().end()) ? 0 : static_cast<int>(series->second.data.size());
+    }
+    else
+    {
+      selectedFields += it.value().size();
+    }
+  }
+
+  QDialog dialog(this);
+  dialog.setWindowTitle("Export CSV");
+  auto* layout = new QVBoxLayout(&dialog);
+
+  auto* allRadio = new QRadioButton(QString("All messages (%1)").arg(all.topics.size()), &dialog);
+  auto* selectedRadio = new QRadioButton(
+      QString("Only what is selected in the Plot tab's list (%1 message%2, %3 signal%4)")
+          .arg(selected.topics.size())
+          .arg(selected.topics.size() == 1 ? "" : "s")
+          .arg(selectedFields)
+          .arg(selectedFields == 1 ? "" : "s"),
+      &dialog);
+  allRadio->setChecked(true);
+  selectedRadio->setEnabled(!selected.isEmpty());
+  if (selected.isEmpty())
+  {
+    selectedRadio->setToolTip("Nothing is selected. Pick messages or signals in the Plot tab's\n"
+                              "list on the left (ctrl-click or shift-click for several).");
+  }
+  layout->addWidget(allRadio);
+  layout->addWidget(selectedRadio);
+
+  // The destination is a folder named after the log, inside a parent the
+  // user picks - the log's own folder to start with, which is where
+  // someone looking for its exports would go first.
+  const QString logBaseName = QFileInfo(_loadedPath).completeBaseName();
+  QString parentDir = QFileInfo(_loadedPath).absolutePath();
+
+  auto* pathLabel = new QLabel(&dialog);
+  pathLabel->setWordWrap(true);
+  pathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  const auto updatePathLabel = [&]() {
+    pathLabel->setText(QString("Folder: %1").arg(QDir(parentDir).filePath(logBaseName)));
+  };
+  updatePathLabel();
+
+  auto* browseRow = new QHBoxLayout;
+  browseRow->addWidget(pathLabel, /*stretch=*/1);
+  auto* browseButton = new QPushButton("Change...", &dialog);
+  browseRow->addWidget(browseButton);
+  connect(browseButton, &QPushButton::clicked, &dialog, [&]() {
+    const QString chosen = QFileDialog::getExistingDirectory(&dialog, "Folder to export into", parentDir);
+    if (!chosen.isEmpty())
+    {
+      parentDir = chosen;
+      updatePathLabel();
+    }
+  });
+  layout->addSpacing(8);
+  layout->addLayout(browseRow);
+
+  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+  buttons->button(QDialogButtonBox::Ok)->setText("Export");
+  connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+  connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  layout->addWidget(buttons);
+
+  if (dialog.exec() != QDialog::Accepted)
+  {
+    return;
+  }
+
+  const logcsv::Selection& chosen = selectedRadio->isChecked() ? selected : all;
+  if (chosen.isEmpty())
+  {
+    QMessageBox::information(this, "Export CSV", "There is nothing to export.");
+    return;
+  }
+
+  const QString targetDir = QDir(parentDir).filePath(logBaseName);
+
+  QProgressDialog progress(QString("Exporting %1 message(s)...").arg(chosen.topics.size()), "Cancel", 0,
+                           chosen.topics.size(), this);
+  progress.setWindowModality(Qt::WindowModal);
+  // Shown straight away: a big log spends long enough in here that a
+  // window with no feedback looks like a hang.
+  progress.setMinimumDuration(0);
+  progress.setValue(0);
+
+  const logcsv::Result result =
+      logcsv::exportToDirectory(*_parser, _logStartUsec, targetDir, chosen,
+                                [&progress](int done, int total, const QString& topic) {
+                                  progress.setMaximum(total);
+                                  progress.setValue(done);
+                                  if (!topic.isEmpty())
+                                  {
+                                    progress.setLabelText(QString("Exporting %1...").arg(topic));
+                                  }
+                                  QApplication::processEvents();
+                                  return !progress.wasCanceled();
+                                });
+  progress.close();
+
+  if (!result.error.isEmpty())
+  {
+    QMessageBox::warning(this, "Export Failed",
+                         QString("%1\n\n%2 file(s) were written before it stopped.")
+                             .arg(result.error)
+                             .arg(result.filesWritten));
+    return;
+  }
+  if (result.cancelled)
+  {
+    QMessageBox::information(this, "Export CSV",
+                             QString("Cancelled after %1 file(s).\n\nThey are in:\n%2")
+                                 .arg(result.filesWritten)
+                                 .arg(targetDir));
+    return;
+  }
+
+  QString message = QString("%1 file(s), %2 row(s).\n\nFolder:\n%3")
+                        .arg(result.filesWritten)
+                        .arg(result.rowsWritten)
+                        .arg(targetDir);
+  if (!result.skipped.isEmpty())
+  {
+    // Named rather than counted: a topic that produced no file is
+    // something the user asked for and did not get.
+    QStringList shown = result.skipped.mid(0, 10);
+    if (result.skipped.size() > shown.size())
+    {
+      shown.append(QString("... and %1 more").arg(result.skipped.size() - shown.size()));
+    }
+    message += QString("\n\nSkipped (no samples): %1").arg(shown.join(", "));
+  }
+  QMessageBox::information(this, "Export CSV", message);
 }
 
 void ULogViewerWindow::onExportReportClicked()
