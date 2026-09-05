@@ -22,6 +22,7 @@
 #include "vehicle_ui_window.h"
 
 class QLabel;
+class QPushButton;
 
 class MainWindow : public QMainWindow
 {
@@ -34,6 +35,7 @@ private slots:
   void onParamValueReceived(const QString& paramId, double value, quint8 paramType);
   void onLinkErrorOccurred(const QString& message);
   void onConnectClicked();
+  void onDisconnectClicked();
   void onOpenInspectorClicked();
   void onOpenParameterViewerClicked();
   void onOpenLogDownloadClicked();
@@ -53,6 +55,7 @@ private:
   QLabel* _firmwareVersionLabel;
   QLabel* _vehicleModeLabel;  // "Vehicle" or "Simulation", from SYS_HITL
   QLabel* _linkStatusLabel;   // reflects SerialLink's auto-reconnect state
+  QPushButton* _disconnectButton;  // enabled only while a link is held
   StatusTextPanel* _statusTextPanel;
   ConsolePanel* _consolePanel;
   EscFileTransferPanel* _escFileTransferPanel;

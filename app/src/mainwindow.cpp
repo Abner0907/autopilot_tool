@@ -140,6 +140,15 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   connect(connectButton, &QPushButton::clicked, this, &MainWindow::onConnectClicked);
   vehicleInfoLayout->addWidget(connectButton);
 
+  // Releases the serial port / UDP or TCP socket so another application can
+  // take it over - closing the link is not enough on its own, since a
+  // SerialLink or TcpLink left in place would keep retrying the open from
+  // its reconnect timer and grab the device back.
+  _disconnectButton = new QPushButton("Disconnect", vehicleInfoWidget);
+  _disconnectButton->setToolTip("Close the link and release the port for other applications");
+  connect(_disconnectButton, &QPushButton::clicked, this, &MainWindow::onDisconnectClicked);
+  vehicleInfoLayout->addWidget(_disconnectButton);
+
   topRow->addWidget(outline(vehicleInfoWidget, central));
 
   auto* toolsWidget = new QWidget(central);
@@ -259,6 +268,8 @@ void MainWindow::setLink(std::unique_ptr<MavlinkLink> link)
   }
   _link = std::move(link);
 
+  _disconnectButton->setEnabled(_link != nullptr);
+
   if (!_link)
   {
     _linkStatusLabel->setStyleSheet(linkStatusStyle("#e6c200"));
@@ -355,6 +366,19 @@ void MainWindow::onConnectClicked()
       setLink(std::move(link));
     }
   }
+}
+
+void MainWindow::onDisconnectClicked()
+{
+  if (!_link)
+  {
+    return;
+  }
+  // Keep the description before setLink() destroys the link object.
+  const QString description = _link->description();
+  setLink(nullptr);
+  _linkStatusLabel->setStyleSheet(linkStatusStyle("#e6c200"));
+  _linkStatusLabel->setText(QString("Disconnected - %1 released").arg(description));
 }
 
 void MainWindow::onOpenInspectorClicked()
