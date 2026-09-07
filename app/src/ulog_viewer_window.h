@@ -98,6 +98,9 @@ private slots:
   void onParamSearchChanged(const QString& text);
   void onExportParamsClicked();
   void onExportCsvClicked();
+  // One PDF of plots from every log in a chosen folder - see
+  // log_batch_report.h.
+  void onExportFolderPlotsClicked();
   void onExportReportClicked();
   void onExportWordClicked();
 
@@ -206,6 +209,7 @@ private:
   QPushButton* _openButton;
   QLabel* _fileLabel;
   QPushButton* _exportCsvButton;
+  QPushButton* _exportFolderButton;
 
   QLineEdit* _curveSearch;
   ULogCurveTree* _curveTree;

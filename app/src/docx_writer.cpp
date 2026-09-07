@@ -8,6 +8,12 @@
 
 namespace
 {
+// A4 in twentieths of a point (twips): 210 x 297 mm. Which edge is the
+// page width depends on the orientation - see DocxWriter::setLandscape().
+constexpr int kA4ShortEdgeTwips = 11906;
+constexpr int kA4LongEdgeTwips = 16838;
+constexpr int kMarginTwips = 1134;  // 2 cm
+
 // --- ZIP container ---------------------------------------------------
 //
 // Stored (method 0) entries only: the parts are small, and it keeps the
@@ -257,8 +263,8 @@ void DocxWriter::addTable(const QVector<Row>& rows, const QVector<int>& widths, 
       "</w:tblBorders></w:tblPr>";
 
   // w:tblGrid is required by the schema. Widths are in twentieths of a
-  // point across the A4 text width (11906 - 2 x 1134 twips).
-  constexpr int kTextWidthTwips = 9638;
+  // point across the page's text width, which depends on the orientation.
+  const int kTextWidthTwips = textWidthTwips();
   const int columns = static_cast<int>(rows.first().size());
   table += "<w:tblGrid>";
   for (int c = 0; c < columns; ++c)
@@ -297,6 +303,22 @@ void DocxWriter::addTable(const QVector<Row>& rows, const QVector<int>& widths, 
   }
   table += "</w:tbl><w:p/>";
   _body += table;
+}
+
+void DocxWriter::setLandscape(bool landscape)
+{
+  _landscape = landscape;
+}
+
+int DocxWriter::textWidthTwips() const
+{
+  return (_landscape ? kA4LongEdgeTwips : kA4ShortEdgeTwips) - 2 * kMarginTwips;
+}
+
+double DocxWriter::contentWidthInches() const
+{
+  // 1440 twentieths of a point to the inch.
+  return textWidthTwips() / 1440.0;
 }
 
 void DocxWriter::addImage(const QImage& image, double widthInches)
@@ -404,11 +426,17 @@ bool DocxWriter::save(const QString& path, QString* error) const
   documentRels += "</Relationships>";
   entries.append({ "word/_rels/document.xml.rels", documentRels.toUtf8() });
 
-  // A4 portrait with 2 cm margins (twentieths of a point).
+  // A4 with 2 cm margins (twentieths of a point). Landscape swaps the two
+  // page dimensions; w:orient is what tells Word the page is turned
+  // rather than a custom paper size, so printing picks the right tray
+  // setting.
   const QString sectionProperties =
-      "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>"
-      "<w:pgMar w:top=\"1134\" w:right=\"1134\" w:bottom=\"1134\" w:left=\"1134\" w:header=\"709\" "
-      "w:footer=\"709\" w:gutter=\"0\"/></w:sectPr>";
+      QString("<w:sectPr><w:pgSz w:w=\"%1\" w:h=\"%2\"%3/>"
+              "<w:pgMar w:top=\"1134\" w:right=\"1134\" w:bottom=\"1134\" w:left=\"1134\" w:header=\"709\" "
+              "w:footer=\"709\" w:gutter=\"0\"/></w:sectPr>")
+          .arg(_landscape ? kA4LongEdgeTwips : kA4ShortEdgeTwips)
+          .arg(_landscape ? kA4ShortEdgeTwips : kA4LongEdgeTwips)
+          .arg(_landscape ? " w:orient=\"landscape\"" : "");
 
   const QString document =
       "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>"

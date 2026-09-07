@@ -46,6 +46,15 @@ public:
     Right,
   };
 
+  // Landscape A4 instead of portrait: the report's tables have many
+  // columns, and a wider page keeps each row on one line instead of
+  // wrapping every cell. Call this before adding any content - table
+  // column widths are resolved against the text width as they are added.
+  void setLandscape(bool landscape);
+  // Width of the text column in inches (page width less the margins), so
+  // callers can size images against the page they are actually writing.
+  double contentWidthInches() const;
+
   // level 0 is the document title, 1 and 2 are headings.
   void addHeading(const QString& text, int level, const QString& colour = QString());
   // Same, but with mixed formatting on one line - a section title
@@ -66,4 +75,9 @@ private:
   QVector<QByteArray> _images;      // PNG bytes, one per addImage()
   QVector<QPair<int, int>> _sizes;  // pixel size of each image
   QVector<double> _widths;          // requested width in inches
+  bool _landscape = false;          // A4 landscape rather than portrait
+
+  // Text width in twentieths of a point: A4's long or short edge, less
+  // the 2 cm margins on each side.
+  int textWidthTwips() const;
 };

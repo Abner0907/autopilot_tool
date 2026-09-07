@@ -1,0 +1,86 @@
+#pragma once
+
+#include <QMap>
+#include <QString>
+#include <QStringList>
+
+#include <functional>
+
+#include "log_csv_export.h"
+
+// One PDF from a whole folder of flight logs.
+//
+// The single-log report (log_report.h) answers "is this flight healthy?".
+// This answers a different question: "how did this signal behave across
+// all of these flights?" - which is what a folder of logs from a test
+// campaign is for. So there is no analysis here, only the plots, and the
+// selection of what to plot is the same one the CSV export uses: whatever
+// is picked in the viewer's curve tree.
+//
+// The document is organised the way the logs are: a heading per file, and
+// under it one figure per message, carrying every selected signal of that
+// message together. Signals of one message share a time base and usually
+// a unit, so they belong on one pair of axes; two messages do not, so
+// they get a figure each.
+namespace logbatch
+{
+
+struct Options
+{
+  // Which messages, and within them which fields, to plot. An empty field
+  // set means every field of that message - see logcsv::Selection.
+  logcsv::Selection selection;
+  // Figures stacked on one landscape page.
+  int figuresPerPage = 2;
+  // Longest series drawn at full resolution. Anything above this is
+  // reduced to the per-column extremes, which looks the same at page
+  // resolution but keeps the PDF from carrying millions of segments.
+  int maxPointsPerSeries = 1400;
+};
+
+struct Result
+{
+  int filesDrawn = 0;    // logs that produced at least one figure
+  int figuresDrawn = 0;
+  // Logs that produced nothing, each as "name - reason": unreadable,
+  // encrypted with an unknown key, or holding none of the selected
+  // messages.
+  QStringList skipped;
+  // Set when the export stopped early; whatever was written is still on
+  // disk and the counts above say how much.
+  QString error;
+  bool cancelled = false;
+};
+
+// The log files directly inside `folder` (not its subfolders), sorted by
+// name. Recognised by extension - .ulg, .bin/.BIN, .tlog - since the
+// point is to pick candidates without reading every file in the folder.
+QStringList findLogFiles(const QString& folder);
+
+// Every message in a log and the fields inside it, keyed by message name
+// (QMap, so both come out sorted). Field names carry the leading '/' the
+// parser uses, and a message's fields are its signals in full - a PX4
+// esc_status holds "/esc.00/esc_temperature" and sixty-odd others, so
+// choosing what to plot has to reach inside a message, not just name it.
+using MessageFields = QMap<QString, QStringList>;
+
+// The signals available to plot, from the first log in `paths` that
+// opens. Which log that was is written to `fromFile`.
+//
+// Only one file is read: the point is to offer a choice, and a folder of
+// logs from one aircraft carries the same messages throughout. A message
+// that some later log happens not to have is reported as skipped when the
+// export runs.
+MessageFields listSignals(const QStringList& paths, QString* fromFile);
+
+// Parses each log in turn and paints it into one landscape PDF at
+// `pdfPath`. Only one log is held in memory at a time: a folder of them
+// does not fit otherwise.
+//
+// `progress` is called before each file with (done, total, fileName) and
+// returns false to cancel; pass an empty function for no reporting.
+Result exportFolderPdf(const QStringList& logPaths, const QString& pdfPath, const QString& folderLabel,
+                       const Options& options,
+                       const std::function<bool(int, int, const QString&)>& progress = {});
+
+}  // namespace logbatch

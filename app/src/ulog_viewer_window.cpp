@@ -8,6 +8,7 @@
 #include "log_report.h"
 #include "ulog_decrypt.h"
 #include "log_csv_export.h"
+#include "log_batch_report.h"
 #include "math_constants.h"
 
 #include <QVBoxLayout>
@@ -255,6 +256,17 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   _exportCsvButton->setEnabled(false);
   connect(_exportCsvButton, &QPushButton::clicked, this, &ULogViewerWindow::onExportCsvClicked);
   topRow->addWidget(_exportCsvButton);
+
+  // Batch plotting: the signals picked in the Plot tab's list, drawn for
+  // every log in a folder, into one PDF. It needs a selection rather than
+  // a loaded log, so it stays enabled - what to do about an empty
+  // selection is explained when it is pressed, which is more use than a
+  // button that is greyed out for a reason nobody can see.
+  _exportFolderButton = new QPushButton("Plot Folder to PDF...", this);
+  _exportFolderButton->setToolTip("Plot the signals selected in the Plot tab's list for every log in a\n"
+                                  "folder, into one PDF - a heading per file, a figure per message.");
+  connect(_exportFolderButton, &QPushButton::clicked, this, &ULogViewerWindow::onExportFolderPlotsClicked);
+  topRow->addWidget(_exportFolderButton);
 
   _fileLabel = new QLabel("No file loaded.", this);
   _fileLabel->installEventFilter(this);  // hidden Properties tab - eventFilter()
@@ -2408,6 +2420,321 @@ void ULogViewerWindow::onExportCsvClicked()
     message += QString("\n\nSkipped (no samples): %1").arg(shown.join(", "));
   }
   QMessageBox::information(this, "Export CSV", message);
+}
+
+void ULogViewerWindow::onExportFolderPlotsClicked()
+{
+  // The folder comes first, and nothing is required before it: this
+  // exports logs that are not open, so making it depend on one being open
+  // - or on a selection having been made in a tab the user may never have
+  // visited - only puts a locked door in front of the feature.
+  const QString startIn = _loadedPath.isEmpty() ? QString() : QFileInfo(_loadedPath).absolutePath();
+  const QString folder = QFileDialog::getExistingDirectory(this, "Folder of logs to plot", startIn);
+  if (folder.isEmpty())
+  {
+    return;
+  }
+
+  const QStringList logs = logbatch::findLogFiles(folder);
+  if (logs.isEmpty())
+  {
+    QMessageBox::warning(this, "No Logs Found",
+                         QString("No .ulg, .bin or .tlog files in:\n%1").arg(folder));
+    return;
+  }
+
+  // What is picked in the Plot tab's list, if anything, becomes the
+  // starting point - so the tree stays the quick way to set this up
+  // without being the only way.
+  const logcsv::Selection treeSelection = selectedTopicsForCsv();
+
+  QApplication::setOverrideCursor(Qt::WaitCursor);
+  QString listedFrom;
+  logbatch::MessageFields available = logbatch::listSignals(logs, &listedFrom);
+  QApplication::restoreOverrideCursor();
+  if (available.isEmpty())
+  {
+    QMessageBox::warning(this, "No Logs Could Be Read",
+                         QString("None of the %1 log file(s) in this folder could be opened:\n%2")
+                             .arg(logs.size())
+                             .arg(folder));
+    return;
+  }
+  // A signal picked in the tree that the sampled log does not carry is
+  // still offered - the tree is describing a log too, just another one.
+  for (auto it = treeSelection.topics.constBegin(); it != treeSelection.topics.constEnd(); ++it)
+  {
+    QStringList& fields = available[it.key()];
+    for (const QString& field : it.value())
+    {
+      if (!fields.contains(field))
+      {
+        fields << field;
+      }
+    }
+  }
+
+  // --- choose the signals ---------------------------------------------
+  QDialog chooser(this);
+  chooser.setWindowTitle("Plot Folder to PDF");
+  auto* chooserLayout = new QVBoxLayout(&chooser);
+  chooserLayout->addWidget(new QLabel(QString("%1 log file%2 in %3")
+                                          .arg(logs.size())
+                                          .arg(logs.size() == 1 ? "" : "s")
+                                          .arg(QDir::toNativeSeparators(folder)),
+                                      &chooser));
+  chooserLayout->addWidget(
+      new QLabel(QString("Signals listed from %1. Tick a message for all of it, or open it and tick\n"
+                          "individual signals. Each message with anything ticked becomes one figure,\n"
+                          "and each log becomes one section of the PDF.")
+                     .arg(listedFrom),
+                 &chooser));
+
+  auto* signalSearch = new QLineEdit(&chooser);
+  signalSearch->setPlaceholderText("Filter messages and signals - e.g. esc_temperature");
+  chooserLayout->addWidget(signalSearch);
+
+  // Two levels, both checkable: a message and the signals inside it. PX4
+  // packs a whole ESC bank into one esc_status message, so "plot the four
+  // esc_temperature signals" is only sayable at the field level - naming
+  // the message would draw all sixty-odd of its fields on one pair of
+  // axes.
+  auto* signalTree = new QTreeWidget(&chooser);
+  signalTree->setHeaderHidden(true);
+  signalTree->setSelectionMode(QAbstractItemView::NoSelection);
+  signalTree->setUniformRowHeights(true);
+  for (auto it = available.constBegin(); it != available.constEnd(); ++it)
+  {
+    const QSet<QString> picked = treeSelection.topics.value(it.key());
+    const bool wholeTopic = treeSelection.topics.contains(it.key()) && picked.isEmpty();
+
+    auto* topicItem = new QTreeWidgetItem(signalTree, QStringList{ it.key() });
+    topicItem->setFlags(topicItem->flags() | Qt::ItemIsUserCheckable);
+    topicItem->setData(0, Qt::UserRole, it.key());
+
+    int checkedFields = 0;
+    QStringList fields = it.value();
+    fields.sort();
+    for (const QString& field : fields)
+    {
+      auto* fieldItem = new QTreeWidgetItem(topicItem, QStringList{ field.mid(1) });
+      fieldItem->setFlags(fieldItem->flags() | Qt::ItemIsUserCheckable);
+      fieldItem->setData(0, Qt::UserRole, field);  // keeps the leading '/'
+      const bool on = wholeTopic || picked.contains(field);
+      fieldItem->setCheckState(0, on ? Qt::Checked : Qt::Unchecked);
+      checkedFields += on ? 1 : 0;
+    }
+    topicItem->setCheckState(0, checkedFields == 0
+                                    ? Qt::Unchecked
+                                    : (checkedFields == topicItem->childCount() ? Qt::Checked : Qt::PartiallyChecked));
+  }
+  chooserLayout->addWidget(signalTree, /*stretch=*/1);
+
+  auto* countLabel = new QLabel(&chooser);
+  chooserLayout->addWidget(countLabel);
+
+  auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &chooser);
+  // Ticking every signal in a log is hundreds of figures, so the bulk
+  // action offered is the safe one.
+  auto* clearButton = buttons->addButton("Untick All", QDialogButtonBox::ResetRole);
+  buttons->button(QDialogButtonBox::Ok)->setText("Plot");
+  connect(buttons, &QDialogButtonBox::accepted, &chooser, &QDialog::accept);
+  connect(buttons, &QDialogButtonBox::rejected, &chooser, &QDialog::reject);
+  chooserLayout->addWidget(buttons);
+
+  const auto updateCount = [&]() {
+    int messages = 0;
+    // Not "signals": Qt's moc turns that word into `public:`.
+    int signalCount = 0;
+    for (int t = 0; t < signalTree->topLevelItemCount(); ++t)
+    {
+      const QTreeWidgetItem* topicItem = signalTree->topLevelItem(t);
+      int checked = 0;
+      for (int f = 0; f < topicItem->childCount(); ++f)
+      {
+        checked += (topicItem->child(f)->checkState(0) == Qt::Checked) ? 1 : 0;
+      }
+      messages += (checked > 0) ? 1 : 0;
+      signalCount += checked;
+    }
+    countLabel->setText(QString("%1 signal%2 across %3 message%4 - %3 figure%4 per log")
+                            .arg(signalCount)
+                            .arg(signalCount == 1 ? "" : "s")
+                            .arg(messages)
+                            .arg(messages == 1 ? "" : "s"));
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(messages > 0);
+  };
+
+  // Ticking a message ticks its signals; ticking signals drives the
+  // message's own box back to checked/part-checked/clear. The guard stops
+  // each of those from re-entering through the other.
+  bool syncing = false;
+  connect(signalTree, &QTreeWidget::itemChanged, &chooser, [&](QTreeWidgetItem* item, int) {
+    if (syncing)
+    {
+      return;
+    }
+    syncing = true;
+    if (item->childCount() > 0)
+    {
+      const Qt::CheckState state = item->checkState(0);
+      if (state != Qt::PartiallyChecked)
+      {
+        for (int f = 0; f < item->childCount(); ++f)
+        {
+          item->child(f)->setCheckState(0, state);
+        }
+      }
+    }
+    else if (QTreeWidgetItem* topicItem = item->parent())
+    {
+      int checked = 0;
+      for (int f = 0; f < topicItem->childCount(); ++f)
+      {
+        checked += (topicItem->child(f)->checkState(0) == Qt::Checked) ? 1 : 0;
+      }
+      topicItem->setCheckState(0, checked == 0 ? Qt::Unchecked
+                                               : (checked == topicItem->childCount() ? Qt::Checked
+                                                                                     : Qt::PartiallyChecked));
+    }
+    syncing = false;
+    updateCount();
+  });
+
+  connect(clearButton, &QPushButton::clicked, &chooser, [signalTree]() {
+    for (int t = 0; t < signalTree->topLevelItemCount(); ++t)
+    {
+      signalTree->topLevelItem(t)->setCheckState(0, Qt::Unchecked);
+    }
+  });
+
+  // Matching a message shows all of it; matching a signal shows that
+  // signal under its message, and opens the message so it can be seen -
+  // typing "esc_temperature" is meant to leave exactly the four of them
+  // on screen.
+  connect(signalSearch, &QLineEdit::textChanged, &chooser, [signalTree](const QString& text) {
+    const QString needle = text.trimmed();
+    for (int t = 0; t < signalTree->topLevelItemCount(); ++t)
+    {
+      QTreeWidgetItem* topicItem = signalTree->topLevelItem(t);
+      if (needle.isEmpty())
+      {
+        topicItem->setHidden(false);
+        topicItem->setExpanded(false);
+        for (int f = 0; f < topicItem->childCount(); ++f)
+        {
+          topicItem->child(f)->setHidden(false);
+        }
+        continue;
+      }
+      const bool topicMatches = topicItem->text(0).contains(needle, Qt::CaseInsensitive);
+      int visibleFields = 0;
+      for (int f = 0; f < topicItem->childCount(); ++f)
+      {
+        QTreeWidgetItem* fieldItem = topicItem->child(f);
+        const bool show = topicMatches || fieldItem->text(0).contains(needle, Qt::CaseInsensitive);
+        fieldItem->setHidden(!show);
+        visibleFields += show ? 1 : 0;
+      }
+      topicItem->setHidden(!topicMatches && visibleFields == 0);
+      topicItem->setExpanded(!topicMatches && visibleFields > 0);
+    }
+  });
+
+  updateCount();
+  ScreenScaling::applyPreferredSize(&chooser, 620, 660);
+  if (chooser.exec() != QDialog::Accepted)
+  {
+    return;
+  }
+
+  logcsv::Selection selection;
+  for (int t = 0; t < signalTree->topLevelItemCount(); ++t)
+  {
+    const QTreeWidgetItem* topicItem = signalTree->topLevelItem(t);
+    QSet<QString> fields;
+    for (int f = 0; f < topicItem->childCount(); ++f)
+    {
+      const QTreeWidgetItem* fieldItem = topicItem->child(f);
+      if (fieldItem->checkState(0) == Qt::Checked)
+      {
+        fields.insert(fieldItem->data(0, Qt::UserRole).toString());
+      }
+    }
+    if (fields.isEmpty())
+    {
+      continue;
+    }
+    // Every field ticked is recorded as "the whole message", which is
+    // what makes the export skip the message's own timestamp columns -
+    // they are the X axis, not signals to draw on it.
+    const bool all = fields.size() == topicItem->childCount();
+    selection.topics.insert(topicItem->data(0, Qt::UserRole).toString(), all ? QSet<QString>() : fields);
+  }
+
+  const QString suggested = QDir(folder).filePath(QFileInfo(folder).fileName() + "_plots.pdf");
+  const QString path = QFileDialog::getSaveFileName(
+      this,
+      QString("Plot %1 log%2, %3 message%4 each")
+          .arg(logs.size())
+          .arg(logs.size() == 1 ? "" : "s")
+          .arg(selection.topics.size())
+          .arg(selection.topics.size() == 1 ? "" : "s"),
+      suggested, "PDF report (*.pdf)");
+  if (path.isEmpty())
+  {
+    return;
+  }
+
+  // Parsing a folder of logs takes long enough - a single .ulg can be
+  // over 100 MB - that it has to be interruptible and has to say which
+  // file it is on.
+  QProgressDialog progress(QString("Plotting %1 logs...").arg(logs.size()), "Cancel", 0, logs.size(), this);
+  progress.setWindowModality(Qt::WindowModal);
+  progress.setMinimumDuration(0);
+  progress.setValue(0);
+
+  logbatch::Options options;
+  options.selection = selection;
+  const logbatch::Result result =
+      logbatch::exportFolderPdf(logs, path, folder, options, [&](int done, int total, const QString& name) {
+        progress.setMaximum(total);
+        progress.setValue(done);
+        progress.setLabelText(QString("Plotting %1 (%2 of %3)...").arg(name).arg(done + 1).arg(total));
+        QApplication::processEvents();
+        return !progress.wasCanceled();
+      });
+  progress.setValue(logs.size());
+
+  if (!result.error.isEmpty())
+  {
+    QMessageBox::warning(this, "Export Failed", result.error);
+    return;
+  }
+
+  QString message = QString("%1 figure%2 from %3 of %4 log%5 written to:\n%6")
+                        .arg(result.figuresDrawn)
+                        .arg(result.figuresDrawn == 1 ? "" : "s")
+                        .arg(result.filesDrawn)
+                        .arg(logs.size())
+                        .arg(logs.size() == 1 ? "" : "s")
+                        .arg(path);
+  if (result.cancelled)
+  {
+    message.prepend("Cancelled - what had been plotted was kept.\n\n");
+  }
+  if (!result.skipped.isEmpty())
+  {
+    // Named rather than counted: "3 skipped" leaves the user to work out
+    // which three and why.
+    QStringList shown = result.skipped.mid(0, 12);
+    if (result.skipped.size() > shown.size())
+    {
+      shown << QString("... and %1 more").arg(result.skipped.size() - shown.size());
+    }
+    message += QString("\n\nSkipped:\n  %1").arg(shown.join("\n  "));
+  }
+  QMessageBox::information(this, "Folder Plotted", message);
 }
 
 void ULogViewerWindow::onExportReportClicked()

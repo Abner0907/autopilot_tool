@@ -12,6 +12,7 @@
 #include <QTextFrame>
 #include <QUrl>
 
+#include <algorithm>
 #include <memory>
 
 #include "docx_writer.h"
@@ -58,10 +59,6 @@ QString headlineChartUrl()
 {
   return QString("chart:headline");
 }
-
-// Width in layout pixels. QTextDocument multiplies this by the paint
-// device's DPI ratio, so one number suits both the screen and the PDF.
-constexpr int kChartWidth = 620;
 
 QString formatClock(double seconds)
 {
@@ -135,7 +132,7 @@ QString findingBlock(const Finding& finding, const QString& whereLabel)
 }
 }  // namespace
 
-QString reportToHtml(const Report& report, const QVector<int>& chapterPages)
+QString reportToHtml(const Report& report, const QVector<int>& chapterPages, ChartWidths widths)
 {
   const bool showPages = !chapterPages.isEmpty();
   QString html;
@@ -231,7 +228,7 @@ QString reportToHtml(const Report& report, const QVector<int>& chapterPages)
     {
       if (report.hasHeadlineChart)
       {
-        html += QString("<p><img src=\"%1\" width=\"%2\"/></p>").arg(headlineChartUrl()).arg(kChartWidth);
+        html += QString("<p><img src=\"%1\" width=\"%2\"/></p>").arg(headlineChartUrl()).arg(widths.headline);
       }
       else
       {
@@ -348,7 +345,7 @@ QString reportToHtml(const Report& report, const QVector<int>& chapterPages)
       }
       for (int i = 0; i < section->charts.size(); ++i)
       {
-        html += QString("<p><img src=\"%1\" width=\"%2\"/></p>").arg(chartUrl(section->number, i)).arg(kChartWidth);
+        html += QString("<p><img src=\"%1\" width=\"%2\"/></p>").arg(chartUrl(section->number, i)).arg(widths.inSection);
       }
     }
 
@@ -515,6 +512,11 @@ bool writeReportPdf(const Report& report, const QString& path, QString* error)
   {
     QPdfWriter writer(path);
     writer.setPageSize(QPageSize(QPageSize::A4));
+    // Landscape: the report's widest tables (the analysis matrix, seven
+    // columns) wrapped every cell over several lines on a portrait page.
+    // A turned page fits each row on one line and gives the charts half
+    // as much width again.
+    writer.setPageOrientation(QPageLayout::Landscape);
     writer.setTitle("Flight Log Analysis Report");
     writer.setCreator("Autopilot Tools");
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
@@ -536,6 +538,24 @@ bool writeReportPdf(const Report& report, const QString& path, QString* error)
     document.setPageSize(QSizeF(writer.width() - 2 * inset, writer.height() - 2 * inset));
     fillDocument(document, report);
 
+    // Figure widths are given to the rich-text engine in layout pixels at
+    // 96 dpi and scaled up by the device's resolution, so the page's own
+    // size has to come back down the same way before it can be used as a
+    // figure width. 92% of the text column leaves the figures visibly
+    // inset rather than running edge to edge.
+    const double pixelsAt96Dpi = 96.0 / writer.resolution();
+    const double contentWidth = (writer.width() - 2 * inset) * pixelsAt96Dpi;
+    const double contentHeight = (writer.height() - 2 * inset) * pixelsAt96Dpi;
+    ChartWidths chartWidths;
+    chartWidths.inSection = static_cast<int>(contentWidth * 0.92);
+    // A landscape page is short enough that the 3:2 headline chart would
+    // be taller than the text column if it took the full width - and an
+    // image taller than a page is not moved to the next one, it is cut
+    // off by the paginator. Cap it on height instead.
+    constexpr double kHeadlineAspect = 1000.0 / 1500.0;  // see fillDocument()
+    chartWidths.headline =
+        static_cast<int>(std::min(contentWidth * 0.92, contentHeight * 0.95 / kHeadlineAspect));
+
     // The contents can only carry page numbers once the document has been
     // laid out, and filling them in can move what comes after. So:
     // measure, rewrite, measure again, until the numbers stop changing.
@@ -549,7 +569,7 @@ bool writeReportPdf(const Report& report, const QString& path, QString* error)
     QVector<int> pages(report.chapters.size(), 0);
     for (int pass = 0; pass < 4; ++pass)
     {
-      document.setHtml(reportToHtml(report, pages));
+      document.setHtml(reportToHtml(report, pages, chartWidths));
       positions = measureHeadings(document, headings);
       QVector<int> measured(report.chapters.size(), 0);
       for (int i = 0; i < positions.size() && i < measured.size(); ++i)
@@ -603,6 +623,17 @@ bool writeReportPdf(const Report& report, const QString& path, QString* error)
 bool writeReportDocx(const Report& report, const QString& path, QString* error)
 {
   DocxWriter docx;
+  // Landscape, for the same reason as the PDF: the wide tables fit a row
+  // per line instead of wrapping every cell. Set before any content -
+  // table columns are sized against the text width as they are added.
+  docx.setLandscape(true);
+
+  // Figures span most of the text column, whatever the orientation makes
+  // that. The headline chart is 3:2, so on a landscape page it is capped
+  // on height instead: A4 landscape leaves about 6.5 in of text height
+  // once the 2 cm margins are taken off.
+  const double imageWidth = docx.contentWidthInches() * 0.9;
+  const double headlineWidth = std::min(imageWidth, 6.2 / (1000.0 / 1500.0));
 
   const auto severityRun = [](Severity severity, int halfPoints = 20) {
     DocxWriter::Run run;
@@ -717,7 +748,7 @@ bool writeReportDocx(const Report& report, const QString& path, QString* error)
     {
       if (report.hasHeadlineChart)
       {
-        docx.addImage(renderChart(report.headlineChart, QSize(1500, 1000)), 6.0);
+        docx.addImage(renderChart(report.headlineChart, QSize(1500, 1000)), headlineWidth);
       }
       else
       {
@@ -826,7 +857,7 @@ bool writeReportDocx(const Report& report, const QString& path, QString* error)
       }
       for (const Chart& chart : section->charts)
       {
-        docx.addImage(renderChart(chart), 6.0);
+        docx.addImage(renderChart(chart), imageWidth);
       }
     }
 

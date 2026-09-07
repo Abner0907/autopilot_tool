@@ -14,7 +14,18 @@ namespace loganalysis
 // list (the screen view) to leave it out, or one entry per chapter in
 // chapter order. The PDF writer measures them and comes back for a second
 // pass - see writeReportPdf().
-QString reportToHtml(const Report& report, const QVector<int>& chapterPages = {});
+// Figure widths in layout pixels. The defaults suit the on-screen
+// preview; the PDF export passes what its (wider, landscape) page can
+// hold. The headline chart is the taller of the two shapes - 3:2 against
+// the in-section charts' 2.4:1 - so on a page short enough for its height
+// to bind before its width, it gets the narrower number.
+struct ChartWidths
+{
+  int inSection = 620;
+  int headline = 620;
+};
+
+QString reportToHtml(const Report& report, const QVector<int>& chapterPages = {}, ChartWidths widths = {});
 
 // Fills `document` with the report and the rendered charts. The same call
 // backs the Analysis tab and the PDF, so what you read on screen is

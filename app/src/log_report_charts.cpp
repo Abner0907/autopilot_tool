@@ -57,21 +57,12 @@ QString formatTick(double value, double step)
   const int decimals = step >= 1.0 ? 0 : std::min(3, static_cast<int>(std::ceil(-std::log10(step))));
   return QString::number(value, 'f', decimals);
 }
-}  // namespace
 
-QImage renderChart(const Chart& chart, const QSize& size)
+// Draws the chart across [0, 0, size], on a painter that is already set
+// up (background filled, transform in place). Both entry points below are
+// this function plus the plumbing for their device.
+void drawChart(QPainter& painter, const Chart& chart, const QSize& size)
 {
-  QImage image(size, QImage::Format_RGB32);
-  image.fill(Qt::white);
-  if (chart.series.isEmpty())
-  {
-    return image;
-  }
-
-  QPainter painter(&image);
-  painter.setRenderHint(QPainter::Antialiasing, true);
-  painter.setRenderHint(QPainter::TextAntialiasing, true);
-
   QFont font = painter.font();
   font.setPixelSize(22);
   painter.setFont(font);
@@ -97,7 +88,7 @@ QImage renderChart(const Chart& chart, const QSize& size)
   }
   if (xMin > xMax || yMin > yMax)
   {
-    return image;
+    return;
   }
 
   // A threshold only belongs on the axis if it is anywhere near the data;
@@ -127,9 +118,58 @@ QImage renderChart(const Chart& chart, const QSize& size)
     xMax = xMin + 1.0;
   }
 
+  // --- legend measurement -------------------------------------------
+  // Measured before the plot area is laid out, because a legend too wide
+  // for one row takes rows of its own above the axes and the plot has to
+  // start below them. Plotting a whole message puts every one of its
+  // fields on one figure, which is a dozen entries often enough that
+  // clipping them at the right edge is not an option.
+  const bool hasLegend = chart.series.size() > 1 || !chart.series.first().name.isEmpty();
+  constexpr double kLegendLineWidth = 40.0;   // the colour sample
+  constexpr double kLegendTextGap = 6.0;      // sample to text
+  constexpr double kLegendEntryGap = 52.0;    // entry to entry
+  const double legendRowHeight = metrics.height() * 1.25;
+  QVector<double> legendWidths;
+  double legendTotal = 0.0;
+  if (hasLegend)
+  {
+    for (const ChartSeries& series : chart.series)
+    {
+      const double width = kLegendLineWidth + kLegendTextGap + metrics.horizontalAdvance(series.name) + 10.0;
+      legendWidths.append(width);
+      legendTotal += width + kLegendEntryGap;
+    }
+  }
+
   // --- plot area ----------------------------------------------------
   const double titleHeight = chart.title.isEmpty() ? 8.0 : metrics.height() + 14.0;
-  QRectF plot(96.0, titleHeight + 10.0, size.width() - 130.0, size.height() - titleHeight - 78.0);
+  // The title occupies the left of the first row, so a legend sharing it
+  // has only what is left of the width.
+  const double titleWidth = chart.title.isEmpty() ? 0.0 : metrics.horizontalAdvance(chart.title) + 24.0;
+  const double legendAreaWidth = size.width() - 130.0;
+  const bool legendWraps = hasLegend && legendTotal > legendAreaWidth - titleWidth;
+
+  // Rows the wrapped legend needs, packed greedily - the same order they
+  // are drawn in below, so the two cannot disagree.
+  int legendRows = 0;
+  if (legendWraps)
+  {
+    double rowWidth = 0.0;
+    legendRows = 1;
+    for (double width : legendWidths)
+    {
+      if (rowWidth > 0.0 && rowWidth + width > legendAreaWidth)
+      {
+        ++legendRows;
+        rowWidth = 0.0;
+      }
+      rowWidth += width + kLegendEntryGap;
+    }
+  }
+  const double legendBlockHeight = legendRows * legendRowHeight;
+
+  QRectF plot(96.0, titleHeight + legendBlockHeight + 10.0, size.width() - 130.0,
+              size.height() - titleHeight - legendBlockHeight - 78.0);
 
   if (chart.equalAxes)
   {
@@ -247,31 +287,75 @@ QImage renderChart(const Chart& chart, const QSize& size)
   painter.setClipping(false);
 
   // --- legend -------------------------------------------------------
-  if (chart.series.size() > 1 || !chart.series.first().name.isEmpty())
+  // One row that fits sits at the top right, beside the title, as it
+  // always has. One that does not is packed into full-width rows between
+  // the title and the axes instead of running off the edge.
+  if (hasLegend)
   {
-    double width = 0.0;
-    for (const ChartSeries& series : chart.series)
-    {
-      width += metrics.horizontalAdvance(series.name) + 62.0;
-    }
-    double x = std::max(plot.left(), plot.right() - width);
-    const double y = 6.0;
+    double x = legendWraps ? plot.left() : std::max(plot.left(), plot.right() - legendTotal);
+    double y = legendWraps ? titleHeight : 6.0;
     for (int i = 0; i < chart.series.size(); ++i)
     {
+      const double width = legendWidths[i];
+      if (legendWraps && x > plot.left() && x + width > plot.left() + legendAreaWidth)
+      {
+        x = plot.left();
+        y += legendRowHeight;
+      }
       QPen pen(seriesColour(i), 3.0);
       if (chart.series[i].style == ChartStyle::Dashed)
       {
         pen.setStyle(Qt::DashLine);
       }
       painter.setPen(pen);
-      painter.drawLine(QPointF(x, y + metrics.height() / 2.0), QPointF(x + 40.0, y + metrics.height() / 2.0));
+      painter.drawLine(QPointF(x, y + metrics.height() / 2.0),
+                        QPointF(x + kLegendLineWidth, y + metrics.height() / 2.0));
       painter.setPen(QColor(0x37, 0x47, 0x4f));
-      const double textWidth = metrics.horizontalAdvance(chart.series[i].name) + 10.0;
-      painter.drawText(QRectF(x + 46.0, y, textWidth, metrics.height()), Qt::AlignLeft | Qt::AlignVCenter,
-                        chart.series[i].name);
-      x += textWidth + 52.0;
+      painter.drawText(QRectF(x + kLegendLineWidth + kLegendTextGap, y, width, metrics.height()),
+                        Qt::AlignLeft | Qt::AlignVCenter, chart.series[i].name);
+      x += width + kLegendEntryGap;
     }
   }
+}
+}  // namespace
+
+QImage renderChart(const Chart& chart, const QSize& size)
+{
+  QImage image(size, QImage::Format_RGB32);
+  image.fill(Qt::white);
+  if (chart.series.isEmpty())
+  {
+    return image;
+  }
+
+  QPainter painter(&image);
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  painter.setRenderHint(QPainter::TextAntialiasing, true);
+  drawChart(painter, chart, size);
   return image;
+}
+
+void paintChart(QPainter& painter, const Chart& chart, const QRectF& target, double logicalHeight)
+{
+  if (target.width() <= 0.0 || target.height() <= 0.0 || logicalHeight <= 0.0)
+  {
+    return;
+  }
+  // The logical page is as many pixels wide as the target's aspect ratio
+  // calls for, so the scale below is the same on both axes and the text
+  // and line weights keep their proportions.
+  const QSize logicalSize(qRound(target.width() / target.height() * logicalHeight), qRound(logicalHeight));
+
+  painter.save();
+  painter.fillRect(target, Qt::white);
+  if (!chart.series.isEmpty())
+  {
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::TextAntialiasing, true);
+    painter.translate(target.topLeft());
+    painter.scale(target.height() / logicalHeight, target.height() / logicalHeight);
+    drawChart(painter, chart, logicalSize);
+  }
+  painter.restore();
 }
 }  // namespace loganalysis

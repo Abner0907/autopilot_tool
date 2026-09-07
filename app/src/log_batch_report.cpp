@@ -1,0 +1,564 @@
+#include "log_batch_report.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QFont>
+#include <QFontMetricsF>
+#include <QLocale>
+#include <QMarginsF>
+#include <QPageLayout>
+#include <QPageSize>
+#include <QPainter>
+#include <QPdfWriter>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <memory>
+#include <vector>
+
+#include "dataflash_parser.h"
+#include "log_analysis.h"
+#include "log_report_charts.h"
+#include "tlog_parser.h"
+#include "ulog_decrypt.h"
+#include "ulog_parser.h"
+
+namespace logbatch
+{
+namespace
+{
+// Opens one log the way the viewer does: the format comes from the file's
+// leading bytes rather than its extension, since an ArduPilot log is as
+// likely to be called .BIN as .bin and a mis-named file should still
+// read.
+//
+// `bytes` has to outlive the returned parser - both ULogParser and
+// DataflashParser point into it.
+std::unique_ptr<LogSource> openLog(const QString& path, std::vector<char>& bytes, QString* error)
+{
+  QFile file(path);
+  if (!file.open(QIODevice::ReadOnly))
+  {
+    *error = "could not be opened";
+    return nullptr;
+  }
+  QByteArray raw = file.readAll();
+  file.close();
+
+  if (ulogdecrypt::isEncrypted(raw.constData(), static_cast<size_t>(raw.size())))
+  {
+    // Only the key our own firmware builds use is tried. A batch export
+    // is unattended by nature, so a log needing a different key is
+    // reported and skipped rather than stopping the run on a dialog -
+    // open that one in the viewer, where it can be asked for.
+    const QByteArray key = ulogdecrypt::builtInVehicleDrone();
+    if (!ulogdecrypt::vehicleDroneMatches(raw, key))
+    {
+      *error = "encrypted with a key this build does not have - open it in the viewer";
+      return nullptr;
+    }
+    QString decryptError;
+    raw = ulogdecrypt::decrypt(raw, key, &decryptError);
+    if (raw.isEmpty())
+    {
+      *error = decryptError.isEmpty() ? QString("could not be decrypted") : decryptError;
+      return nullptr;
+    }
+  }
+
+  bytes.assign(raw.begin(), raw.end());
+  raw.clear();
+
+  try
+  {
+    if (DataflashParser::looksLikeDataflash(bytes.data(), bytes.size()))
+    {
+      return std::make_unique<DataflashParser>(bytes.data(), bytes.size(), /*parseData=*/true);
+    }
+    if (TlogParser::looksLikeTlog(bytes.data(), bytes.size()))
+    {
+      return std::make_unique<TlogParser>(bytes.data(), bytes.size());
+    }
+    ULogParser::DataStream stream(bytes.data(), bytes.size());
+    return std::make_unique<ULogParser>(stream, /*parseData=*/true);
+  }
+  catch (const std::exception& e)
+  {
+    *error = QString("could not be parsed - %1").arg(e.what());
+    return nullptr;
+  }
+}
+
+// The log's time origin, so every figure in a file shares one X axis -
+// the same rule the viewer's plots use.
+double logStartUsec(const LogSource& log)
+{
+  double start = 0.0;
+  bool have = false;
+  for (const auto& [topic, series] : log.timeseries())
+  {
+    (void)topic;
+    if (series.timestamps.empty())
+    {
+      continue;
+    }
+    const double first = static_cast<double>(series.timestamps.front());
+    if (!have || first < start)
+    {
+      start = first;
+      have = true;
+    }
+  }
+  return start;
+}
+
+// Copies one field into a chart series, dropping non-finite samples (a
+// field is NaN wherever the value was not available, and a NaN in a
+// polyline makes the painter discard the whole thing).
+//
+// Long fields are reduced to the smallest and largest value within each
+// of `maxPoints` equal index buckets, in the order they occur. That is
+// what the plot widget draws when zoomed out, and for the same reason:
+// the result is indistinguishable at page resolution but bounded in size,
+// where the raw field can be millions of samples.
+loganalysis::ChartSeries buildSeries(const QString& name, const std::vector<uint64_t>& timestamps,
+                                     const std::vector<double>& values, double startUsec, int maxPoints)
+{
+  loganalysis::ChartSeries series;
+  series.name = name;
+
+  const size_t count = std::min(timestamps.size(), values.size());
+  const auto timeAt = [&](size_t i) { return (static_cast<double>(timestamps[i]) - startUsec) / 1e6; };
+
+  if (maxPoints <= 0 || count <= static_cast<size_t>(maxPoints) * 2)
+  {
+    series.x.reserve(count);
+    series.y.reserve(count);
+    for (size_t i = 0; i < count; ++i)
+    {
+      if (std::isfinite(values[i]))
+      {
+        series.x.push_back(timeAt(i));
+        series.y.push_back(values[i]);
+      }
+    }
+    return series;
+  }
+
+  const size_t buckets = static_cast<size_t>(maxPoints);
+  series.x.reserve(buckets * 2);
+  series.y.reserve(buckets * 2);
+  for (size_t b = 0; b < buckets; ++b)
+  {
+    const size_t from = count * b / buckets;
+    const size_t to = count * (b + 1) / buckets;
+    size_t lowest = count;
+    size_t highest = count;
+    for (size_t i = from; i < to; ++i)
+    {
+      if (!std::isfinite(values[i]))
+      {
+        continue;
+      }
+      if (lowest == count || values[i] < values[lowest])
+      {
+        lowest = i;
+      }
+      if (highest == count || values[i] > values[highest])
+      {
+        highest = i;
+      }
+    }
+    if (lowest == count)
+    {
+      continue;  // every sample in this bucket was non-finite
+    }
+    // In sample order, so the line joins the extremes the way the signal
+    // actually moved between them.
+    const size_t first = std::min(lowest, highest);
+    const size_t second = std::max(lowest, highest);
+    series.x.push_back(timeAt(first));
+    series.y.push_back(values[first]);
+    if (second != first)
+    {
+      series.x.push_back(timeAt(second));
+      series.y.push_back(values[second]);
+    }
+  }
+  return series;
+}
+
+// A message's own clock fields. They are the X axis, not signals on it,
+// and plotting one puts a ramp of raw microseconds through a chart and
+// flattens everything else on it into a line. Picked explicitly they are
+// still honoured - it is only "the whole message" that skips them.
+bool isTimestampField(const QString& field)
+{
+  return field == "timestamp" || field == "timestamp_sample";
+}
+
+// One figure per message: every selected field of it on one pair of axes.
+QVector<loganalysis::Chart> buildCharts(const LogSource& log, const Options& options)
+{
+  const double startUsec = logStartUsec(log);
+
+  // Messages in name order, so the same signal lands in the same place in
+  // every file's section and the sections can be read side by side.
+  QStringList topics = options.selection.topics.keys();
+  std::sort(topics.begin(), topics.end());
+
+  QVector<loganalysis::Chart> charts;
+  for (const QString& topic : topics)
+  {
+    const auto found = log.timeseries().find(topic.toStdString());
+    if (found == log.timeseries().end() || found->second.timestamps.empty())
+    {
+      continue;  // this log does not carry that message
+    }
+    const LogSource::Timeseries& series = found->second;
+    const QSet<QString> wanted = options.selection.topics.value(topic);
+
+    loganalysis::Chart chart;
+    chart.title = topic;
+    chart.xLabel = "time (s)";
+    for (const auto& column : series.data)
+    {
+      const QString field = QString::fromStdString(column.first);  // carries a leading '/'
+      if (wanted.isEmpty() ? isTimestampField(field.mid(1)) : !wanted.contains(field))
+      {
+        continue;
+      }
+      if (column.second.empty())
+      {
+        continue;
+      }
+      loganalysis::ChartSeries built =
+          buildSeries(field.mid(1), series.timestamps, column.second, startUsec, options.maxPointsPerSeries);
+      if (!built.x.empty())
+      {
+        chart.series.append(built);
+      }
+    }
+    if (!chart.series.isEmpty())
+    {
+      charts.append(chart);
+    }
+  }
+  return charts;
+}
+
+QString formatDuration(double seconds)
+{
+  if (!(seconds > 0.0))
+  {
+    return "unknown length";
+  }
+  const int total = static_cast<int>(seconds + 0.5);
+  if (total >= 3600)
+  {
+    return QString("%1:%2:%3")
+        .arg(total / 3600)
+        .arg(total / 60 % 60, 2, 10, QChar('0'))
+        .arg(total % 60, 2, 10, QChar('0'));
+  }
+  return QString("%1:%2").arg(total / 60, 2, 10, QChar('0')).arg(total % 60, 2, 10, QChar('0'));
+}
+
+// How long the log runs, as the longest span any one message covers.
+//
+// Not (latest timestamp - earliest timestamp) across the file. Two things
+// break that: a message logged with an absolute time rather than the boot
+// clock, and a message left with an uninitialised timestamp - PX4's
+// position_setpoint_triplet is regularly written with one, and it alone
+// puts the end of a 53-minute flight 290,000 years out. So each message
+// is measured within itself, and any that claims to span more than a day
+// is disbelieved rather than allowed to set the answer.
+double logDurationSec(const LogSource& log)
+{
+  constexpr double kImplausibleSec = 24 * 3600.0;
+
+  double longest = 0.0;
+  for (const auto& [topic, series] : log.timeseries())
+  {
+    (void)topic;
+    if (series.timestamps.size() < 2)
+    {
+      continue;
+    }
+    const double span =
+        (static_cast<double>(series.timestamps.back()) - static_cast<double>(series.timestamps.front())) / 1e6;
+    if (span > kImplausibleSec)
+    {
+      continue;
+    }
+    longest = std::max(longest, span);
+  }
+  return longest;
+}
+
+
+// Text sizes are given in points and resolved against the writer's own
+// resolution, so they are the same physical size whatever it is set to.
+QFont pageFont(double points, bool bold = false)
+{
+  QFont font;
+  font.setPointSizeF(points);
+  font.setBold(bold);
+  return font;
+}
+}  // namespace
+
+QStringList findLogFiles(const QString& folder)
+{
+  static const QStringList kSuffixes = { "ulg", "bin", "tlog" };
+
+  QStringList paths;
+  const QFileInfoList entries = QDir(folder).entryInfoList(QDir::Files | QDir::Readable, QDir::Name);
+  for (const QFileInfo& entry : entries)
+  {
+    if (kSuffixes.contains(entry.suffix().toLower()))
+    {
+      paths.append(entry.absoluteFilePath());
+    }
+  }
+  return paths;
+}
+
+MessageFields listSignals(const QStringList& paths, QString* fromFile)
+{
+  for (const QString& path : paths)
+  {
+    std::vector<char> bytes;
+    QString error;
+    const std::unique_ptr<LogSource> log = openLog(path, bytes, &error);
+    if (!log)
+    {
+      continue;
+    }
+    MessageFields found;
+    for (const auto& [topic, series] : log->timeseries())
+    {
+      if (series.timestamps.empty() || series.data.empty())
+      {
+        continue;
+      }
+      QStringList fields;
+      for (const auto& column : series.data)
+      {
+        fields << QString::fromStdString(column.first);
+      }
+      found.insert(QString::fromStdString(topic), fields);
+    }
+    if (found.isEmpty())
+    {
+      continue;
+    }
+    if (fromFile)
+    {
+      *fromFile = QFileInfo(path).fileName();
+    }
+    return found;
+  }
+  return {};
+}
+
+Result exportFolderPdf(const QStringList& logPaths, const QString& pdfPath, const QString& folderLabel,
+                       const Options& options, const std::function<bool(int, int, const QString&)>& progress)
+{
+  Result result;
+  if (logPaths.isEmpty())
+  {
+    result.error = "No log files to export.";
+    return result;
+  }
+  if (options.selection.isEmpty())
+  {
+    result.error = "Nothing is selected to plot.";
+    return result;
+  }
+
+  QPdfWriter writer(pdfPath);
+  writer.setPageSize(QPageSize(QPageSize::A4));
+  // Landscape, like the single-log report: a time series is a wide shape,
+  // and a turned page fits two of them one above the other at a
+  // proportion worth looking at.
+  writer.setPageOrientation(QPageLayout::Landscape);
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
+  writer.setPageMargins(QMarginsF(12, 12, 12, 12), QPageLayout::Millimeter);
+#else
+  writer.setMargins({ 12, 12, 12, 12 });
+#endif
+  writer.setTitle("Flight Log Plots");
+  writer.setCreator("Autopilot Tools");
+
+  QPainter painter(&writer);
+  if (!painter.isActive())
+  {
+    result.error = QString("Could not write %1").arg(pdfPath);
+    return result;
+  }
+
+  const double pageWidth = writer.width();
+  const double pageHeight = writer.height();
+  const int perPage = std::max(1, options.figuresPerPage);
+
+  const QFont titleFont = pageFont(17, /*bold=*/true);
+  const QFont headingFont = pageFont(13, /*bold=*/true);
+  const QFont bodyFont = pageFont(9);
+  const QFontMetricsF bodyMetrics(bodyFont, &writer);
+  const QFontMetricsF headingMetrics(headingFont, &writer);
+
+  const double gap = bodyMetrics.height() * 0.8;
+  double cursorY = 0.0;
+  bool pageStarted = false;
+
+  // A page is only started when there is something to put on it, so a
+  // folder where every log turns out to be unreadable still produces a
+  // valid one-page PDF rather than a trailing blank.
+  const auto newPage = [&]() {
+    if (pageStarted)
+    {
+      writer.newPage();
+    }
+    pageStarted = true;
+    cursorY = 0.0;
+  };
+
+  // --- cover ---------------------------------------------------------
+  newPage();
+  painter.setFont(titleFont);
+  painter.setPen(QColor(0x26, 0x32, 0x38));
+  painter.drawText(QRectF(0, cursorY, pageWidth, headingMetrics.height() * 1.6), Qt::AlignLeft | Qt::AlignVCenter,
+                    "Flight Log Plots");
+  cursorY += headingMetrics.height() * 1.9;
+
+  painter.setFont(bodyFont);
+  painter.setPen(QColor(0x54, 0x6e, 0x7a));
+  QStringList coverLines;
+  coverLines << QString("Folder: %1").arg(folderLabel);
+  coverLines << QString("%1 log file%2").arg(logPaths.size()).arg(logPaths.size() == 1 ? "" : "s");
+  QStringList selected = options.selection.topics.keys();
+  std::sort(selected.begin(), selected.end());
+  QStringList selectionLines;
+  for (const QString& topic : selected)
+  {
+    const QSet<QString> fields = options.selection.topics.value(topic);
+    if (fields.isEmpty())
+    {
+      selectionLines << QString("%1 (all fields)").arg(topic);
+      continue;
+    }
+    QStringList names;
+    for (const QString& field : fields)
+    {
+      names << field.mid(1);
+    }
+    names.sort();
+    selectionLines << QString("%1: %2").arg(topic, names.join(", "));
+  }
+  coverLines << QString("Plotted, one figure per message:");
+  for (const QString& line : selectionLines)
+  {
+    coverLines << QString("    %1").arg(line);
+  }
+  for (const QString& line : coverLines)
+  {
+    painter.drawText(QRectF(0, cursorY, pageWidth, bodyMetrics.height()), Qt::AlignLeft | Qt::AlignVCenter, line);
+    cursorY += bodyMetrics.height() * 1.35;
+  }
+
+  // --- one section per log -------------------------------------------
+  int index = 0;
+  for (const QString& path : logPaths)
+  {
+    const QString fileName = QFileInfo(path).fileName();
+    if (progress && !progress(index, static_cast<int>(logPaths.size()), fileName))
+    {
+      result.cancelled = true;
+      break;
+    }
+    ++index;
+
+    // The bytes and the parser go out of scope with each iteration: a
+    // folder's worth of parsed logs would not fit in memory, and a single
+    // .ulg can be well over 100 MB.
+    std::vector<char> bytes;
+    QString openError;
+    std::unique_ptr<LogSource> log = openLog(path, bytes, &openError);
+    if (!log)
+    {
+      result.skipped << QString("%1 - %2").arg(fileName, openError);
+      continue;
+    }
+
+    const QVector<loganalysis::Chart> charts = buildCharts(*log, options);
+    if (charts.isEmpty())
+    {
+      result.skipped << QString("%1 - holds none of the selected messages").arg(fileName);
+      continue;
+    }
+    const double duration = logDurationSec(*log);
+    log.reset();
+    bytes.clear();
+    bytes.shrink_to_fit();
+
+    // Each log opens its own page, so a section always starts at the top
+    // and the files can be flicked through.
+    newPage();
+    painter.setFont(headingFont);
+    painter.setPen(QColor(0x1f, 0x6f, 0xb2));
+    const double headingHeight = headingMetrics.height() * 1.35;
+    painter.drawText(QRectF(0, cursorY, pageWidth, headingHeight), Qt::AlignLeft | Qt::AlignVCenter,
+                      QString("%1. %2").arg(result.filesDrawn + 1).arg(fileName));
+    cursorY += headingHeight;
+
+    painter.setFont(bodyFont);
+    painter.setPen(QColor(0x54, 0x6e, 0x7a));
+    painter.drawText(QRectF(0, cursorY, pageWidth, bodyMetrics.height()), Qt::AlignLeft | Qt::AlignVCenter,
+                      QString("%1 - %2 - %3 figure%4")
+                          .arg(formatDuration(duration))
+                          .arg(QLocale().formattedDataSize(QFileInfo(path).size()))
+                          .arg(charts.size())
+                          .arg(charts.size() == 1 ? "" : "s"));
+    cursorY += bodyMetrics.height() * 1.6;
+    painter.setPen(QPen(QColor(0xcf, 0xd8, 0xdc), writer.resolution() / 300.0));
+    painter.drawLine(QPointF(0, cursorY), QPointF(pageWidth, cursorY));
+    cursorY += gap;
+
+    // Figures are all one size - the tallest that fits `perPage` of them
+    // under the section heading - so a signal is the same shape on every
+    // page and two logs can be compared by holding them side by side.
+    const double figureHeight = (pageHeight - cursorY - gap * (perPage - 1)) / perPage;
+    for (const loganalysis::Chart& chart : charts)
+    {
+      if (cursorY + figureHeight > pageHeight + 1.0)
+      {
+        newPage();
+        // A continued section still says which log it belongs to: a page
+        // of unlabelled axes is unreadable on its own.
+        painter.setFont(bodyFont);
+        painter.setPen(QColor(0x90, 0xa4, 0xae));
+        painter.drawText(QRectF(0, cursorY, pageWidth, bodyMetrics.height()), Qt::AlignLeft | Qt::AlignVCenter,
+                          QString("%1. %2 (continued)").arg(result.filesDrawn + 1).arg(fileName));
+        cursorY += bodyMetrics.height() * 1.6;
+      }
+      loganalysis::paintChart(painter, chart, QRectF(0, cursorY, pageWidth, figureHeight));
+      cursorY += figureHeight + gap;
+      ++result.figuresDrawn;
+    }
+    ++result.filesDrawn;
+  }
+
+  painter.end();
+
+  const QFileInfo written(pdfPath);
+  if (!written.exists() || written.size() == 0)
+  {
+    result.error = QString("Could not write %1").arg(pdfPath);
+  }
+  return result;
+}
+
+}  // namespace logbatch
