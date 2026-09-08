@@ -1,12 +1,13 @@
 #pragma once
 
 #include <QMap>
+#include <QVector>
 #include <QString>
 #include <QStringList>
 
 #include <functional>
 
-#include "log_csv_export.h"
+#include "log_source.h"
 
 // One PDF from a whole folder of flight logs.
 //
@@ -18,18 +19,42 @@
 // is picked in the viewer's curve tree.
 //
 // The document is organised the way the logs are: a heading per file, and
-// under it one figure per message, carrying every selected signal of that
-// message together. Signals of one message share a time base and usually
-// a unit, so they belong on one pair of axes; two messages do not, so
-// they get a figure each.
+// under it the figures asked for, in order.
+//
+// What goes on which figure is the caller's decision rather than a rule
+// here. The obvious default - a figure per message - is what the viewer
+// offers, since signals of one message share a time base and usually a
+// unit while two messages do not. But it is only a default: comparing an
+// ESC temperature against a battery current means putting two messages on
+// one pair of axes, and reading a message that mixes volts with amps
+// means splitting one message across two.
 namespace logbatch
 {
 
+// One signal on a figure. An empty `field` means every field of the
+// message - resolved against each log in turn, and skipping the message's
+// own timestamp columns, which are the X axis rather than signals on it.
+struct SignalRef
+{
+  QString topic;
+  QString field;  // carries the leading '/' the parser uses
+};
+
+// One pair of axes, carrying whatever was assigned to it.
+struct Figure
+{
+  // Empty takes the name from the messages drawn on it, which is what
+  // the per-message default wants.
+  QString title;
+  // Not "signals": Qt's moc turns that word into `public:`.
+  QVector<SignalRef> sources;
+};
+
 struct Options
 {
-  // Which messages, and within them which fields, to plot. An empty field
-  // set means every field of that message - see logcsv::Selection.
-  logcsv::Selection selection;
+  // The figures to draw, in the order they should appear. A log that
+  // carries none of a figure's signals simply does not get that figure.
+  QVector<Figure> figures;
   // Figures stacked on one landscape page.
   int figuresPerPage = 2;
   // Longest series drawn at full resolution. Anything above this is
@@ -43,8 +68,8 @@ struct Result
   int filesDrawn = 0;    // logs that produced at least one figure
   int figuresDrawn = 0;
   // Logs that produced nothing, each as "name - reason": unreadable,
-  // encrypted with an unknown key, or holding none of the selected
-  // messages.
+  // encrypted with an unknown key, or holding none of the signals asked
+  // for.
   QStringList skipped;
   // Set when the export stopped early; whatever was written is still on
   // disk and the counts above say how much.

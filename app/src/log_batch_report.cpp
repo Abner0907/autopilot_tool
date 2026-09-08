@@ -199,43 +199,79 @@ bool isTimestampField(const QString& field)
   return field == "timestamp" || field == "timestamp_sample";
 }
 
-// One figure per message: every selected field of it on one pair of axes.
+// The figures the caller asked for, resolved against this log.
+//
+// A signal names a message and a field; both are looked up here rather
+// than being carried in from whichever log was sampled to build the list,
+// so a folder whose logs differ slightly still plots what each of them
+// actually has. A figure none of whose signals are in this log is left
+// out rather than drawn empty.
 QVector<loganalysis::Chart> buildCharts(const LogSource& log, const Options& options)
 {
   const double startUsec = logStartUsec(log);
 
-  // Messages in name order, so the same signal lands in the same place in
-  // every file's section and the sections can be read side by side.
-  QStringList topics = options.selection.topics.keys();
-  std::sort(topics.begin(), topics.end());
-
   QVector<loganalysis::Chart> charts;
-  for (const QString& topic : topics)
+  for (const Figure& figure : options.figures)
   {
-    const auto found = log.timeseries().find(topic.toStdString());
-    if (found == log.timeseries().end() || found->second.timestamps.empty())
+    // Resolved first, so the series can be named knowing whether the
+    // figure ended up holding one message or several.
+    struct Resolved
     {
-      continue;  // this log does not carry that message
+      QString topic;
+      QString field;  // with its leading '/'
+      const LogSource::Timeseries* series;
+      const std::vector<double>* values;
+    };
+    QVector<Resolved> resolved;
+    QStringList topics;
+
+    for (const SignalRef& ref : figure.sources)
+    {
+      const auto found = log.timeseries().find(ref.topic.toStdString());
+      if (found == log.timeseries().end() || found->second.timestamps.empty())
+      {
+        continue;  // this log does not carry that message
+      }
+      const LogSource::Timeseries& series = found->second;
+      for (const auto& column : series.data)
+      {
+        const QString field = QString::fromStdString(column.first);
+        // An empty ref field means the whole message, minus its clocks.
+        if (ref.field.isEmpty() ? isTimestampField(field.mid(1)) : field != ref.field)
+        {
+          continue;
+        }
+        if (column.second.empty())
+        {
+          continue;
+        }
+        resolved.append({ ref.topic, field, &series, &column.second });
+        if (!topics.contains(ref.topic))
+        {
+          topics << ref.topic;
+        }
+      }
     }
-    const LogSource::Timeseries& series = found->second;
-    const QSet<QString> wanted = options.selection.topics.value(topic);
+    if (resolved.isEmpty())
+    {
+      continue;
+    }
 
     loganalysis::Chart chart;
-    chart.title = topic;
+    // A figure of one message is titled with it, which is what the
+    // per-message default wants; one holding several names them all,
+    // since "which signals are these" is the first thing asked of a
+    // figure that mixes them.
+    chart.title = figure.title.isEmpty() ? topics.join("  +  ") : figure.title;
     chart.xLabel = "time (s)";
-    for (const auto& column : series.data)
+    for (const Resolved& item : resolved)
     {
-      const QString field = QString::fromStdString(column.first);  // carries a leading '/'
-      if (wanted.isEmpty() ? isTimestampField(field.mid(1)) : !wanted.contains(field))
-      {
-        continue;
-      }
-      if (column.second.empty())
-      {
-        continue;
-      }
+      // Within one message the field name alone is unambiguous and keeps
+      // the legend short; across several it is not, so the message comes
+      // with it.
+      const QString name = (topics.size() == 1) ? item.field.mid(1) : (item.topic + item.field);
       loganalysis::ChartSeries built =
-          buildSeries(field.mid(1), series.timestamps, column.second, startUsec, options.maxPointsPerSeries);
+          buildSeries(name, item.series->timestamps, *item.values, startUsec, options.maxPointsPerSeries);
       if (!built.x.empty())
       {
         chart.series.append(built);
@@ -373,7 +409,7 @@ Result exportFolderPdf(const QStringList& logPaths, const QString& pdfPath, cons
     result.error = "No log files to export.";
     return result;
   }
-  if (options.selection.isEmpty())
+  if (options.figures.isEmpty())
   {
     result.error = "Nothing is selected to plot.";
     return result;
@@ -439,29 +475,21 @@ Result exportFolderPdf(const QStringList& logPaths, const QString& pdfPath, cons
   QStringList coverLines;
   coverLines << QString("Folder: %1").arg(folderLabel);
   coverLines << QString("%1 log file%2").arg(logPaths.size()).arg(logPaths.size() == 1 ? "" : "s");
-  QStringList selected = options.selection.topics.keys();
-  std::sort(selected.begin(), selected.end());
-  QStringList selectionLines;
-  for (const QString& topic : selected)
+  // The figures, spelled out: which signals share a pair of axes is a
+  // choice the reader cannot recover from the plots alone once messages
+  // are mixed on one, so it is recorded on the cover.
+  coverLines << QString("%1 figure%2 per log:").arg(options.figures.size()).arg(options.figures.size() == 1 ? "" : "s");
+  int figureNumber = 0;
+  for (const Figure& figure : options.figures)
   {
-    const QSet<QString> fields = options.selection.topics.value(topic);
-    if (fields.isEmpty())
+    ++figureNumber;
+    QStringList parts;
+    for (const SignalRef& ref : figure.sources)
     {
-      selectionLines << QString("%1 (all fields)").arg(topic);
-      continue;
+      parts << (ref.field.isEmpty() ? QString("%1 (all fields)").arg(ref.topic) : ref.topic + ref.field);
     }
-    QStringList names;
-    for (const QString& field : fields)
-    {
-      names << field.mid(1);
-    }
-    names.sort();
-    selectionLines << QString("%1: %2").arg(topic, names.join(", "));
-  }
-  coverLines << QString("Plotted, one figure per message:");
-  for (const QString& line : selectionLines)
-  {
-    coverLines << QString("    %1").arg(line);
+    const QString title = figure.title.isEmpty() ? QString() : QString("%1 - ").arg(figure.title);
+    coverLines << QString("    %1. %2%3").arg(figureNumber).arg(title, parts.join(", "));
   }
   for (const QString& line : coverLines)
   {
@@ -496,7 +524,7 @@ Result exportFolderPdf(const QStringList& logPaths, const QString& pdfPath, cons
     const QVector<loganalysis::Chart> charts = buildCharts(*log, options);
     if (charts.isEmpty())
     {
-      result.skipped << QString("%1 - holds none of the selected messages").arg(fileName);
+      result.skipped << QString("%1 - holds none of the signals asked for").arg(fileName);
       continue;
     }
     const double duration = logDurationSec(*log);

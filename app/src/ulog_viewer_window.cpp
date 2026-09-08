@@ -41,6 +41,8 @@
 #include <QProgressDialog>
 #include <QDir>
 #include <QRadioButton>
+#include <QSpinBox>
+#include <QStyledItemDelegate>
 #include <QSettings>
 #include <QTextBrowser>
 #include <QDrag>
@@ -115,6 +117,54 @@ QString logLevelName(char level)
 // Curves are identified by "<topic><field>", where the parser's field
 // names already start with '/' (e.g. "battery_status" + "/voltage_v").
 constexpr int kRoleCurveName = Qt::UserRole + 1;
+
+// Editors for the folder-plot chooser's two columns.
+//
+// Editability is a property of a whole row in QTreeWidget, so the column
+// that must not be edited (the signal names) is protected by a delegate
+// that refuses to make an editor, and the one that must be gets a spin
+// box. Without the first, clicking a message name would let it be
+// renamed, which would then no longer match anything in the log.
+class NoEditDelegate : public QStyledItemDelegate
+{
+public:
+  using QStyledItemDelegate::QStyledItemDelegate;
+  QWidget* createEditor(QWidget*, const QStyleOptionViewItem&, const QModelIndex&) const override
+  {
+    return nullptr;
+  }
+};
+
+// A figure number, edited in place. The value is kept as the cell's text
+// rather than as an int, because a message row whose signals are spread
+// over several figures has to be able to say so.
+class FigureNumberDelegate : public QStyledItemDelegate
+{
+public:
+  using QStyledItemDelegate::QStyledItemDelegate;
+
+  QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem&, const QModelIndex&) const override
+  {
+    auto* spin = new QSpinBox(parent);
+    spin->setRange(1, 99);
+    return spin;
+  }
+
+  void setEditorData(QWidget* editor, const QModelIndex& index) const override
+  {
+    auto* spin = qobject_cast<QSpinBox*>(editor);
+    // "1, 4" (a message split across figures) opens on the first of them.
+    const int current = index.data(Qt::DisplayRole).toString().section(',', 0, 0).trimmed().toInt();
+    spin->setValue(current > 0 ? current : 1);
+  }
+
+  void setModelData(QWidget* editor, QAbstractItemModel* model, const QModelIndex& index) const override
+  {
+    auto* spin = qobject_cast<QSpinBox*>(editor);
+    spin->interpretText();
+    model->setData(index, QString::number(spin->value()), Qt::DisplayRole);
+  }
+};
 
 // Passphrase for the hidden Analysis tab, stored as a SHA-256 digest so
 // the word itself is not sitting in the binary for `strings` to find.
@@ -2485,8 +2535,11 @@ void ULogViewerWindow::onExportFolderPlotsClicked()
                                       &chooser));
   chooserLayout->addWidget(
       new QLabel(QString("Signals listed from %1. Tick a message for all of it, or open it and tick\n"
-                          "individual signals. Each message with anything ticked becomes one figure,\n"
-                          "and each log becomes one section of the PDF.")
+                          "individual signals. Each log becomes one section of the PDF.\n\n"
+                          "The Figure column says which pair of axes a signal is drawn on: every\n"
+                          "message starts on one of its own, and giving two of them the same number\n"
+                          "puts them together. Click a number to change it - set it on a message to\n"
+                          "move all of its signals, or on a single signal to move just that one.")
                      .arg(listedFrom),
                  &chooser));
 
@@ -2500,26 +2553,45 @@ void ULogViewerWindow::onExportFolderPlotsClicked()
   // the message would draw all sixty-odd of its fields on one pair of
   // axes.
   auto* signalTree = new QTreeWidget(&chooser);
-  signalTree->setHeaderHidden(true);
+  signalTree->setColumnCount(2);
+  signalTree->setHeaderLabels({ "Message / signal", "Figure" });
+  signalTree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+  signalTree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
   signalTree->setSelectionMode(QAbstractItemView::NoSelection);
   signalTree->setUniformRowHeights(true);
+  signalTree->setItemDelegateForColumn(0, new NoEditDelegate(signalTree));
+  signalTree->setItemDelegateForColumn(1, new FigureNumberDelegate(signalTree));
+  // One click into the number, rather than a double-click nobody would
+  // guess at - the column is only useful if it is visibly editable.
+  signalTree->setEditTriggers(QAbstractItemView::CurrentChanged | QAbstractItemView::SelectedClicked |
+                              QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
+
+  // Every message starts on a figure of its own, numbered in the order
+  // they are listed. Unticked ones are numbered too, so ticking one later
+  // still gives it its own figure rather than dropping it onto someone
+  // else's. Gaps are closed up when the figures are built, so the numbers
+  // here only have to say what shares with what.
+  int nextFigure = 0;
   for (auto it = available.constBegin(); it != available.constEnd(); ++it)
   {
     const QSet<QString> picked = treeSelection.topics.value(it.key());
     const bool wholeTopic = treeSelection.topics.contains(it.key()) && picked.isEmpty();
+    const QString figureText = QString::number(++nextFigure);
 
-    auto* topicItem = new QTreeWidgetItem(signalTree, QStringList{ it.key() });
-    topicItem->setFlags(topicItem->flags() | Qt::ItemIsUserCheckable);
+    auto* topicItem = new QTreeWidgetItem(signalTree, QStringList{ it.key(), figureText });
+    topicItem->setFlags(topicItem->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsEditable);
     topicItem->setData(0, Qt::UserRole, it.key());
+    topicItem->setTextAlignment(1, Qt::AlignCenter);
 
     int checkedFields = 0;
     QStringList fields = it.value();
     fields.sort();
     for (const QString& field : fields)
     {
-      auto* fieldItem = new QTreeWidgetItem(topicItem, QStringList{ field.mid(1) });
-      fieldItem->setFlags(fieldItem->flags() | Qt::ItemIsUserCheckable);
+      auto* fieldItem = new QTreeWidgetItem(topicItem, QStringList{ field.mid(1), figureText });
+      fieldItem->setFlags(fieldItem->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsEditable);
       fieldItem->setData(0, Qt::UserRole, field);  // keeps the leading '/'
+      fieldItem->setTextAlignment(1, Qt::AlignCenter);
       const bool on = wholeTopic || picked.contains(field);
       fieldItem->setCheckState(0, on ? Qt::Checked : Qt::Unchecked);
       checkedFields += on ? 1 : 0;
@@ -2529,6 +2601,23 @@ void ULogViewerWindow::onExportFolderPlotsClicked()
                                     : (checkedFields == topicItem->childCount() ? Qt::Checked : Qt::PartiallyChecked));
   }
   chooserLayout->addWidget(signalTree, /*stretch=*/1);
+
+  // The figure numbers a message's signals are spread over, as the
+  // message's own cell shows them: one number, or the list of them.
+  const auto figuresOf = [](const QTreeWidgetItem* topicItem) {
+    QStringList numbers;
+    for (int f = 0; f < topicItem->childCount(); ++f)
+    {
+      const QString text = topicItem->child(f)->text(1);
+      if (!numbers.contains(text))
+      {
+        numbers << text;
+      }
+    }
+    std::sort(numbers.begin(), numbers.end(),
+              [](const QString& a, const QString& b) { return a.toInt() < b.toInt(); });
+    return numbers;
+  };
 
   auto* countLabel = new QLabel(&chooser);
   chooserLayout->addWidget(countLabel);
@@ -2557,24 +2646,61 @@ void ULogViewerWindow::onExportFolderPlotsClicked()
       messages += (checked > 0) ? 1 : 0;
       signalCount += checked;
     }
-    countLabel->setText(QString("%1 signal%2 across %3 message%4 - %3 figure%4 per log")
+    // Figures are counted from the numbers actually in use, since two
+    // messages sharing one are one figure and a message split over two
+    // is two.
+    QSet<int> figureNumbers;
+    for (int t = 0; t < signalTree->topLevelItemCount(); ++t)
+    {
+      const QTreeWidgetItem* topicItem = signalTree->topLevelItem(t);
+      for (int f = 0; f < topicItem->childCount(); ++f)
+      {
+        if (topicItem->child(f)->checkState(0) == Qt::Checked)
+        {
+          figureNumbers.insert(topicItem->child(f)->text(1).toInt());
+        }
+      }
+    }
+    countLabel->setText(QString("%1 signal%2 across %3 message%4 - %5 figure%6 per log")
                             .arg(signalCount)
                             .arg(signalCount == 1 ? "" : "s")
                             .arg(messages)
-                            .arg(messages == 1 ? "" : "s"));
-    buttons->button(QDialogButtonBox::Ok)->setEnabled(messages > 0);
+                            .arg(messages == 1 ? "" : "s")
+                            .arg(figureNumbers.size())
+                            .arg(figureNumbers.size() == 1 ? "" : "s"));
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(!figureNumbers.isEmpty());
   };
 
   // Ticking a message ticks its signals; ticking signals drives the
   // message's own box back to checked/part-checked/clear. The guard stops
   // each of those from re-entering through the other.
   bool syncing = false;
-  connect(signalTree, &QTreeWidget::itemChanged, &chooser, [&](QTreeWidgetItem* item, int) {
+  connect(signalTree, &QTreeWidget::itemChanged, &chooser, [&](QTreeWidgetItem* item, int column) {
     if (syncing)
     {
       return;
     }
     syncing = true;
+    if (column == 1)
+    {
+      // A number set on a message moves all of its signals; one set on a
+      // signal moves only that one, and the message then shows the list
+      // of figures its signals are spread over.
+      if (item->childCount() > 0)
+      {
+        for (int f = 0; f < item->childCount(); ++f)
+        {
+          item->child(f)->setText(1, item->text(1));
+        }
+      }
+      else if (QTreeWidgetItem* topicItem = item->parent())
+      {
+        topicItem->setText(1, figuresOf(topicItem).join(", "));
+      }
+      syncing = false;
+      updateCount();
+      return;
+    }
     if (item->childCount() > 0)
     {
       const Qt::CheckState state = item->checkState(0);
@@ -2648,38 +2774,64 @@ void ULogViewerWindow::onExportFolderPlotsClicked()
     return;
   }
 
-  logcsv::Selection selection;
+  // Grouped by the figure number each signal carries. A QMap so the
+  // figures come out in number order, and so the gaps left by unticked
+  // messages close up: what the numbers say is which signals share a
+  // pair of axes, not where the figure lands in the document.
+  QMap<int, QVector<logbatch::SignalRef>> byFigure;
   for (int t = 0; t < signalTree->topLevelItemCount(); ++t)
   {
     const QTreeWidgetItem* topicItem = signalTree->topLevelItem(t);
-    QSet<QString> fields;
+    const QString topic = topicItem->data(0, Qt::UserRole).toString();
+
+    QVector<QPair<int, QString>> ticked;  // figure number, field
+    QSet<int> numbers;
     for (int f = 0; f < topicItem->childCount(); ++f)
     {
       const QTreeWidgetItem* fieldItem = topicItem->child(f);
       if (fieldItem->checkState(0) == Qt::Checked)
       {
-        fields.insert(fieldItem->data(0, Qt::UserRole).toString());
+        const int number = fieldItem->text(1).toInt();
+        ticked.append({ number, fieldItem->data(0, Qt::UserRole).toString() });
+        numbers.insert(number);
       }
     }
-    if (fields.isEmpty())
+    if (ticked.isEmpty())
     {
       continue;
     }
-    // Every field ticked is recorded as "the whole message", which is
-    // what makes the export skip the message's own timestamp columns -
-    // they are the X axis, not signals to draw on it.
-    const bool all = fields.size() == topicItem->childCount();
-    selection.topics.insert(topicItem->data(0, Qt::UserRole).toString(), all ? QSet<QString>() : fields);
+
+    // A message wholly ticked onto one figure is recorded as the message
+    // itself rather than as a list of its fields: that is what resolves
+    // per log (so a log with an extra field plots it) and what skips the
+    // message's own timestamp columns.
+    if (ticked.size() == topicItem->childCount() && numbers.size() == 1)
+    {
+      byFigure[*numbers.constBegin()].append({ topic, QString() });
+      continue;
+    }
+    for (const auto& [number, field] : ticked)
+    {
+      byFigure[number].append({ topic, field });
+    }
+  }
+
+  logbatch::Options options;
+  for (auto it = byFigure.constBegin(); it != byFigure.constEnd(); ++it)
+  {
+    logbatch::Figure figure;
+    figure.sources = it.value();  // titled from the messages it holds
+    options.figures.append(figure);
   }
 
   const QString suggested = QDir(folder).filePath(QFileInfo(folder).fileName() + "_plots.pdf");
   const QString path = QFileDialog::getSaveFileName(
       this,
-      QString("Plot %1 log%2, %3 message%4 each")
+      QString("Plot %1 log%2, %3 figure%4 each")
           .arg(logs.size())
           .arg(logs.size() == 1 ? "" : "s")
-          .arg(selection.topics.size())
-          .arg(selection.topics.size() == 1 ? "" : "s"),
+          .arg(options.figures.size())
+          .arg(options.figures.size() == 1 ? "" : "s"),
       suggested, "PDF report (*.pdf)");
   if (path.isEmpty())
   {
@@ -2694,8 +2846,6 @@ void ULogViewerWindow::onExportFolderPlotsClicked()
   progress.setMinimumDuration(0);
   progress.setValue(0);
 
-  logbatch::Options options;
-  options.selection = selection;
   const logbatch::Result result =
       logbatch::exportFolderPdf(logs, path, folder, options, [&](int done, int total, const QString& name) {
         progress.setMaximum(total);
