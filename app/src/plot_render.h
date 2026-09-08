@@ -41,28 +41,55 @@ inline QString plotFormatValue(double v)
   return QString::number(v, 'g', 12);
 }
 
-// Formats an axis tick, given the spacing between ticks. Six significant
-// digits label neighbouring latitude ticks identically once zoomed in
-// (22.5432, 22.5432, 22.5432 ...); the digits actually needed are the ones
-// the step distinguishes, so derive the precision from the step instead of
-// fixing it.
+// Formats an axis tick, given the spacing between ticks.
+//
+// Always plain decimal, never scientific: 'g' formatting turns the 3000 s
+// mark of a long flight into "3e+03" and a 1.5 MHz-ish value into
+// "1.5e+06", which is unreadable as an axis - the reader has to decode an
+// exponent to know where they are on the plot. A tick is a position on a
+// ruler, so it is written the way a ruler is numbered.
+//
+// The number of decimals comes from the step rather than being fixed: six
+// significant digits label neighbouring latitude ticks identically once
+// zoomed in (22.5432, 22.5432, 22.5432 ...), while a step of 500 needs
+// none at all. Steps out of plotNiceTicks() are always 1, 2 or 5 x 10^n,
+// so the decimals the step itself needs are exactly the ones that tell
+// one tick from the next.
 inline QString plotFormatTick(double v, double step)
 {
-  if (!std::isfinite(v) || !(step > 0.0) || !std::isfinite(step))
+  if (!std::isfinite(v))
   {
-    return QString::number(v, 'g', 6);
+    return QString::number(v);  // inf/nan have no decimal form
   }
-  const int stepExp = static_cast<int>(std::floor(std::log10(step)));
-  // Ticks far from zero relative to the step (a latitude axis) need the
-  // extra significant digits; small ones stay short.
-  const int valueExp = (v == 0.0) ? 0 : static_cast<int>(std::floor(std::log10(std::abs(v))));
-  const int precision = std::min(15, std::max(1, valueExp - stepExp + 2));
-  QString s = QString::number(v, 'g', precision);
-  // 'g' trims to the shortest form, which can leave a rounded tick looking
-  // exact; that is fine, but strip a lone trailing "." if one survives.
-  if (s.endsWith('.'))
+  if (!(step > 0.0) || !std::isfinite(step))
   {
-    s.chop(1);
+    // No usable step: show enough to be going on with and drop the
+    // trailing zeros that padding to a fixed width would leave.
+    QString s = QString::number(v, 'f', 6);
+    if (s.contains('.'))
+    {
+      while (s.endsWith('0'))
+      {
+        s.chop(1);
+      }
+      if (s.endsWith('.'))
+      {
+        s.chop(1);
+      }
+    }
+    return s;
+  }
+
+  // The epsilon keeps a step that lands just under a power of ten
+  // (0.0999999... for 0.1, as the arithmetic in plotNiceTicks can leave
+  // it) from being charged an extra decimal it does not need.
+  const int stepExp = static_cast<int>(std::floor(std::log10(step) + 1e-9));
+  const int decimals = std::min(12, std::max(0, -stepExp));
+  QString s = QString::number(v, 'f', decimals);
+  // -0.0 is the same tick as 0.0 and reads as an error.
+  if (s.startsWith('-') && s.mid(1).toDouble() == 0.0)
+  {
+    s = s.mid(1);
   }
   return s;
 }

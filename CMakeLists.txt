@@ -128,6 +128,8 @@ set(AUTOPILOT_TOOLS_SOURCES
     app/src/log_analysis.h
     app/src/log_analyzers.cpp
     app/src/log_analyzers.h
+    app/src/log_batch_report.cpp
+    app/src/log_batch_report.h
     app/src/log_report.cpp
     app/src/pdf_outline.cpp
     app/src/log_report.h
