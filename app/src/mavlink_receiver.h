@@ -190,6 +190,13 @@ public:
   QString firmwareVersion() const { return _firmwareVersion; }
   bool hasFirmwareVersion() const { return _hasFirmwareVersion; }
 
+  // The board's identity string, read out of AUTOPILOT_VERSION's
+  // os_custom_version[8] followed by uid2[18] - 26 bytes that our
+  // firmware writes as ASCII text rather than as the git hash and binary
+  // chip UID the MAVLink spec describes. Empty until an AUTOPILOT_VERSION
+  // has been received.
+  QString uuidVersion() const { return _uuidVersion; }
+
   // Sends a shell command (NSH console) via SERIAL_CONTROL, matching
   // MAVLinkConsoleController::_sendSerialData in FlyDynamics3/QGC: device
   // SERIAL_CONTROL_DEV_SHELL, flags EXCLUSIVE|RESPOND|MULTI, chunked into
@@ -247,6 +254,7 @@ signals:
   // looks exactly like one that was never sent.
   void commandAckReceived(quint16 command, quint8 result);
   void firmwareVersionReceived(const QString& version);
+  void uuidVersionReceived(const QString& uuid);
 
   // Emitted for each fully-reassembled STATUSTEXT (chunks joined per
   // Vehicle::_handleStatusText/_chunkedStatusTextCompleted in
@@ -381,6 +389,7 @@ private:
 
   QString _firmwareVersion;
   bool _hasFirmwareVersion = false;
+  QString _uuidVersion;
 
   struct ChunkedStatusTextInfo
   {

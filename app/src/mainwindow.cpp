@@ -40,17 +40,6 @@ QFrame* outline(QWidget* content, QWidget* parent)
   return frame;
 }
 
-// The label font sizes/paddings below are in screen pixels rather than
-// points, so they have to be scaled for small screens explicitly - see
-// screen_scaling.h.
-QString headlineStyle()
-{
-  return QString("font-size: %1px; font-weight: bold; color: #2e7dd7; padding: %2px %3px;")
-      .arg(ScreenScaling::scaled(16))
-      .arg(ScreenScaling::scaled(2))
-      .arg(ScreenScaling::scaled(6));
-}
-
 // Each tool window gets its own colour, so the five buttons are told
 // apart by where they are and what colour they are rather than by reading
 // five similar labels. Firmware Upgrade is the red one deliberately: it is
@@ -71,6 +60,39 @@ QString toolTileStyle(const QString& color)
       .arg(ScreenScaling::scaled(12))
       .arg(ScreenScaling::scaled(13))
       .arg(ScreenScaling::scaled(20));
+}
+
+// The label font sizes/paddings below are in screen pixels rather than
+// points, so they have to be scaled for small screens explicitly - see
+// screen_scaling.h.
+
+// One "name: value" cell of the vehicle-info strip.
+//
+// The name is small and muted, the value is what the eye lands on. Three
+// lines all set in the same loud blue read as three headings rather than
+// as three readings, and the labels - which never change - were competing
+// with the values, which are the point.
+//
+// An identity string is set monospaced: it is compared character by
+// character against another one, and a proportional font makes that
+// needlessly hard.
+QString infoField(const QString& name, const QString& value, bool monospace = false)
+{
+  const QString shown = value.trimmed().isEmpty() ? QString("--") : value.toHtmlEscaped();
+  return QString("<span style=\"font-size:%1px; color:#8fa3ad;\">%2</span>"
+                 "<span style=\"font-size:%3px; font-weight:bold; color:#2e7dd7;%4\">&nbsp;%5</span>")
+      .arg(ScreenScaling::scaled(11))
+      .arg(name.toHtmlEscaped())
+      .arg(ScreenScaling::scaled(monospace ? 14 : 16))
+      .arg(monospace ? " font-family:monospace; letter-spacing:0.5px;" : "")
+      .arg(shown);
+}
+
+// Padding only - the colours and sizes are carried by infoField()'s own
+// markup, so that a value can be styled differently from its name.
+QString infoFieldStyle()
+{
+  return QString("padding: %1px %2px;").arg(ScreenScaling::scaled(2)).arg(ScreenScaling::scaled(6));
 }
 
 QString linkStatusStyle(const QString& color = QString())
@@ -97,6 +119,7 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
 
   _receiver = new MavlinkReceiver(this);
   connect(_receiver, &MavlinkReceiver::firmwareVersionReceived, this, &MainWindow::onFirmwareVersionReceived);
+  connect(_receiver, &MavlinkReceiver::uuidVersionReceived, this, &MainWindow::onUuidVersionReceived);
   connect(_receiver, &MavlinkReceiver::paramValueReceived, this, &MainWindow::onParamValueReceived);
   connect(_receiver, &MavlinkReceiver::vehicleDiscovered, this, [this]() { _receiver->requestParam("SYS_HITL"); });
 
@@ -121,22 +144,52 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   auto* topRow = new QBoxLayout(rowDirection);
 
   auto* vehicleInfoWidget = new QWidget(central);
-  auto* vehicleInfoLayout = new QBoxLayout(rowDirection, vehicleInfoWidget);
-  vehicleInfoLayout->setContentsMargins(0, 0, 0, 0);
+  // Two rows: the info strip and its buttons, then the UUID on a line of
+  // its own underneath. It needs the whole width - 26 characters put next
+  // to the buttons would either widen this module past the tools beside
+  // it or be squeezed to nothing.
+  auto* vehicleInfoColumn = new QVBoxLayout(vehicleInfoWidget);
+  vehicleInfoColumn->setContentsMargins(0, 0, 0, 0);
+  vehicleInfoColumn->setSpacing(ScreenScaling::scaled(2));
 
-  _firmwareVersionLabel = new QLabel("Firmware Version: --", vehicleInfoWidget);
-  _firmwareVersionLabel->setStyleSheet(headlineStyle());
+  auto* vehicleInfoLayout = new QBoxLayout(rowDirection);
+  vehicleInfoLayout->setContentsMargins(0, 0, 0, 0);
+  vehicleInfoColumn->addLayout(vehicleInfoLayout);
+
+  _firmwareVersionLabel = new QLabel(infoField("Firmware Version", QString()), vehicleInfoWidget);
+  _firmwareVersionLabel->setStyleSheet(infoFieldStyle());
   vehicleInfoLayout->addWidget(_firmwareVersionLabel);
 
-  _vehicleModeLabel = new QLabel("Mode: --", vehicleInfoWidget);
-  _vehicleModeLabel->setStyleSheet(headlineStyle());
+  // A hairline between the readings, so two "name value" pairs side by
+  // side do not run together into one phrase.
+  const auto addFieldSeparator = [&]() {
+    if (rowDirection != QBoxLayout::LeftToRight)
+    {
+      return;  // stacked, the line break already separates them
+    }
+    auto* line = new QFrame(vehicleInfoWidget);
+    line->setFrameShape(QFrame::VLine);
+    line->setStyleSheet("color: #3a4249;");
+    vehicleInfoLayout->addWidget(line);
+  };
+  addFieldSeparator();
+
+  _vehicleModeLabel = new QLabel(infoField("Mode", QString()), vehicleInfoWidget);
+  _vehicleModeLabel->setStyleSheet(infoFieldStyle());
   vehicleInfoLayout->addWidget(_vehicleModeLabel);
 
-  _linkStatusLabel = new QLabel(vehicleInfoWidget);
-  _linkStatusLabel->setStyleSheet(linkStatusStyle());
-  vehicleInfoLayout->addWidget(_linkStatusLabel);
+  // The buttons are pushed to the far end rather than sitting wherever
+  // the text before them happens to stop. The link status used to be in
+  // this row, and it is a whole sentence that changes as the link does -
+  // so the buttons moved under the cursor every time it did. It now has
+  // the second row, beside the UUID.
+  if (rowDirection == QBoxLayout::LeftToRight)
+  {
+    vehicleInfoLayout->addStretch();
+  }
 
   auto* connectButton = new QPushButton("Connect...", vehicleInfoWidget);
+  connectButton->setMinimumWidth(ScreenScaling::scaled(96));
   connect(connectButton, &QPushButton::clicked, this, &MainWindow::onConnectClicked);
   vehicleInfoLayout->addWidget(connectButton);
 
@@ -145,9 +198,38 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   // SerialLink or TcpLink left in place would keep retrying the open from
   // its reconnect timer and grab the device back.
   _disconnectButton = new QPushButton("Disconnect", vehicleInfoWidget);
+  _disconnectButton->setMinimumWidth(ScreenScaling::scaled(96));
   _disconnectButton->setToolTip("Close the link and release the port for other applications");
   connect(_disconnectButton, &QPushButton::clicked, this, &MainWindow::onDisconnectClicked);
   vehicleInfoLayout->addWidget(_disconnectButton);
+
+  // --- Second row: the identity string, and the link's state at the far
+  // end of it. Both are about the connection rather than about the
+  // flight, and neither has to move when the other changes. ---
+  auto* vehicleInfoSecondRow = new QBoxLayout(rowDirection);
+  vehicleInfoSecondRow->setContentsMargins(0, 0, 0, 0);
+  vehicleInfoColumn->addLayout(vehicleInfoSecondRow);
+
+  // Selectable, because an identity string exists to be copied into a
+  // report.
+  _uuidVersionLabel = new QLabel(infoField("UUID Version", QString(), /*monospace=*/true), vehicleInfoWidget);
+  _uuidVersionLabel->setStyleSheet(infoFieldStyle());
+  _uuidVersionLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  vehicleInfoSecondRow->addWidget(_uuidVersionLabel);
+
+  if (rowDirection == QBoxLayout::LeftToRight)
+  {
+    vehicleInfoSecondRow->addStretch();
+  }
+
+  _linkStatusLabel = new QLabel(vehicleInfoWidget);
+  // Right-aligned under the buttons it describes, and allowed to wrap
+  // rather than stretch the module: some of these messages are a
+  // sentence long.
+  _linkStatusLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  _linkStatusLabel->setWordWrap(true);
+  _linkStatusLabel->setStyleSheet(linkStatusStyle());
+  vehicleInfoSecondRow->addWidget(_linkStatusLabel);
 
   topRow->addWidget(outline(vehicleInfoWidget, central));
 
@@ -286,7 +368,16 @@ void MainWindow::setLink(std::unique_ptr<MavlinkLink> link)
 
 void MainWindow::onFirmwareVersionReceived(const QString& version)
 {
-  _firmwareVersionLabel->setText(QString("Firmware Version: %1").arg(version));
+  _firmwareVersionLabel->setText(infoField("Firmware Version", version));
+}
+
+void MainWindow::onUuidVersionReceived(const QString& uuid)
+{
+  // A vehicle that leaves both fields zeroed reports an empty string;
+  // showing "--" says "nothing was sent" rather than looking like a
+  // label that failed to update.
+  _uuidVersionLabel->setText(infoField("UUID Version", uuid, /*monospace=*/true));
+  _uuidVersionLabel->setToolTip(uuid);
 }
 
 void MainWindow::onParamValueReceived(const QString& paramId, double value, quint8 paramType)
@@ -298,7 +389,7 @@ void MainWindow::onParamValueReceived(const QString& paramId, double value, quin
     return;
   }
   const bool isSimulation = static_cast<int>(value) != 0;
-  _vehicleModeLabel->setText(isSimulation ? "Mode: Simulation" : "Mode: Vehicle");
+  _vehicleModeLabel->setText(infoField("Mode", isSimulation ? "Simulation" : "Vehicle"));
 }
 
 void MainWindow::onLinkErrorOccurred(const QString& message)

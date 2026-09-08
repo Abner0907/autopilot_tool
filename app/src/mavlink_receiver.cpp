@@ -548,6 +548,49 @@ void MavlinkReceiver::requestAutopilotVersion()
   emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
 }
 
+namespace
+{
+// One AUTOPILOT_VERSION byte array as text.
+//
+// The spec has these carrying a git hash and a binary chip UID, but our
+// firmware writes printable ASCII across them, so that is what is shown.
+// A field that turns out not to be text is rendered as hex instead of as
+// mojibake - a stock PX4 board really does put binary here, and a row of
+// replacement characters would look like a decoding bug rather than like
+// the board simply not using the field this way.
+//
+// The array is NUL-padded rather than NUL-terminated, so trailing NULs
+// end the text but the field is still read in full first.
+QString versionFieldText(const uint8_t* bytes, size_t size)
+{
+  size_t used = size;
+  while (used > 0 && bytes[used - 1] == 0)
+  {
+    --used;
+  }
+  if (used == 0)
+  {
+    return QString();
+  }
+
+  QString text;
+  text.reserve(static_cast<int>(used));
+  for (size_t i = 0; i < used; ++i)
+  {
+    const uint8_t byte = bytes[i];
+    if (byte < 0x20 || byte > 0x7e)
+    {
+      // Not text after all - hex for the whole field, so what is shown is
+      // unambiguous rather than half-decoded.
+      return QString::fromLatin1(
+          QByteArray(reinterpret_cast<const char*>(bytes), static_cast<int>(size)).toHex().toUpper());
+    }
+    text.append(QLatin1Char(static_cast<char>(byte)));
+  }
+  return text;
+}
+}  // namespace
+
 void MavlinkReceiver::handleAutopilotVersion(const mavlink_message_t& msg)
 {
   mavlink_autopilot_version_t version{};
@@ -565,7 +608,15 @@ void MavlinkReceiver::handleAutopilotVersion(const mavlink_message_t& msg)
   _firmwareVersion = QString("%1.%2.%3").arg(majorVersion).arg(minorVersion).arg(patchVersion);
   _hasFirmwareVersion = true;
 
+  // The identity string spans two fields end to end: os_custom_version's
+  // 8 bytes then uid2's 18. Each is decoded on its own rather than as one
+  // 26-byte run, so a short, NUL-padded os_custom_version cannot swallow
+  // the uid2 half that follows it.
+  _uuidVersion = versionFieldText(version.os_custom_version, sizeof(version.os_custom_version)) +
+                 versionFieldText(version.uid2, sizeof(version.uid2));
+
   emit firmwareVersionReceived(_firmwareVersion);
+  emit uuidVersionReceived(_uuidVersion);
 }
 
 void MavlinkReceiver::handleStatusText(const mavlink_message_t& msg)

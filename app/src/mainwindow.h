@@ -32,6 +32,7 @@ public:
 
 private slots:
   void onFirmwareVersionReceived(const QString& version);
+  void onUuidVersionReceived(const QString& uuid);
   void onParamValueReceived(const QString& paramId, double value, quint8 paramType);
   void onLinkErrorOccurred(const QString& message);
   void onConnectClicked();
@@ -53,6 +54,7 @@ private:
   MotorTestPanel* _motorTestPanel;
   AttitudeIndicator* _attitudeIndicator;
   QLabel* _firmwareVersionLabel;
+  QLabel* _uuidVersionLabel;  // AUTOPILOT_VERSION os_custom_version + uid2, as text
   QLabel* _vehicleModeLabel;  // "Vehicle" or "Simulation", from SYS_HITL
   QLabel* _linkStatusLabel;   // reflects SerialLink's auto-reconnect state
   QPushButton* _disconnectButton;  // enabled only while a link is held
