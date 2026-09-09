@@ -1,5 +1,8 @@
 #include "param_panel.h"
 
+#include "param_metadata.h"
+#include "vehicle_param_metadata.h"
+
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QLabel>
@@ -7,8 +10,8 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 
-ParamPanel::ParamPanel(MavlinkReceiver* receiver, QWidget* parent)
-  : QWidget(parent), _receiver(receiver), _mainLayout(new QVBoxLayout(this))
+ParamPanel::ParamPanel(MavlinkReceiver* receiver, VehicleParamMetadata* metadata, QWidget* parent)
+  : QWidget(parent), _receiver(receiver), _metadata(metadata), _mainLayout(new QVBoxLayout(this))
 {
   // COM_STEAL_MODE, PX4 enum:
   //  @value 0 Disabled
@@ -26,6 +29,15 @@ ParamPanel::ParamPanel(MavlinkReceiver* receiver, QWidget* parent)
   addParamRow(
       "LED_STROB_EN", MAV_PARAM_TYPE_INT32,
       { { 0, "Strobe light disabled" }, { 1, "Strobe light from boot" }, { 2, "Strobe light while armed" } });
+
+  // The vehicle's own metadata names these values better than the lists
+  // above can: they are vendor parameters, and the firmware is the only
+  // thing that knows what its own codes mean.
+  if (_metadata)
+  {
+    connect(_metadata, &VehicleParamMetadata::metadataChanged, this, &ParamPanel::applyMetadata);
+    applyMetadata();
+  }
 
   connect(_receiver, &MavlinkReceiver::paramValueReceived, this, &ParamPanel::onParamValueReceived);
   connect(_receiver, &MavlinkReceiver::vehicleDiscovered, this, [this]() {
@@ -47,7 +59,9 @@ void ParamPanel::addParamRow(const QString& name, quint8 defaultType, const QVec
   auto* rowLayout = new QHBoxLayout(rowWidget);
   rowLayout->setContentsMargins(0, 0, 0, 0);
 
-  rowLayout->addWidget(new QLabel(name, rowWidget));
+  auto* nameLabel = new QLabel(name, rowWidget);
+  rowLayout->addWidget(nameLabel);
+  row.nameLabel = nameLabel;
 
   auto* combo = new QComboBox(rowWidget);
   combo->setEditable(true);
@@ -58,6 +72,7 @@ void ParamPanel::addParamRow(const QString& name, quint8 defaultType, const QVec
   }
   rowLayout->addWidget(combo);
   row.combo = combo;
+  row.builtInValues = enumValues;
 
   auto* refreshButton = new QPushButton("Refresh", rowWidget);
   connect(refreshButton, &QPushButton::clicked, this, [this, name]() { requestParam(name); });
@@ -72,7 +87,75 @@ void ParamPanel::addParamRow(const QString& name, quint8 defaultType, const QVec
   row.statusLabel = statusLabel;
 
   _mainLayout->addWidget(rowWidget);
+  applyMetadataToRow(row);
   _params.insert(name, row);
+}
+
+void ParamPanel::applyMetadata()
+{
+  for (auto it = _params.begin(); it != _params.end(); ++it)
+  {
+    applyMetadataToRow(*it);
+  }
+}
+
+void ParamPanel::applyMetadataToRow(ParamRow& row)
+{
+  const ParamMetadata::Info* meta = ParamMetadata::info(row.name);
+
+  if (row.nameLabel)
+  {
+    // The description belongs on the name, where the eye already is; the
+    // row itself has no room for a sentence.
+    QString tooltip = meta ? meta->shortDesc : QString();
+    if (meta && !meta->longDesc.isEmpty() && meta->longDesc != meta->shortDesc)
+    {
+      tooltip += tooltip.isEmpty() ? meta->longDesc : "\n\n" + meta->longDesc;
+    }
+    row.nameLabel->setToolTip(tooltip);
+  }
+
+  if (!row.combo)
+  {
+    return;
+  }
+
+  // Only the vehicle's own metadata replaces the list this row was built
+  // with. The bundled parameters.xml must not: these are vendor
+  // parameters, and the lists above are newer than the vendored copy - it
+  // is missing values that exist on the aircraft.
+  const ParamMetadata::Info* fromVehicle = ParamMetadata::vehicleInfo(row.name);
+  QVector<EnumEntry> values = row.builtInValues;
+  if (fromVehicle && !fromVehicle->enumValues.isEmpty())
+  {
+    values.clear();
+    for (const ParamMetadata::EnumValue& entry : fromVehicle->enumValues)
+    {
+      values.append({ static_cast<int>(entry.code), entry.label });
+    }
+  }
+
+  // The text on screen is the value the vehicle last reported (or what the
+  // user has typed); rebuilding the list must not silently change it.
+  const QString currentText = row.combo->currentText();
+  const QVariant currentData = row.combo->currentIndex() >= 0 ? row.combo->currentData() : QVariant();
+
+  const QSignalBlocker blocker(row.combo);
+  row.combo->clear();
+  for (const auto& entry : values)
+  {
+    row.combo->addItem(QString("%1: %2").arg(entry.value).arg(entry.label), entry.value);
+  }
+
+  const int index = currentData.isValid() ? row.combo->findData(currentData) : -1;
+  if (index >= 0)
+  {
+    row.combo->setCurrentIndex(index);
+  }
+  else
+  {
+    row.combo->setCurrentText(currentText);
+  }
 }
 
 void ParamPanel::requestParam(const QString& name)

@@ -3,7 +3,9 @@ cmake_minimum_required(VERSION 3.16)
 # CFBundleVersion/CFBundleShortVersionString in the macOS bundle's
 # Info.plist. Leaving it unset makes those empty strings, which macOS
 # treats as a malformed bundle.
-project(autopilot_tools VERSION 1.0.0 LANGUAGES CXX)
+# C is enabled for the vendored XZ Embedded decoder (third_party/xz_embedded),
+# which is C99 - everything the app itself is written in stays C++.
+project(autopilot_tools VERSION 1.0.0 LANGUAGES CXX C)
 
 # Must be set before the first target is defined to take effect. Also
 # becomes LSMinimumSystemVersion in the bundle's Info.plist. 11.0 is the
@@ -86,6 +88,12 @@ set(AUTOPILOT_TOOLS_SOURCES
     app/src/inspector_window.h
     app/src/param_metadata.cpp
     app/src/param_metadata.h
+    app/src/xz_decompress.cpp
+    app/src/xz_decompress.h
+    app/src/mavftp_downloader.cpp
+    app/src/mavftp_downloader.h
+    app/src/vehicle_param_metadata.cpp
+    app/src/vehicle_param_metadata.h
     app/src/parameter_viewer_window.cpp
     app/src/parameter_viewer_window.h
     app/src/parameter_edit_dialog.cpp
@@ -274,6 +282,23 @@ if(APPLE)
         MACOSX_BUNDLE_COPYRIGHT "Copyright © 2026 CoDev. All rights reserved."
     )
 endif()
+
+# The .xz decoder PX4's onboard parameter metadata is compressed with. Built
+# as its own static library so upstream's C sources keep their own compile
+# settings and stay untouched - see third_party/xz_embedded/README.
+add_library(xz_embedded STATIC
+    third_party/xz_embedded/xz_crc32.c
+    third_party/xz_embedded/xz_crc64.c
+    third_party/xz_embedded/xz_dec_lzma2.c
+    third_party/xz_embedded/xz_dec_stream.c
+)
+target_include_directories(xz_embedded PUBLIC ${CMAKE_SOURCE_DIR}/third_party/xz_embedded)
+# PX4 writes parameters.json.xz with a CRC64 integrity check, so the decoder
+# has to verify one. PUBLIC because xz.h only declares xz_crc64_init() when
+# this is set, and app/src/xz_decompress.cpp calls it.
+target_compile_definitions(xz_embedded PUBLIC XZ_USE_CRC64)
+set_target_properties(xz_embedded PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(Autopilot_Tools PRIVATE xz_embedded)
 
 target_include_directories(Autopilot_Tools PRIVATE
     ${CMAKE_SOURCE_DIR}/app/include

@@ -65,15 +65,48 @@ public:
   // Loads (once) from the bundled resource. Safe to call repeatedly.
   static void ensureLoaded();
 
-  // Metadata for the given parameter name, or nullptr if it is not in this
-  // vendored copy (e.g. a vendor-specific or very new parameter). The
-  // returned pointer stays valid for the process lifetime.
+  // Metadata for the given parameter name, or nullptr if neither source
+  // has it (a vendor-specific or very new parameter, with no vehicle
+  // metadata loaded). The vehicle's own metadata wins where it has the
+  // parameter; the bundled copy answers the rest.
+  //
+  // The returned pointer stays valid until the next
+  // setVehicleMetadata()/clearVehicleMetadata() call.
   static const Info* info(const QString& paramName);
 
   // Short description, or an empty string when unknown.
   static QString shortDescription(const QString& paramName);
 
+  // --- the vehicle's own metadata ------------------------------------
+  //
+  // PX4 carries the metadata for the firmware it is running as
+  // /etc/extras/parameters.json.xz (the schema px4params/jsonout.py
+  // writes: {"version", "parameters": [{"name", "type", "shortDesc",
+  // "longDesc", "units", "default", "min", "max", "increment",
+  // "decimalPlaces", "rebootRequired", "values": [...], "bitmask":
+  // [...]}]}). Downloaded over MAVLink FTP, it describes the parameters
+  // the vehicle actually has, including a vendor's own - which is what
+  // the bundled copy cannot do.
+
+  // Replaces any previously loaded vehicle metadata. `json` is the
+  // decompressed file. Returns false and sets `error` when it cannot be
+  // read as that schema; the previously loaded metadata is then left
+  // alone. On success `version` is the file's own "version" field.
+  static bool setVehicleMetadata(const QByteArray& json, QString* error = nullptr, int* version = nullptr);
+  // Only what the vehicle said, never the bundled copy - for callers that
+  // already have something better than the bundled metadata (the parameter
+  // panel's own value lists, which are newer than the vendored XML for the
+  // vendor parameters it shows) and must only be overridden by the
+  // firmware itself.
+  static const Info* vehicleInfo(const QString& paramName);
+  static void clearVehicleMetadata();
+  static bool hasVehicleMetadata();
+  // How many parameters the vehicle's metadata describes; 0 when none is
+  // loaded.
+  static int vehicleParameterCount();
+
 private:
   static QHash<QString, Info>& infos();
+  static QHash<QString, Info>& vehicleInfos();
   static bool& loaded();
 };

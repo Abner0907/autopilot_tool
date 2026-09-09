@@ -3,6 +3,7 @@
 #include "screen_scaling.h"
 #include "param_metadata.h"
 #include "parameter_edit_dialog.h"
+#include "vehicle_param_metadata.h"
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -43,8 +44,9 @@ enum
 };
 }  // namespace
 
-ParameterViewerWindow::ParameterViewerWindow(MavlinkReceiver* receiver, QWidget* parent)
-  : QWidget(parent), _receiver(receiver)
+ParameterViewerWindow::ParameterViewerWindow(MavlinkReceiver* receiver, VehicleParamMetadata* metadata,
+                                              QWidget* parent)
+  : QWidget(parent), _receiver(receiver), _metadata(metadata)
 {
   ParamMetadata::ensureLoaded();
 
@@ -68,10 +70,46 @@ ParameterViewerWindow::ParameterViewerWindow(MavlinkReceiver* receiver, QWidget*
   connect(_refreshButton, &QPushButton::clicked, this, &ParameterViewerWindow::onRefreshClicked);
   topRow->addWidget(_refreshButton);
 
+  _metadataButton = new QPushButton("Get Descriptions", this);
+  _metadataButton->setEnabled(_receiver->hasVehicle());
+  _metadataButton->setToolTip(QString("Download %1 from the vehicle over MAVLink FTP.\n\n"
+                                      "That file is the parameter metadata for the firmware actually\n"
+                                      "running, so the descriptions, units, defaults and value names\n"
+                                      "shown here come from it rather than from the copy bundled with\n"
+                                      "this application.\n\n"
+                                      "It is fetched automatically when a vehicle connects; this asks\n"
+                                      "for it again.")
+                                  .arg(VehicleParamMetadata::metadataPath()));
+  connect(_metadataButton, &QPushButton::clicked, this, &ParameterViewerWindow::onMetadataClicked);
+  topRow->addWidget(_metadataButton);
+
   _countLabel = new QLabel("Parameters: 0", this);
   _countLabel->installEventFilter(this);  // hidden edit unlock - eventFilter()
   topRow->addWidget(_countLabel);
   layout->addLayout(topRow);
+
+  auto* metadataRow = new QHBoxLayout;
+  _metadataLabel = new QLabel(this);
+  _metadataLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  metadataRow->addWidget(_metadataLabel, /*stretch=*/1);
+  layout->addLayout(metadataRow);
+
+  if (_metadata)
+  {
+    showMetadataStatus(_metadata->statusText(), _metadata->statusDetail(), _metadata->statusIsWarning());
+    connect(_metadata, &VehicleParamMetadata::statusChanged, this,
+            &ParameterViewerWindow::showMetadataStatus);
+    // The rows are filled in as PARAM_VALUEs arrive, which is usually
+    // before the download has finished - so they are described again once
+    // it has.
+    connect(_metadata, &VehicleParamMetadata::metadataChanged, this,
+            &ParameterViewerWindow::applyMetadataToRows);
+  }
+  else
+  {
+    showMetadataStatus("Descriptions: bundled PX4 metadata", QString(), /*warning=*/false);
+    _metadataButton->setEnabled(false);
+  }
 
   _progressBar = new QProgressBar(this);
   _progressBar->setRange(0, 1);
@@ -93,7 +131,10 @@ ParameterViewerWindow::ParameterViewerWindow(MavlinkReceiver* receiver, QWidget*
 
   connect(_receiver, &MavlinkReceiver::paramListEntryReceived, this,
           &ParameterViewerWindow::onParamListEntryReceived);
-  connect(_receiver, &MavlinkReceiver::vehicleDiscovered, this, [this]() { _refreshButton->setEnabled(true); });
+  connect(_receiver, &MavlinkReceiver::vehicleDiscovered, this, [this]() {
+    _refreshButton->setEnabled(true);
+    _metadataButton->setEnabled(_metadata != nullptr);
+  });
 }
 
 void ParameterViewerWindow::onRefreshClicked()
@@ -108,7 +149,70 @@ void ParameterViewerWindow::onRefreshClicked()
   _countLabel->setText("Parameters: 0");
   _table->setSortingEnabled(true);
 
+  // The descriptions come from the vehicle too, not just the values - so a
+  // refresh that has never managed to fetch them tries again here rather
+  // than leaving the Description column filled in from the bundled copy.
+  if (_metadata)
+  {
+    _metadata->fetch(/*force=*/false);
+  }
+
   _receiver->requestAllParams();
+}
+
+void ParameterViewerWindow::onMetadataClicked()
+{
+  if (!_metadata)
+  {
+    return;
+  }
+  // Pressed deliberately: fetch it again even if it is already loaded, so
+  // a vehicle reflashed while the window was open is picked up.
+  _metadata->fetch(/*force=*/true);
+}
+
+void ParameterViewerWindow::applyMetadataToRows()
+{
+  const bool sortingWasEnabled = _table->isSortingEnabled();
+  _table->setSortingEnabled(false);
+
+  for (int row = 0; row < _table->rowCount(); ++row)
+  {
+    const QTableWidgetItem* nameItem = _table->item(row, kColumnName);
+    QTableWidgetItem* valueItem = _table->item(row, kColumnValue);
+    QTableWidgetItem* descItem = _table->item(row, kColumnDescription);
+    if (!nameItem || !valueItem || !descItem)
+    {
+      continue;
+    }
+    const QString paramId = nameItem->text();
+
+    descItem->setText(ParamMetadata::shortDescription(paramId));
+
+    // The value's text is metadata-dependent too - an enum's label, a
+    // bitmask's bits, the units after a number - so it is rebuilt from the
+    // raw value and wire type kept on the cell.
+    const double value = valueItem->data(kRoleRawValue).toDouble();
+    const quint8 paramType = static_cast<quint8>(valueItem->data(kRoleParamType).toUInt());
+    valueItem->setText(ParameterEditDialog::displayValue(paramId, value, paramType));
+
+    const ParamMetadata::Info* meta = ParamMetadata::info(paramId);
+    const bool modified = meta && meta->hasDefault && !qFuzzyCompare(meta->defaultValue + 1.0, value + 1.0);
+    QFont valueFont = valueItem->font();
+    valueFont.setBold(modified);
+    valueItem->setFont(valueFont);
+    valueItem->setForeground(modified ? QBrush(QColor("#e08a00")) : QBrush());
+  }
+
+  _table->setSortingEnabled(sortingWasEnabled);
+  applyFilter();  // the descriptions the filter matches against have changed
+}
+
+void ParameterViewerWindow::showMetadataStatus(const QString& text, const QString& detail, bool warning)
+{
+  _metadataLabel->setText(detail.isEmpty() ? text : QString("%1  -  %2").arg(text, detail));
+  _metadataLabel->setStyleSheet(warning ? "color: #d8a13a;" : "color: #607d8b;");
+  _metadataLabel->setToolTip(detail);
 }
 
 QString ParameterViewerWindow::typeName(quint8 paramType)

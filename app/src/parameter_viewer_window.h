@@ -10,6 +10,7 @@ class QLineEdit;
 class QLabel;
 class QPushButton;
 class QProgressBar;
+class VehicleParamMetadata;
 
 // Read-only viewer for every parameter the vehicle reports: name, value,
 // type, and (where available) description. Modeled on mavftp_gui.py's
@@ -28,10 +29,18 @@ class ParameterViewerWindow : public QWidget
 {
   Q_OBJECT
 public:
-  explicit ParameterViewerWindow(MavlinkReceiver* receiver, QWidget* parent = nullptr);
+  // `metadata` is the shared fetcher for the vehicle's own parameter
+  // descriptions (MainWindow owns it); passing nullptr leaves the window
+  // describing parameters from the bundled metadata only.
+  explicit ParameterViewerWindow(MavlinkReceiver* receiver, VehicleParamMetadata* metadata,
+                                 QWidget* parent = nullptr);
 
 private slots:
   void onRefreshClicked();
+  // Asks for /etc/extras/parameters.json.xz to be fetched from the vehicle
+  // again - the metadata for the firmware that is actually running, which
+  // then describes every parameter in place of the bundled copy.
+  void onMetadataClicked();
   void onParamListEntryReceived(const QString& paramId, double value, quint8 paramType, quint16 index,
                                  quint16 count);
   void onFilterTextChanged(const QString& text);
@@ -47,6 +56,11 @@ protected:
 private:
   static QString typeName(quint8 paramType);
   void applyFilter();
+  // Re-reads every row's description and value text from whatever metadata
+  // is now loaded. Rows are filled in as PARAM_VALUEs arrive, which is
+  // usually before the metadata download has finished.
+  void applyMetadataToRows();
+  void showMetadataStatus(const QString& text, const QString& detail, bool warning);
   void enableEditing();
   // Row holding paramId, or -1. Repairs _rowForName when a header-click
   // re-sort has moved rows out from under the cached indices.
@@ -56,9 +70,13 @@ private:
 
   QLineEdit* _filterEdit;
   QPushButton* _refreshButton;
+  QPushButton* _metadataButton;
   QProgressBar* _progressBar;
   QLabel* _countLabel;
+  QLabel* _metadataLabel;
   QTableWidget* _table;
+
+  VehicleParamMetadata* _metadata;
 
   QMap<QString, int> _rowForName;
   quint16 _expectedCount = 0;

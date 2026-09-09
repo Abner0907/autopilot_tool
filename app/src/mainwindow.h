@@ -15,6 +15,7 @@
 #include "mavlink_inspector.h"
 #include "inspector_window.h"
 #include "parameter_viewer_window.h"
+#include "vehicle_param_metadata.h"
 #include "log_download_window.h"
 #include "ulog_viewer_window.h"
 #include "firmware_upgrade_window.h"
@@ -64,6 +65,9 @@ private:
   MavlinkInspector* _inspector;
   InspectorWindow* _inspectorWindow = nullptr;
   ParameterViewerWindow* _parameterViewerWindow = nullptr;
+  // The vehicle's own parameter metadata, downloaded once per vehicle and
+  // shared by everything that describes a parameter.
+  VehicleParamMetadata* _vehicleParamMetadata = nullptr;
   LogDownloadWindow* _logDownloadWindow = nullptr;
   ULogViewerWindow* _ulogViewerWindow = nullptr;
   FirmwareUpgradeWindow* _firmwareUpgradeWindow = nullptr;

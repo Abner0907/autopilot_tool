@@ -297,7 +297,12 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
 
   auto* leftColumn = new QVBoxLayout;
   _statusPanel = new StatusPanel(_receiver, central);
-  _paramPanel = new ParamPanel(_receiver, central);
+  // Fetched from the vehicle as soon as one is seen, so the parameter
+  // panel below and the Parameter Viewer both describe parameters the way
+  // the firmware that is running does - see VehicleParamMetadata.
+  _vehicleParamMetadata = new VehicleParamMetadata(_receiver, this);
+
+  _paramPanel = new ParamPanel(_receiver, _vehicleParamMetadata, central);
   leftColumn->addWidget(outline(_statusPanel, central));
   leftColumn->addWidget(outline(_paramPanel, central));
   middleRow->addLayout(leftColumn);
@@ -488,7 +493,7 @@ void MainWindow::onOpenParameterViewerClicked()
 {
   if (!_parameterViewerWindow)
   {
-    _parameterViewerWindow = new ParameterViewerWindow(_receiver, this);
+    _parameterViewerWindow = new ParameterViewerWindow(_receiver, _vehicleParamMetadata, this);
     _parameterViewerWindow->setAttribute(Qt::WA_DeleteOnClose, false);
   }
   _parameterViewerWindow->show();
