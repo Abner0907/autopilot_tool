@@ -339,6 +339,20 @@ QString reportToHtml(const Report& report, const QVector<int>& chapterPages, Cha
         html += "</table>";
       }
 
+      // Verbatim blocks - the boot console output, the perf dumps. In a
+      // monospace <pre> because their columns only line up in one.
+      for (const TextBlock& block : section->texts)
+      {
+        html += QString("<p style=\"margin-bottom:2px;\"><b>%1</b>").arg(escape(block.title));
+        if (!block.note.isEmpty())
+        {
+          html += QString(" &nbsp; <font color=\"#78909c\">%1</font>").arg(escape(block.note));
+        }
+        html += "</p>";
+        html += QString("<pre style=\"font-family: monospace; font-size: 8pt; background-color:#f5f6f8;\">%1</pre>")
+                    .arg(escape(block.text));
+      }
+
       for (const Finding& finding : section->findings)
       {
         html += findingBlock(finding, QString());
@@ -850,6 +864,20 @@ bool writeReportDocx(const Report& report, const QString& path, QString* error)
                                         { metric.note, false, "607D8B" } });
         }
         docx.addTable(table, { 32, 44, 24 });
+      }
+      for (const TextBlock& block : section->texts)
+      {
+        docx.addParagraph(block.note.isEmpty() ? block.title : block.title + "  -  " + block.note, 20, "455A64");
+        // One paragraph per line, so Word keeps the line breaks the
+        // dump's alignment depends on.
+        for (const QString& line : block.text.split('\n'))
+        {
+          DocxWriter::Run run;
+          run.text = line.isEmpty() ? QString(" ") : line;
+          run.monospace = true;
+          run.halfPoints = 16;
+          docx.addParagraph({ run });
+        }
       }
       for (const Finding& finding : section->findings)
       {

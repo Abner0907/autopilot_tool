@@ -26,6 +26,9 @@ public:
     bool italic = false;
     QString colour;             // "RRGGBB", empty for the default
     int halfPoints = 20;        // 20 = 10 pt, as Word counts it
+    // For text whose columns have to line up - a console dump, a perf
+    // table - rather than for emphasis.
+    bool monospace = false;
   };
 
   struct Cell

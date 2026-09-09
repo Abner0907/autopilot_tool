@@ -241,8 +241,14 @@ ULogParser::ULogParser(DataStream& datastream, bool parseData)
       }
       break;
 
+      case MsgType::InfoMultiple:
+        // The post-flight `perf top` dump is written here, after the
+        // flight, rather than in the definitions section.
+        readInfoMultiple(message, msgSize);
+        break;
+
       default:
-        break;  // SYNC/DROPOUT/INFO_MULTIPLE/PARAMETER_DEFAULT: not needed for plotting
+        break;  // SYNC/DROPOUT/PARAMETER_DEFAULT: not needed for plotting
     }
   }
 }
@@ -567,11 +573,22 @@ bool ULogParser::readFileDefinitions(DataStream& ds)
           return false;
         }
         break;
+      case MsgType::InfoMultiple:
+      {
+        _readBuffer.resize(msgSize);
+        ds.read(_readBuffer.data(), msgSize);
+        if (!ds)
+        {
+          return false;
+        }
+        readInfoMultiple(_readBuffer.data(), msgSize);
+        break;
+      }
       case MsgType::AddLoggedMsg:
         _dataSectionStart = ds.offset - kMsgHeaderLen;
         return true;
       default:
-        ds.offset += msgSize;  // INFO_MULTIPLE/PARAMETER_DEFAULT/unknown: skip
+        ds.offset += msgSize;  // PARAMETER_DEFAULT/unknown: skip
         break;
     }
   }
@@ -783,6 +800,65 @@ bool ULogParser::readInfo(DataStream& ds, uint16_t msgSize)
 
   _info[key] = value;
   return true;
+}
+
+// message_info_multiple_header_s: is_continued(1) + key_len(1) + key +
+// value. A message with is_continued set carries the rest of the value
+// its predecessor with the same key began, so the pieces are joined back
+// together here - what a reader wants is the console output, not the
+// 1200-byte chunks it was written in.
+void ULogParser::readInfoMultiple(const char* message, uint16_t msgSize)
+{
+  if (msgSize < 2)
+  {
+    return;
+  }
+  const bool isContinued = static_cast<uint8_t>(message[0]) != 0;
+  const uint8_t keyLen = static_cast<uint8_t>(message[1]);
+  if (static_cast<size_t>(2) + keyLen > msgSize)
+  {
+    return;  // malformed - skip rather than read out of bounds
+  }
+
+  const std::string rawKey(message + 2, keyLen);
+  const size_t spacePos = rawKey.find(' ');
+  if (spacePos == std::string::npos)
+  {
+    return;
+  }
+  const std::string type = rawKey.substr(0, spacePos);
+  const std::string key = rawKey.substr(spacePos + 1);
+  // Every INFO_MULTIPLE PX4 writes is text. A numeric one would need the
+  // same type dispatch readInfo() does, per chunk, which no log exercises
+  // - so it is skipped rather than guessed at.
+  if (!startsWith(type, "char["))
+  {
+    return;
+  }
+
+  const std::string value(message + 2 + keyLen, static_cast<size_t>(msgSize) - 2 - keyLen);
+  std::vector<std::string>& values = _infoMultiple[key];
+  if (isContinued && !values.empty())
+  {
+    // Two different things arrive as continuations. The console output is
+    // one long text cut into fixed-size chunks, and joining those with
+    // anything would break words in half. The perf dumps write one
+    // counter per message with no line ending of its own, so joined
+    // as-is they come out as a single unreadable run. Which it is, is
+    // decided by the first chunk: text that carries its own newlines is
+    // put back together untouched, and text that carries none gets one
+    // per chunk.
+    if (_infoMultipleLineJoin[key])
+    {
+      values.back() += '\n';
+    }
+    values.back() += value;
+  }
+  else
+  {
+    _infoMultipleLineJoin[key] = value.find('\n') == std::string::npos;
+    values.push_back(value);
+  }
 }
 
 bool ULogParser::readParameter(DataStream& ds, uint16_t msgSize)

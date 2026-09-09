@@ -115,6 +115,17 @@ struct TimelineEntry
   Severity severity = Severity::Info;
 };
 
+// A block of text the log carries verbatim - the boot console output,
+// a `perf top` dump. Presented as it was logged, in a monospace block,
+// rather than squeezed into the metric table: these are dozens of
+// aligned lines and their alignment is what makes them readable.
+struct TextBlock
+{
+  QString title;
+  QString text;
+  QString note;  // where it came from, e.g. "ULog INFO_MULTIPLE"
+};
+
 struct Section
 {
   int number = 0;
@@ -126,6 +137,7 @@ struct Section
   QVector<Finding> findings;
   QVector<MatrixRow> matrix;
   QVector<Chart> charts;
+  QVector<TextBlock> texts;
   QVector<TimelineEntry> timeline;
 };
 

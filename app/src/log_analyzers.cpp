@@ -36,6 +36,40 @@ void addText(Section& section, const QString& name, const QString& value, const 
   section.metrics.append(metric);
 }
 
+// A verbatim block, trimmed of trailing blank lines. Very long ones are
+// cut with a line saying so: a 60-line console dump belongs in the
+// report, a runaway one would bury it.
+void addTextBlock(Section& section, const QString& title, const QString& text, const QString& note)
+{
+  constexpr int kMaxLines = 400;
+
+  QString body = text;
+  body.replace("\r\n", "\n");
+  body.replace('\r', '\n');
+  while (body.endsWith('\n'))
+  {
+    body.chop(1);
+  }
+  if (body.isEmpty())
+  {
+    return;
+  }
+
+  QStringList lines = body.split('\n');
+  if (lines.size() > kMaxLines)
+  {
+    const int dropped = lines.size() - kMaxLines;
+    lines = lines.mid(0, kMaxLines);
+    lines.append(QString("... %1 more line%2 in the log").arg(dropped).arg(dropped == 1 ? "" : "s"));
+  }
+
+  TextBlock block;
+  block.title = title;
+  block.text = lines.join('\n');
+  block.note = note;
+  section.texts.append(block);
+}
+
 void addFinding(Section& section, Severity severity, const QString& title, const QString& detail,
                 const QString& evidence, const QStringList& related, const QString& recommendation)
 {
@@ -666,6 +700,18 @@ void analyzeFlightMetadata(Context& ctx, Section& section)
   addMetric(section, "Logged topics", static_cast<double>(ctx.log().timeseries().size()), 0);
   addMetric(section, "Parameters", static_cast<double>(ctx.log().parameters().size()), 0);
   addMetric(section, "Text messages", static_cast<double>(ctx.log().logs().size()), 0);
+  if (!ctx.log().infoMultiple().empty())
+  {
+    // The multi-part records themselves are printed in section 03; what
+    // belongs here is that the log carries them.
+    QStringList keys;
+    for (const auto& [key, values] : ctx.log().infoMultiple())
+    {
+      (void)values;
+      keys.append(QString::fromStdString(key));
+    }
+    addMetric(section, "Multi-part records", static_cast<double>(keys.size()), 0, QString(), keys.join(", "));
+  }
 
   size_t samples = 0;
   for (const auto& [name, series] : ctx.log().timeseries())
@@ -781,12 +827,39 @@ void analyzeFirmwareInformation(Context& ctx, Section& section)
     addText(section, "Version", version);
   }
 
-  section.severity = section.metrics.isEmpty() ? Severity::NoData : Severity::Info;
-  section.summary = section.metrics.isEmpty()
-                        ? "This log records no firmware identification."
-                        : QString("%1 properties recorded%2.")
-                              .arg(ctx.log().info().size())
-                              .arg(version.isEmpty() ? QString() : QString("; firmware ") + version);
+  // ULog INFO_MULTIPLE: what the flight controller said about itself at
+  // boot and what its performance counters read before and after the
+  // flight. Too long for the key/value table above - and worth having
+  // verbatim, since the console output is where a driver that failed to
+  // start says so.
+  int blocks = 0;
+  for (const auto& [key, values] : ctx.log().infoMultiple())
+  {
+    const QString name = QString::fromStdString(key);
+    for (int i = 0; i < static_cast<int>(values.size()); ++i)
+    {
+      // Only numbered when there is more than one: PX4 writes a single
+      // record per key, and "boot_console_output (1 of 1)" reads as if
+      // something were missing.
+      const QString title =
+          values.size() == 1 ? name : QString("%1 (%2 of %3)").arg(name).arg(i + 1).arg(values.size());
+      const QString text = QString::fromStdString(values[static_cast<size_t>(i)]);
+      const int before = section.texts.size();
+      addTextBlock(section, title, text, QString("ULog INFO_MULTIPLE, %1 bytes").arg(text.size()));
+      blocks += (section.texts.size() > before) ? 1 : 0;
+    }
+  }
+
+  const bool empty = section.metrics.isEmpty() && section.texts.isEmpty();
+  section.severity = empty ? Severity::NoData : Severity::Info;
+  section.summary = empty ? "This log records no firmware identification."
+                          : QString("%1 properties recorded%2%3.")
+                                .arg(ctx.log().info().size())
+                                .arg(version.isEmpty() ? QString() : QString("; firmware ") + version)
+                                .arg(blocks == 0 ? QString()
+                                                 : QString("; %1 multi-part record%2 (console output, perf dumps)")
+                                                       .arg(blocks)
+                                                       .arg(blocks == 1 ? "" : "s"));
 }
 
 void analyzeLogIntegrity(Context& ctx, Section& section)

@@ -158,6 +158,10 @@ QString runXml(const DocxWriter::Run& run)
   {
     properties += QString("<w:color w:val=\"%1\"/>").arg(run.colour);
   }
+  if (run.monospace)
+  {
+    properties += "<w:rFonts w:ascii=\"Consolas\" w:hAnsi=\"Consolas\" w:cs=\"Consolas\"/>";
+  }
   properties += QString("<w:sz w:val=\"%1\"/><w:szCs w:val=\"%1\"/>").arg(run.halfPoints);
 
   // xml:space="preserve" keeps the spaces that separate runs.

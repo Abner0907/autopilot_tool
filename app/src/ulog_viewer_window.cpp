@@ -1277,6 +1277,17 @@ void ULogViewerWindow::addCurvesToPlot(ULogPlotWidget* plot, const QStringList& 
   {
     return;
   }
+  // An XY plot's X axis is a signal's value, not time, so a time curve has
+  // nothing to be drawn against there.
+  if (plot->isXYPlot() && !curveNames.isEmpty())
+  {
+    QMessageBox::information(this, "Plot",
+                             "This plot draws XY curves, whose X axis is a signal rather "
+                             "than time.\n\n"
+                             "Drop the timeseries on another plot, or remove the XY curves "
+                             "from this one first (right-click a legend entry).");
+    return;
+  }
   for (const QString& name : curveNames)
   {
     if (auto data = curveData(name))
@@ -1370,7 +1381,7 @@ void ULogViewerWindow::addXYCurveToPlot(ULogPlotWidget* plot, const QStringList&
   {
     return;
   }
-  plot->setXYCurve(curveNames[1] + "  vs  " + curveNames[0], curveNames, xy);
+  plot->addXYCurve(curveNames[1] + "  vs  " + curveNames[0], curveNames, xy);
 }
 
 QJsonArray ULogViewerWindow::captureLayout() const
@@ -1974,10 +1985,21 @@ void ULogViewerWindow::populateInfo()
   }
 
   const auto& info = _parser->info();
+  // The multi-part records (ULog INFO_MULTIPLE) get a row each too - the
+  // boot console output, the pre/post-flight perf dumps. Their values run
+  // to thousands of characters, so the row shows the first line and the
+  // whole thing is in the tooltip.
+  const auto& multi = _parser->infoMultiple();
+  int multiRows = 0;
+  for (const auto& [key, values] : multi)
+  {
+    (void)key;
+    multiRows += static_cast<int>(values.size());
+  }
   // One synthetic row when the file on disk was encrypted: what the log
   // says about itself has no idea it was, and it is worth knowing which
   // logs a build is protecting.
-  _infoTable->setRowCount(static_cast<int>(info.size()) + (_fileWasEncrypted ? 1 : 0));
+  _infoTable->setRowCount(static_cast<int>(info.size()) + multiRows + (_fileWasEncrypted ? 1 : 0));
 
   int row = 0;
   if (_fileWasEncrypted)
@@ -2000,6 +2022,33 @@ void ULogViewerWindow::populateInfo()
     valueItem->setFlags(valueItem->flags() & ~Qt::ItemIsEditable);
     _infoTable->setItem(row, 1, valueItem);
     ++row;
+  }
+
+  for (const auto& [key, values] : multi)
+  {
+    for (size_t i = 0; i < values.size(); ++i)
+    {
+      const QString name = values.size() == 1
+                               ? QString::fromStdString(key)
+                               : QString("%1 (%2)").arg(QString::fromStdString(key)).arg(i + 1);
+      auto* keyItem = new QTableWidgetItem(name);
+      keyItem->setFlags(keyItem->flags() & ~Qt::ItemIsEditable);
+      _infoTable->setItem(row, 0, keyItem);
+
+      const QString text = QString::fromStdString(values[i]);
+      const QStringList lines = text.split('\n');
+      auto* valueItem = new QTableWidgetItem(QString("%1  [%2 line%3, %4 bytes]")
+                                                 .arg(lines.value(0).left(120))
+                                                 .arg(lines.size())
+                                                 .arg(lines.size() == 1 ? "" : "s")
+                                                 .arg(text.size()));
+      valueItem->setFlags(valueItem->flags() & ~Qt::ItemIsEditable);
+      // A tooltip is the only place a 4 kB console dump fits; the report
+      // (section 03) prints it in full.
+      valueItem->setToolTip(text);
+      _infoTable->setItem(row, 1, valueItem);
+      ++row;
+    }
   }
 }
 

@@ -63,9 +63,17 @@ public:
   // `sourceNames` are the two curves the pair was built from, in
   // [x, y] order. They are what the layout has to record: the drawn
   // curve's name is a combined "y vs x" label that resolves to nothing.
-  void setXYCurve(const QString& label, const QStringList& sourceNames,
+  //
+  // Several XY curves can share one plot - a second trajectory dropped on
+  // it is added next to the first, the way time curves are - so the first
+  // one dropped on a time plot converts it, and the rest join in. Mixing
+  // time curves back in is what stays disallowed: the X axis is a signal's
+  // value there, not time.
+  void addXYCurve(const QString& label, const QStringList& sourceNames,
                   const std::shared_ptr<const ULogCurveData>& xyData);
-  QStringList xySourceNames() const { return _xySources; }
+  // One [x, y] pair per XY curve, in the order they were added - what the
+  // layout records in place of the drawn curves' combined labels.
+  QVector<QStringList> xySourcePairs() const;
 
   void setCurveStyle(CurveStyle style);
   CurveStyle curveStyle() const { return _style; }
@@ -180,6 +188,9 @@ private:
     std::shared_ptr<const ULogCurveData> data;
     std::shared_ptr<const ULogCurveData> sourceData;
     ULogTransformSpec transform;  // type == None when unfiltered
+    // [x, y] source names, on an XY curve only - its own `name` is the
+    // combined "y  vs  x" label, which resolves to no logged signal.
+    QStringList xySources;
     // Hidden curves keep their place in the legend (dimmed, so they can be
     // brought back) but are not drawn, not auto-scaled to, and not listed
     // in the hover readout - see setCurveHidden().
@@ -294,7 +305,6 @@ private:
   bool _isXY = false;
 
   // See setUnresolvedCurves().
-  QStringList _xySources;  // [x, y] for an XY plot
   QJsonArray _unresolved;
   bool _unresolvedXY = false;
 

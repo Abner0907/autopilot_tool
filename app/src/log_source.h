@@ -53,4 +53,19 @@ public:
   virtual const std::vector<Parameter>& parameters() const = 0;
   virtual const std::map<std::string, std::string>& info() const = 0;
   virtual const std::vector<MessageLog>& logs() const = 0;
+
+  // ULog INFO_MULTIPLE ('M') records: information too long for one
+  // message, written across several of them - the boot console output,
+  // the pre- and post-flight `perf top` dumps, the hardware description.
+  // One key can carry several such values (PX4 logs `perf_top_preflight`
+  // once per run), so each maps to a list, each entry already
+  // reassembled from its continuation messages.
+  //
+  // Not every format has them - a dataflash or telemetry log has none -
+  // so this is answered with an empty map rather than left abstract.
+  virtual const std::map<std::string, std::vector<std::string>>& infoMultiple() const
+  {
+    static const std::map<std::string, std::vector<std::string>> none;
+    return none;
+  }
 };

@@ -111,6 +111,13 @@ void ULogPlotWidget::addCurve(const QString& name, const std::shared_ptr<const U
   {
     return;
   }
+  // A time curve on an XY plot would be drawn against a signal's value as
+  // if it were time. The caller says so rather than this silently
+  // dropping the curve - see ULogViewerWindow::addCurvesToPlot().
+  if (_isXY)
+  {
+    return;
+  }
 
   Curve curve;
   curve.name = name;
@@ -201,6 +208,12 @@ void ULogPlotWidget::removeCurve(const QString& name)
       break;
     }
   }
+  // An emptied XY plot goes back to being an ordinary time plot, so time
+  // curves can be dropped on it again.
+  if (_curves.isEmpty())
+  {
+    _isXY = false;
+  }
   invalidateCurveCache();
   recomputeYRange();
   update();
@@ -210,7 +223,6 @@ void ULogPlotWidget::clearCurves()
 {
   _curves.clear();
   _isXY = false;
-  _xySources.clear();
   // "Clear all curves" means all of them, including the ones being held
   // for a log that has them.
   _unresolved = QJsonArray();
@@ -483,29 +495,58 @@ double ULogPlotWidget::pixelToY(double py, const QRectF& c) const
   return _yMin + (c.bottom() - py) / c.height() * (_yMax - _yMin);
 }
 
-void ULogPlotWidget::setXYCurve(const QString& label, const QStringList& sourceNames,
+void ULogPlotWidget::addXYCurve(const QString& label, const QStringList& sourceNames,
                                 const std::shared_ptr<const ULogCurveData>& xyData)
 {
-  if (!xyData || xyData->x.empty())
+  if (!xyData || xyData->x.empty() || hasCurve(label))
   {
     return;
   }
-  // An XY plot holds exactly one curve; its X axis is another signal's
-  // value rather than time, so mixing it with time curves is meaningless.
-  _curves.clear();
-  _isXY = true;
-  _xySources = sourceNames;
+  // An XY plot's X axis is another signal's value rather than time, so
+  // time curves cannot share it - the first XY curve dropped on a time
+  // plot takes it over. Further XY curves are added alongside, which is
+  // how two estimates of the same trajectory get compared.
+  if (!_isXY)
+  {
+    _curves.clear();
+    _isXY = true;
+  }
 
   Curve curve;
   curve.name = label;
-  curve.color = colorForIndex(0);
+  curve.color = colorForIndex(_curves.size());
   curve.data = xyData;
   curve.sourceData = xyData;
+  curve.xySources = sourceNames;
   _curves.append(curve);
   invalidateCurveCache();
 
+  // Unlike a time plot, whose X axis is shared and stays put, an XY plot
+  // owns its X axis - so a curve reaching outside the current window
+  // refits rather than being drawn off-screen.
   _autoY = true;
-  zoomToFit();
+  if (_curves.size() == 1 || xyData->xMin < _xMin || xyData->xMax > _xMax)
+  {
+    zoomToFit();
+  }
+  else
+  {
+    recomputeYRange();
+    update();
+  }
+}
+
+QVector<QStringList> ULogPlotWidget::xySourcePairs() const
+{
+  QVector<QStringList> pairs;
+  for (const Curve& c : _curves)
+  {
+    if (c.xySources.size() == 2)
+    {
+      pairs.append(c.xySources);
+    }
+  }
+  return pairs;
 }
 
 void ULogPlotWidget::setCurveStyle(CurveStyle style)

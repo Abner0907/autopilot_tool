@@ -91,6 +91,7 @@ public:
   const std::map<std::string, Timeseries>& timeseries() const override { return _timeseries; }
   const std::vector<Parameter>& parameters() const override { return _parameters; }
   const std::map<std::string, std::string>& info() const override { return _info; }
+  const std::map<std::string, std::vector<std::string>>& infoMultiple() const override { return _infoMultiple; }
   const std::vector<MessageLog>& logs() const override { return _messageLogs; }
 
 private:
@@ -99,6 +100,11 @@ private:
   bool readFormat(DataStream& ds, uint16_t msgSize);
   bool readFlagBits(DataStream& ds, uint16_t msgSize);
   bool readInfo(DataStream& ds, uint16_t msgSize);
+  // INFO_MULTIPLE, from either section of the file: the definitions
+  // section carries the ones written at startup, the data section the
+  // ones written later (the post-flight perf dump). `message` is the
+  // message body, without its header.
+  void readInfoMultiple(const char* message, uint16_t msgSize);
   bool readParameter(DataStream& ds, uint16_t msgSize);
 
   void parseDataMessage(const Subscription& sub, const char* message);
@@ -112,6 +118,10 @@ private:
 
   std::map<std::string, Format> _formats;
   std::map<std::string, std::string> _info;
+  std::map<std::string, std::vector<std::string>> _infoMultiple;
+  // Per key: whether its chunks are separate lines rather than pieces of
+  // one - see readInfoMultiple().
+  std::map<std::string, bool> _infoMultipleLineJoin;
   std::vector<Parameter> _parameters;
   std::map<uint16_t, Subscription> _subscriptions;
   std::map<std::string, Timeseries> _timeseries;
