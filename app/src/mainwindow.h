@@ -47,6 +47,7 @@ private slots:
 
 private:
   void setLink(std::unique_ptr<MavlinkLink> link);
+  void setConnectButtonsForLink(bool connected);
 
   std::unique_ptr<MavlinkLink> _link;
   MavlinkReceiver* _receiver;
@@ -58,7 +59,11 @@ private:
   QLabel* _uuidVersionLabel;  // AUTOPILOT_VERSION os_custom_version + uid2, as text
   QLabel* _vehicleModeLabel;  // "Vehicle" or "Simulation", from SYS_HITL
   QLabel* _linkStatusLabel;   // reflects SerialLink's auto-reconnect state
-  QPushButton* _disconnectButton;  // enabled only while a link is held
+  // Exactly one of these is enabled at a time: Connect while there is no
+  // link, Disconnect while there is one. See setLink() and
+  // onLinkErrorOccurred().
+  QPushButton* _connectButton;
+  QPushButton* _disconnectButton;
   StatusTextPanel* _statusTextPanel;
   ConsolePanel* _consolePanel;
   EscFileTransferPanel* _escFileTransferPanel;

@@ -188,10 +188,10 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
     vehicleInfoLayout->addStretch();
   }
 
-  auto* connectButton = new QPushButton("Connect...", vehicleInfoWidget);
-  connectButton->setMinimumWidth(ScreenScaling::scaled(96));
-  connect(connectButton, &QPushButton::clicked, this, &MainWindow::onConnectClicked);
-  vehicleInfoLayout->addWidget(connectButton);
+  _connectButton = new QPushButton("Connect...", vehicleInfoWidget);
+  _connectButton->setMinimumWidth(ScreenScaling::scaled(96));
+  connect(_connectButton, &QPushButton::clicked, this, &MainWindow::onConnectClicked);
+  vehicleInfoLayout->addWidget(_connectButton);
 
   // Releases the serial port / UDP or TCP socket so another application can
   // take it over - closing the link is not enough on its own, since a
@@ -355,7 +355,7 @@ void MainWindow::setLink(std::unique_ptr<MavlinkLink> link)
   }
   _link = std::move(link);
 
-  _disconnectButton->setEnabled(_link != nullptr);
+  setConnectButtonsForLink(_link != nullptr);
 
   if (!_link)
   {
@@ -369,6 +369,19 @@ void MainWindow::setLink(std::unique_ptr<MavlinkLink> link)
   connect(_link.get(), &MavlinkLink::errorOccurred, this, &MainWindow::onLinkErrorOccurred);
   _linkStatusLabel->setStyleSheet(linkStatusStyle("#2eb82e"));
   _linkStatusLabel->setText(QString("Connected - %1").arg(_link->description()));
+}
+
+// Which of Connect/Disconnect is available. `connected` means a link is
+// held and up: connecting again would drop it for a new one, which is what
+// Disconnect is for, so Connect is out of reach until the link is let go
+// or drops on its own.
+void MainWindow::setConnectButtonsForLink(bool connected)
+{
+  _connectButton->setEnabled(!connected);
+  _connectButton->setToolTip(connected
+                                 ? QString("Already connected - press Disconnect first to change the link")
+                                 : QString("Choose a serial port, UDP or TCP endpoint and connect"));
+  _disconnectButton->setEnabled(_link != nullptr);
 }
 
 void MainWindow::onFirmwareVersionReceived(const QString& version)
@@ -399,18 +412,25 @@ void MainWindow::onParamValueReceived(const QString& paramId, double value, quin
 
 void MainWindow::onLinkErrorOccurred(const QString& message)
 {
-  // SerialLink emits this both for the disconnect and, once its background
-  // retry loop succeeds, for the reconnect - color-code so a glance tells
-  // which; anything else (e.g. the initial connect-dialog failure path)
-  // still shows up here too, just without special coloring.
+  // SerialLink and TcpLink emit this both for the drop and, once their
+  // background retry loop succeeds, for the reconnect - color-code so a
+  // glance tells which; anything else (e.g. the initial connect-dialog
+  // failure path) still shows up here too, just without special coloring.
   QString color = "#c92b2b";
   if (message.contains("reconnected"))
   {
+    // Up again, on the link that is still held - back to Disconnect only.
     color = "#2eb82e";
+    setConnectButtonsForLink(true);
   }
-  else if (message.contains("disconnected"))
+  else if (message.contains("disconnected") || message.contains("retrying"))
   {
-    color = "#e6c200";
+    // The link object is kept (it is retrying in the background), but the
+    // communication is gone - so Connect is offered again, for connecting
+    // somewhere else without having to press Disconnect first. Taking it
+    // replaces this link, retry loop and all.
+    color = message.contains("disconnected") ? "#e6c200" : color;
+    setConnectButtonsForLink(false);
   }
   _linkStatusLabel->setStyleSheet(linkStatusStyle(color));
   _linkStatusLabel->setText(message);

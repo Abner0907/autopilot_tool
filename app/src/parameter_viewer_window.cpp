@@ -7,10 +7,8 @@
 
 #include <QVBoxLayout>
 #include <QHBoxLayout>
-#include <QEvent>
-#include <QInputDialog>
+#include <QCheckBox>
 #include <QMessageBox>
-#include <QMouseEvent>
 #include <QTableWidget>
 #include <QHeaderView>
 #include <QLineEdit>
@@ -28,11 +26,6 @@ enum
   kColumnDescription,
   kColumnCount
 };
-
-// Second gate on parameter writing, after the click sequence. This only
-// keeps the feature away from ordinary users - it is compiled into the
-// binary in plain text and is not a security measure.
-constexpr const char* kEditPassword = "codev";
 
 // Per-cell data carried on the Value item: the wire type the value was
 // received with, and the undecorated numeric value (its text is
@@ -83,8 +76,18 @@ ParameterViewerWindow::ParameterViewerWindow(MavlinkReceiver* receiver, VehicleP
   connect(_metadataButton, &QPushButton::clicked, this, &ParameterViewerWindow::onMetadataClicked);
   topRow->addWidget(_metadataButton);
 
+  // Writing a parameter is off by default and turned on deliberately, in
+  // plain sight: a mistyped parameter can make a vehicle unflyable, so the
+  // viewer opens read-only and says how to change that.
+  _editCheck = new QCheckBox("Enable editing", this);
+  _editCheck->setChecked(false);
+  _editCheck->setToolTip("Allow parameters to be written to the vehicle.\n\n"
+                         "While this is off, double-clicking a parameter opens it read-only:\n"
+                         "its description, value names and limits, but no way to save.");
+  connect(_editCheck, &QCheckBox::toggled, this, &ParameterViewerWindow::onEditingToggled);
+  topRow->addWidget(_editCheck);
+
   _countLabel = new QLabel("Parameters: 0", this);
-  _countLabel->installEventFilter(this);  // hidden edit unlock - eventFilter()
   topRow->addWidget(_countLabel);
   layout->addLayout(topRow);
 
@@ -345,58 +348,34 @@ void ParameterViewerWindow::onParamListEntryReceived(const QString& paramId, dou
   applyFilter();
 }
 
-// Reveals write access once the parameter-count label has been clicked
-// kEditUnlockClicks times - deliberately undiscoverable, since a mistyped
-// parameter can make a vehicle unflyable.
-bool ParameterViewerWindow::eventFilter(QObject* watched, QEvent* event)
+void ParameterViewerWindow::onEditingToggled(bool enabled)
 {
-  if (watched == _countLabel && event->type() == QEvent::MouseButtonRelease && !_editingEnabled)
+  _editingEnabled = enabled;
+
+  // The window says what it is in its title, so a viewer that can write is
+  // recognisable from the task bar and in a screenshot.
+  setWindowTitle(enabled ? "Parameter Viewer - EDITING ENABLED" : "Parameter Viewer");
+  _editCheck->setStyleSheet(enabled ? "color: #c92b2b; font-weight: bold;" : QString());
+
+  // Said once, the first time: what saving actually does, and that it can
+  // make the vehicle unsafe. Repeating it on every toggle would only teach
+  // people to click it away.
+  if (enabled && !_editWarningShown)
   {
-    const auto* mouseEvent = static_cast<QMouseEvent*>(event);
-    if (mouseEvent->button() == Qt::LeftButton && ++_countLabelClicks >= kEditUnlockClicks)
-    {
-      enableEditing();
-    }
+    _editWarningShown = true;
+    QMessageBox::warning(this, "Parameter Editing Enabled",
+                          "Parameter editing is now enabled.\n\n"
+                          "Double-click a parameter to open its editor: pick an enum value, tick bitmask bits, "
+                          "or type a value. Saving writes it to the vehicle immediately (PARAM_SET) and the "
+                          "table then shows the value the vehicle reports back.\n\n"
+                          "Wrong values can make the vehicle unsafe to fly - change parameters only if you "
+                          "know what they do.");
   }
-  return QWidget::eventFilter(watched, event);
 }
 
-void ParameterViewerWindow::enableEditing()
-{
-  // The click count only gets as far as the password prompt - the password
-  // is what actually unlocks writing.
-  bool entered = false;
-  const QString password =
-      QInputDialog::getText(this, "Parameter Editing", "Password:", QLineEdit::Password, QString(), &entered);
-  if (!entered)
-  {
-    _countLabelClicks = 0;  // cancelled: start the click sequence over
-    return;
-  }
-  if (password != kEditPassword)
-  {
-    _countLabelClicks = 0;
-    QMessageBox::warning(this, "Parameter Editing", "Wrong password. Parameter editing stays disabled.");
-    return;
-  }
-
-  _editingEnabled = true;
-
-  setWindowTitle("Parameter Viewer - EDITING ENABLED");
-  _countLabel->setStyleSheet("color: #c92b2b; font-weight: bold;");
-
-  QMessageBox::warning(this, "Parameter Editing Enabled",
-                        "Parameter editing is now enabled.\n\n"
-                        "Double-click a parameter to open its editor: pick an enum value, tick bitmask bits, "
-                        "or type a value. Saving writes it to the vehicle immediately (PARAM_SET) and the "
-                        "table then shows the value the vehicle reports back.\n\n"
-                        "Wrong values can make the vehicle unsafe to fly - change parameters only if you "
-                        "know what they do.");
-}
-
-// Double-clicking a row always opens the parameter dialog; before edit mode
-// is unlocked it is the read-only view (description, enum/bitmask meaning,
-// limits), matching QGC's read-only display of a locked fact.
+// Double-clicking a row always opens the parameter dialog; with editing off
+// it is the read-only view (description, enum/bitmask meaning, limits),
+// matching QGC's read-only display of a locked fact.
 void ParameterViewerWindow::onCellActivated(int row, int column)
 {
   Q_UNUSED(column)

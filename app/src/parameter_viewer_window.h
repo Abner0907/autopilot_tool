@@ -10,6 +10,7 @@ class QLineEdit;
 class QLabel;
 class QPushButton;
 class QProgressBar;
+class QCheckBox;
 class VehicleParamMetadata;
 
 // Read-only viewer for every parameter the vehicle reports: name, value,
@@ -44,14 +45,11 @@ private slots:
   void onParamListEntryReceived(const QString& paramId, double value, quint8 paramType, quint16 index,
                                  quint16 count);
   void onFilterTextChanged(const QString& text);
-  // Opens the QGC-style per-parameter dialog (read-only until edit mode is
-  // unlocked); an accepted edit is sent as a PARAM_SET.
+  // Opens the QGC-style per-parameter dialog (read-only while editing is
+  // off); an accepted edit is sent as a PARAM_SET.
   void onCellActivated(int row, int column);
-
-protected:
-  // Counts clicks on the parameter-count label to unlock editing - see
-  // kEditUnlockClicks.
-  bool eventFilter(QObject* watched, QEvent* event) override;
+  // The "Enable editing" checkbox.
+  void onEditingToggled(bool enabled);
 
 private:
   static QString typeName(quint8 paramType);
@@ -61,7 +59,6 @@ private:
   // usually before the metadata download has finished.
   void applyMetadataToRows();
   void showMetadataStatus(const QString& text, const QString& detail, bool warning);
-  void enableEditing();
   // Row holding paramId, or -1. Repairs _rowForName when a header-click
   // re-sort has moved rows out from under the cached indices.
   int rowForParam(const QString& paramId);
@@ -71,6 +68,7 @@ private:
   QLineEdit* _filterEdit;
   QPushButton* _refreshButton;
   QPushButton* _metadataButton;
+  QCheckBox* _editCheck;
   QProgressBar* _progressBar;
   QLabel* _countLabel;
   QLabel* _metadataLabel;
@@ -82,11 +80,12 @@ private:
   quint16 _expectedCount = 0;
   bool _hasExpectedCount = false;
 
-  // Hidden edit mode: double-clicking a row always opens the parameter
-  // dialog, but it can only write once the count label has been clicked
-  // kEditUnlockClicks times. A saved edit is sent as a PARAM_SET and the
-  // vehicle's PARAM_VALUE echo writes the confirmed value back.
-  static constexpr int kEditUnlockClicks = 10;
-  int _countLabelClicks = 0;
+  // Editing is off until the "Enable editing" box is ticked: double-clicking
+  // a row always opens the parameter dialog, but it can only write while
+  // that is on. A saved edit is sent as a PARAM_SET and the vehicle's
+  // PARAM_VALUE echo writes the confirmed value back.
   bool _editingEnabled = false;
+  // The warning about what writing a parameter can do is shown the first
+  // time editing is turned on, not on every toggle.
+  bool _editWarningShown = false;
 };
