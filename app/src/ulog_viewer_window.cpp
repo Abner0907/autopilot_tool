@@ -1838,15 +1838,20 @@ void ULogViewerWindow::onPlot3DClicked()
   // Sight views. "Custom" is not something to pick - it is what the combo
   // falls back to once the view has been orbited by hand.
   auto* viewCombo = new QComboBox(window);
-  for (int v = ULog3DPlotWidget::IsometricView; v <= ULog3DPlotWidget::BottomView; ++v)
+  for (int v = ULog3DPlotWidget::FrontView; v <= ULog3DPlotWidget::ObliqueView; ++v)
   {
     const auto standard = static_cast<ULog3DPlotWidget::StandardView>(v);
-    viewCombo->addItem(QString("%1 View").arg(ULog3DPlotWidget::standardViewName(standard)), v);
+    viewCombo->addItem(ULog3DPlotWidget::standardViewName(standard), v);
   }
   viewCombo->addItem("Custom", -1);
-  viewCombo->setToolTip("Look straight down one axis. The six sight views are drawn\n"
-                        "without perspective, so they read as flat 2D projections.\n\n"
-                        "Keys 1-6 pick them in the plot itself, 0 goes back to isometric.");
+  viewCombo->setToolTip("Front, Rear, Left, Right, Top and Bottom look straight down one\n"
+                        "axis and are drawn without perspective, so they read as flat 2D\n"
+                        "projections and a length measured off them is true.\n\n"
+                        "Isometric shows all three axes at once, equally foreshortened.\n"
+                        "Perspective is a real camera - nearer is bigger. Oblique keeps\n"
+                        "the front face square on and shears the depth axis behind it.\n\n"
+                        "Keys 1-6 pick the sight views in the plot itself, 7/8/9 the\n"
+                        "isometric, perspective and oblique ones, 0 the default.");
   connect(viewCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), view, [view, viewCombo](int index) {
     const int standard = viewCombo->itemData(index).toInt();
     if (standard >= 0)

@@ -235,11 +235,10 @@ void InspectorWindow::openPlot3D()
   auto* view = new ULog3DPlotWidget(window);
 
   auto* viewCombo = new QComboBox(window);
-  for (int v = ULog3DPlotWidget::IsometricView; v <= ULog3DPlotWidget::BottomView; ++v)
+  for (int v = ULog3DPlotWidget::FrontView; v <= ULog3DPlotWidget::ObliqueView; ++v)
   {
-    viewCombo->addItem(QString("%1 View").arg(ULog3DPlotWidget::standardViewName(
-                           static_cast<ULog3DPlotWidget::StandardView>(v))),
-                       v);
+    viewCombo->addItem(
+        ULog3DPlotWidget::standardViewName(static_cast<ULog3DPlotWidget::StandardView>(v)), v);
   }
   viewCombo->addItem("Custom", -1);
   connect(viewCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), view, [view, viewCombo](int index) {

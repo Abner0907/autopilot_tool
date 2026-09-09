@@ -91,39 +91,57 @@ void ULog3DPlotWidget::setColorByTime(bool byTime)
 
 namespace
 {
-// yaw/pitch for each StandardView, in the order of the enum. Yaw turns
-// the data about Z; pitch lifts the camera above the horizon, so +90 is
-// straight down.
-struct StandardViewAngles
+// The camera angles for each StandardView, in the order of the enum. Yaw
+// turns the data about Z; pitch lifts the camera above the horizon, so
+// +90 is straight down.
+struct StandardViewSpec
 {
   double yaw;
   double pitch;
+  ULog3DPlotWidget::Projection projection;
 };
-constexpr StandardViewAngles kStandardViews[] = {
-  { 35.0, 22.0 },   // Isometric - the tilted default
-  { 0.0, 0.0 },     // Front  - from -Y, looking along +Y
-  { 180.0, 0.0 },   // Back   - from +Y
-  { 270.0, 0.0 },   // Left   - from -X
-  { 90.0, 0.0 },    // Right  - from +X
-  { 0.0, 90.0 },    // Top    - from +Z, straight down
-  { 0.0, -90.0 },   // Bottom - from -Z, straight up
+
+// The true isometric elevation: atan(1/sqrt(2)). At this angle, and only
+// at this angle, the three axes project 120 degrees apart and are all
+// foreshortened by the same factor - which is what lets a length be
+// measured off an isometric drawing whichever axis it runs along.
+const double kIsometricPitch = std::atan(1.0 / std::sqrt(2.0)) * 180.0 / kPi;  // 35.264...
+
+const StandardViewSpec kStandardViews[] = {
+  { 0.0, 0.0, ULog3DPlotWidget::Projection::Orthographic },        // Front  - from -Y
+  { 180.0, 0.0, ULog3DPlotWidget::Projection::Orthographic },      // Rear   - from +Y
+  { 270.0, 0.0, ULog3DPlotWidget::Projection::Orthographic },      // Left   - from -X
+  { 90.0, 0.0, ULog3DPlotWidget::Projection::Orthographic },       // Right  - from +X
+  { 0.0, 90.0, ULog3DPlotWidget::Projection::Orthographic },       // Top    - straight down
+  { 0.0, -90.0, ULog3DPlotWidget::Projection::Orthographic },      // Bottom - straight up
+  { 45.0, kIsometricPitch, ULog3DPlotWidget::Projection::Orthographic },  // Isometric
+  { 35.0, 22.0, ULog3DPlotWidget::Projection::Perspective },       // Perspective
+  { 0.0, 0.0, ULog3DPlotWidget::Projection::Oblique },             // Oblique - front face true
 };
 constexpr int kStandardViewCount = static_cast<int>(sizeof(kStandardViews) / sizeof(kStandardViews[0]));
+
+// Cabinet oblique: the receding axis is drawn at 45 degrees and at half
+// scale. At full scale (a cavalier oblique) the depth reads as longer
+// than the width, which is the distortion the halving exists to fix.
+constexpr double kObliqueAngleDeg = 45.0;
+constexpr double kObliqueDepthRatio = 0.5;
 }  // namespace
 
 QString ULog3DPlotWidget::standardViewName(StandardView view)
 {
   switch (view)
   {
-    case IsometricView: return "Isometric";
     case FrontView: return "Front";
-    case BackView: return "Back";
+    case RearView: return "Rear";
     case LeftView: return "Left";
     case RightView: return "Right";
-    case TopView: return "Top";
+    case TopView: return "Top (Bird's-eye)";
     case BottomView: return "Bottom";
+    case IsometricView: return "Isometric";
+    case PerspectiveView: return "Perspective";
+    case ObliqueView: return "Oblique";
   }
-  return "Isometric";
+  return "Perspective";
 }
 
 void ULog3DPlotWidget::setStandardView(StandardView view)
@@ -131,9 +149,7 @@ void ULog3DPlotWidget::setStandardView(StandardView view)
   const int index = std::max(0, std::min(kStandardViewCount - 1, static_cast<int>(view)));
   _yawDeg = kStandardViews[index].yaw;
   _pitchDeg = kStandardViews[index].pitch;
-  // Only the axis-aligned ones are worth flattening: an isometric view
-  // reads better with the depth cue perspective gives it.
-  _orthographic = (view != IsometricView);
+  _projection = kStandardViews[index].projection;
   update();
   emit orientationChanged();
 }
@@ -142,6 +158,18 @@ int ULog3DPlotWidget::currentStandardView() const
 {
   for (int i = 0; i < kStandardViewCount; ++i)
   {
+    // The projection is part of the view's identity, not a detail of it:
+    // the oblique view sits at the same yaw and pitch as the front view
+    // and looks nothing like it, and an isometric orbited to by hand is
+    // still a perspective picture.
+    if (_projection != kStandardViews[i].projection)
+    {
+      continue;
+    }
+    if (_projection == Projection::Oblique)
+    {
+      return i;  // the shear is fixed - there is no orbiting it
+    }
     // Yaw wraps, so 0 and 360 are the same view: fold the difference into
     // [-180, 180] before comparing.
     const double yawDelta = std::abs(std::fmod(_yawDeg - kStandardViews[i].yaw + 540.0, 360.0) - 180.0);
@@ -153,10 +181,6 @@ int ULog3DPlotWidget::currentStandardView() const
     {
       continue;
     }
-    if (_orthographic != (i != static_cast<int>(IsometricView)))
-    {
-      continue;  // same angles, but orbited there by hand
-    }
     return i;
   }
   return -1;
@@ -166,7 +190,7 @@ void ULog3DPlotWidget::resetView()
 {
   _zoom = 1.0;
   _pan = QPointF(0, 0);
-  setStandardView(IsometricView);
+  setStandardView(PerspectiveView);
 }
 
 void ULog3DPlotWidget::recomputeBounds()
@@ -316,6 +340,23 @@ void ULog3DPlotWidget::normalise(const ULog3DPoint& p, double* x, double* y, dou
 
 bool ULog3DPlotWidget::Camera::project(double x, double y, double z, QPointF* out, double* depth) const
 {
+  if (oblique)
+  {
+    // Not a rotation at all. The front face is left exactly as the front
+    // view draws it - X across, Z up, both true - and the depth axis is
+    // pushed off behind it at a fixed angle instead of being turned into
+    // the picture. That is what an oblique projection is for: one face
+    // stays measurable while the solid still reads as a solid.
+    const double across = x + obliqueDx * y;
+    const double up = z + obliqueDy * y;
+    // Only the box's near/far shading reads this, and depth here is just
+    // how far back along the sheared axis a point sits.
+    *depth = distance + y;
+    *out = QPointF(screenCentre.x() + pan.x() + obliqueScale * across,
+                   screenCentre.y() + pan.y() - obliqueScale * up);
+    return true;
+  }
+
   // Yaw about the vertical (Z) axis, then pitch the whole thing back, so
   // dragging sideways spins the data and dragging up looks down on it.
   const double xr = x * cosYaw + y * sinYaw;
@@ -347,14 +388,25 @@ ULog3DPlotWidget::Camera ULog3DPlotWidget::camera() const
   // the factor puts it comfortably inside the widget at zoom 1.
   cam.distance = 3.0;
   cam.focal = std::min(width(), height()) * 1.55 * _zoom;
-  if (_orthographic)
+  if (_projection == Projection::Orthographic)
   {
     // Same projected size (the scale is focal/distance), but with the
     // camera so far back that the depth spread no longer changes it - a
-    // sight view has to be a flat projection to be worth having.
+    // sight view has to be a flat projection to be worth having, and an
+    // isometric is only isometric without convergence.
     constexpr double kOrthoPullback = 40.0;
     cam.distance *= kOrthoPullback;
     cam.focal *= kOrthoPullback;
+  }
+  else if (_projection == Projection::Oblique)
+  {
+    const double angle = kObliqueAngleDeg * kPi / 180.0;
+    cam.oblique = true;
+    cam.obliqueDx = kObliqueDepthRatio * std::cos(angle);
+    cam.obliqueDy = kObliqueDepthRatio * std::sin(angle);
+    // The same on-screen size as everything else: the perspective path's
+    // scale at the centre of the data is focal/distance.
+    cam.obliqueScale = cam.focal / cam.distance;
   }
   cam.screenCentre = QPointF(width() / 2.0, height() / 2.0);
   cam.pan = _pan;
@@ -706,9 +758,20 @@ void ULog3DPlotWidget::paintLegend(QPainter& painter)
   const int standard = currentStandardView();
   if (standard >= 0)
   {
+    // The projection is named alongside the view, since "front" and
+    // "oblique" sit at the same angles and only the projection tells
+    // them apart - and since whether a length on screen is true depends
+    // on it.
+    QString projection;
+    switch (_projection)
+    {
+      case Projection::Orthographic: projection = ", orthographic"; break;
+      case Projection::Oblique: projection = ", cabinet oblique"; break;
+      case Projection::Perspective: break;
+    }
     info += QString("  |  %1 view%2")
                 .arg(standardViewName(static_cast<StandardView>(standard)).toLower())
-                .arg(standard == IsometricView ? "" : ", orthographic");
+                .arg(projection);
   }
   else
   {
@@ -783,7 +846,10 @@ void ULog3DPlotWidget::mouseMoveEvent(QMouseEvent* event)
     // the data collapses onto a line.
     _pitchDeg = std::max(-89.0, std::min(89.0, _dragPitch + delta.y() * 0.3));
     // Orbiting out of a sight view puts the perspective camera back.
-    _orthographic = false;
+    // Orbiting is a camera gesture, so it lands on the camera projection:
+    // an isometric or an oblique dragged away from its defining angles is
+    // no longer either of them.
+    _projection = Projection::Perspective;
     update();
     emit orientationChanged();
   }
@@ -816,13 +882,16 @@ void ULog3DPlotWidget::keyPressEvent(QKeyEvent* event)
 {
   switch (event->key())
   {
-    case Qt::Key_0: setStandardView(IsometricView); break;
+    case Qt::Key_0: setStandardView(PerspectiveView); break;
     case Qt::Key_1: setStandardView(FrontView); break;
-    case Qt::Key_2: setStandardView(BackView); break;
+    case Qt::Key_2: setStandardView(RearView); break;
     case Qt::Key_3: setStandardView(LeftView); break;
     case Qt::Key_4: setStandardView(RightView); break;
     case Qt::Key_5: setStandardView(TopView); break;
     case Qt::Key_6: setStandardView(BottomView); break;
+    case Qt::Key_7: setStandardView(IsometricView); break;
+    case Qt::Key_8: setStandardView(PerspectiveView); break;
+    case Qt::Key_9: setStandardView(ObliqueView); break;
     default: QWidget::keyPressEvent(event); return;
   }
   event->accept();

@@ -38,25 +38,55 @@ public:
     PointsAndLine,
   };
 
-  // The six axis-aligned sight views an engineering drawing uses, plus
-  // the tilted default. Each looks straight down one axis, so the plot
-  // reads as a flat 2D projection of the other two:
+  // The views an engineering drawing uses.
+  //
+  // The first six are the axis-aligned sight views: each looks straight
+  // down one axis, so the plot reads as a flat 2D projection of the other
+  // two and a measurement taken off it is true.
   //
   //   Front   from -Y   X right, Z up
-  //   Back    from +Y   X left,  Z up
-  //   Right   from +X   Y right, Z up
+  //   Rear    from +Y   X left,  Z up
   //   Left    from -X   Y left,  Z up
-  //   Top     from +Z   X right, Y up
+  //   Right   from +X   Y right, Z up
+  //   Top     from +Z   X right, Y up   (the bird's-eye view)
   //   Bottom  from -Z   X right, Y down
+  //
+  // The last three show all three axes at once, and differ in how they
+  // trade accuracy for readability:
+  //
+  //   Isometric    the three axes equally foreshortened and 120 degrees
+  //                apart, drawn without perspective - so a length along
+  //                any axis is to the same scale, which is what makes it
+  //                the one 3D view you can measure on.
+  //   Perspective  a real camera: nearer is bigger, parallel lines
+  //                converge. Nothing measures true, but a shape reads as
+  //                solid, which is what the eye wants.
+  //   Oblique      the front face drawn true - square on, undistorted,
+  //                exactly as the front view has it - with the depth axis
+  //                sheared off at 45 degrees behind it. A cabinet
+  //                oblique: depth at half scale, since drawing it full
+  //                length makes the shape look far deeper than it is.
+  // How the camera turns three coordinates into two. Orbiting by hand
+  // always lands back on Perspective: the other two are constructions
+  // that only mean anything at the angles they are defined at.
+  enum class Projection
+  {
+    Perspective,   // a real camera, with convergence
+    Orthographic,  // parallel rays - the sight views and the isometric
+    Oblique,       // front face true, depth sheared off behind it
+  };
+
   enum StandardView
   {
-    IsometricView,
     FrontView,
-    BackView,
+    RearView,
     LeftView,
     RightView,
     TopView,
     BottomView,
+    IsometricView,
+    PerspectiveView,
+    ObliqueView,
   };
 
   explicit ULog3DPlotWidget(QWidget* parent = nullptr);
@@ -115,7 +145,8 @@ protected:
   void mouseReleaseEvent(QMouseEvent* event) override;
   void mouseDoubleClickEvent(QMouseEvent* event) override;
   void wheelEvent(QWheelEvent* event) override;
-  // 1-6 pick the six sight views, 0 the tilted default.
+  // 1-6 pick the six sight views, 7/8/9 the isometric, perspective and
+  // oblique ones, and 0 goes back to the default (perspective).
   void keyPressEvent(QKeyEvent* event) override;
 
 private:
@@ -132,6 +163,13 @@ private:
     double focal = 1.0;
     QPointF screenCentre;
     QPointF pan;
+    // Oblique only: the receding axis is not rotated into the picture but
+    // sheared across it, so these are its on-screen direction (scaled by
+    // the depth ratio) rather than anything the yaw/pitch above describe.
+    bool oblique = false;
+    double obliqueDx = 0.0;
+    double obliqueDy = 0.0;
+    double obliqueScale = 1.0;
 
     // Returns false when the point falls behind the camera.
     bool project(double x, double y, double z, QPointF* out, double* depth) const;
@@ -177,10 +215,7 @@ private:
   Style _style = PointsAndLine;
   bool _equalAxes = true;
   bool _colorByTime = true;
-  // Set by the six sight views: the camera is pulled far back (with the
-  // focal length scaled to match) so the projection is effectively
-  // orthographic. Cleared as soon as the view is orbited by hand.
-  bool _orthographic = false;
+  Projection _projection = Projection::Perspective;
 
   bool _orbiting = false;
   bool _panning = false;
