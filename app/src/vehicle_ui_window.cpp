@@ -132,6 +132,29 @@ VehicleUiWindow::VehicleUiWindow(MavlinkReceiver* receiver, QWidget* parent)
   _centreButton = new QPushButton("Centre on vehicle", this);
   mapToolbar->addWidget(_centreButton);
 
+  // Measuring a distance and reading a coordinate are as useful in front
+  // of a flying vehicle as they are over a log - how far the next leg is,
+  // what the coordinates of that corner of the field are - so the map's
+  // two tools are offered here exactly as the log viewer's Trajectory tab
+  // offers them.
+  _measureButton = new QPushButton("Measure", this);
+  _measureButton->setCheckable(true);
+  _measureButton->setToolTip("Click the map to lay out a path: each leg is labelled with its length,\n"
+                             "and from three points on, the enclosed area is measured too.\n"
+                             "Double-click finishes it; the next click starts a new one.\n"
+                             "Right-click or Backspace undoes a point, Esc clears it.\n"
+                             "Dragging still pans the map.");
+  mapToolbar->addWidget(_measureButton);
+
+  _coordButton = new QPushButton("Coordinates", this);
+  _coordButton->setCheckable(true);
+  _coordButton->setToolTip("Click the map to read out a position in WGS-84, the datum missions and\n"
+                           "the vehicle's own position use.\n"
+                           "Clicking on the flown trail reads that point of it, with its altitude\n"
+                           "and how long ago it was flown.\n"
+                           "Double-click copies the coordinates, right-click clears the pin, Esc leaves.");
+  mapToolbar->addWidget(_coordButton);
+
   // The same tilted view the log viewer's replay uses: the tiles on a
   // ground plane seen from a tilted camera, with the vehicle lifted to
   // its altitude above its own shadow. Flying, that is what makes height
@@ -383,6 +406,13 @@ VehicleUiWindow::VehicleUiWindow(MavlinkReceiver* receiver, QWidget* parent)
   // The altitudes shown for a mission depend on where home is, so the
   // list is rebuilt when the vehicle first reports it.
   connect(_receiver, &MavlinkReceiver::homePositionUpdated, this, &VehicleUiWindow::refreshMissionView);
+
+  connect(_measureButton, &QPushButton::toggled, _map, &ULogMapWidget::setMeasureMode);
+  // The map turns a tool off itself - on Esc, or when another tool takes
+  // the left click - so the buttons follow it rather than only driving it.
+  connect(_map, &ULogMapWidget::measureModeChanged, _measureButton, &QPushButton::setChecked);
+  connect(_coordButton, &QPushButton::toggled, _map, &ULogMapWidget::setPointInfoMode);
+  connect(_map, &ULogMapWidget::pointInfoModeChanged, _coordButton, &QPushButton::setChecked);
 
   connect(_missionAddButton, &QPushButton::toggled, _map, &ULogMapWidget::setMissionEditMode);
   connect(_map, &ULogMapWidget::missionEditModeChanged, _missionAddButton, &QPushButton::setChecked);

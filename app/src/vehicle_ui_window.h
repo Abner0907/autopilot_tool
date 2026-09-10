@@ -83,6 +83,12 @@ private:
   QComboBox* _mapSourceCombo;
   QCheckBox* _followCheck;
   QPushButton* _centreButton;
+  // The map's two read-only tools, as the log viewer's Trajectory tab
+  // offers them: measuring a distance or an area on the ground, and
+  // reading a coordinate off it. Both are checkable and follow the map,
+  // which turns them off on Esc and when another tool takes the click.
+  QPushButton* _measureButton;
+  QPushButton* _coordButton;
   // Tilted view: the same one the log viewer's replay offers, which is
   // where altitude becomes visible at all.
   QCheckBox* _view3dCheck;

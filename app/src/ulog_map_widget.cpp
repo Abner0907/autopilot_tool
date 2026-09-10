@@ -2393,11 +2393,26 @@ void ULogMapWidget::setMeasureMode(bool on)
     return;
   }
   _measureMode = on;
-  if (on && _pointInfoMode)
+  if (on)
   {
-    // Both tools want the left click; only one can have it.
-    setPointInfoMode(false);
-    emit pointInfoModeChanged(false);
+    // One tool owns the left click at a time - including the mission and
+    // area tools, which a window that offers all four (the vehicle UI)
+    // would otherwise leave switched on underneath this one.
+    if (_pointInfoMode)
+    {
+      setPointInfoMode(false);
+      emit pointInfoModeChanged(false);
+    }
+    if (_missionEditMode)
+    {
+      setMissionEditMode(false);
+      emit missionEditModeChanged(false);
+    }
+    if (_areaEditMode)
+    {
+      setAreaEditMode(false);
+      emit areaEditModeChanged(false);
+    }
   }
   if (!on)
   {
@@ -2671,11 +2686,21 @@ void ULogMapWidget::setPointInfoMode(bool on)
   _pointInfoMode = on;
   if (on)
   {
+    // One tool owns the left click at a time.
     if (_measureMode)
     {
-      // Both tools want the left click; only one can have it.
       setMeasureMode(false);
       emit measureModeChanged(false);
+    }
+    if (_missionEditMode)
+    {
+      setMissionEditMode(false);
+      emit missionEditModeChanged(false);
+    }
+    if (_areaEditMode)
+    {
+      setAreaEditMode(false);
+      emit areaEditModeChanged(false);
     }
     setCursor(Qt::CrossCursor);
   }
