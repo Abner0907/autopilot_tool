@@ -351,7 +351,13 @@ void ULogPlotWidget::recomputeYRange()
   {
     return;
   }
-  if (yMax - yMin < 1e-12)
+  // "Flat" has to be judged against the values' own magnitude, not against
+  // an absolute epsilon. A constant field with a large value - a device
+  // id, a raw timestamp - comes back from the pyramid widened by one ulp
+  // on each side (see ulogCurveYRange), which is a range of ~1e-9 at 2e6:
+  // not zero, but far below anything the numbers can express. Scaling the
+  // axis to it gives an axis whose ticks are all the same number.
+  if (yMax - yMin <= std::max(1e-12, std::abs(yMax) * 1e-12))
   {
     const double pad = std::max(1.0, std::abs(yMax) * 0.05);
     yMin -= pad;

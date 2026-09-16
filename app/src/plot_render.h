@@ -119,8 +119,33 @@ inline void plotNiceTicks(double lo, double hi, int maxTicks, QVector<double>& t
     step = 2.0 * mag;
   }
   const double first = std::ceil(lo / step) * step;
-  for (double v = first; v <= hi + step * 1e-6; v += step)
+
+  // Counted rather than accumulated (`v += step`), because a step can be
+  // too small to move a double at this magnitude: a constant curve whose
+  // value is large - a device id, a raw timestamp - has a range narrower
+  // than the spacing between the doubles it is made of, and `v += step`
+  // then leaves `v` where it was and the loop never ends. That was a hang
+  // that grew the tick list until the process ran out of memory.
+  //
+  // The cap is the same guard from the other side: a range and a step that
+  // disagree (a denormal step, a range spanning many decades) cannot ask
+  // for an unbounded number of ticks.
+  constexpr int kMaxTicks = 1000;
+  const double span = hi + step * 1e-6 - first;
+  // Clamped as a double before the cast: span/step can be infinite (a
+  // denormal step under a wide span), and converting that to int is
+  // undefined rather than merely large.
+  const double steps = (span >= 0.0) ? std::floor(span / step) : -1.0;
+  const int count = (steps >= 0.0) ? static_cast<int>(std::min(steps, double(kMaxTicks - 1))) + 1 : 0;
+  for (int i = 0; i < count; ++i)
   {
+    const double v = first + i * step;
+    // A step below the magnitude's resolution repeats the same value;
+    // one tick is the honest answer for a range that narrow.
+    if (!ticks.isEmpty() && v == ticks.back())
+    {
+      break;
+    }
     ticks.append(v);
   }
 }
