@@ -2,6 +2,8 @@
 
 #include <QStringList>
 
+#include <vector>
+
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QLabel>
@@ -177,59 +179,51 @@ StatusPanel::StatusPanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget(p
   }
 
   auto* gpsBox = new QGroupBox("GPS", this);
-  layout = new QGridLayout(gpsBox);
+  auto* gpsLayout = new QHBoxLayout(gpsBox);
   outer->addWidget(gpsBox, /*stretch=*/0, Qt::AlignTop);
-  row = 0;
 
-  // The two GPS modules, one row each: left is the second receiver
-  // (GPS2_RAW), right the first (GPS_RAW_INT). Green needs a 3D fix, an
-  // HDOP under 1.0 and more than 15 satellites all at once - see
-  // MavlinkReceiver::handleGpsRaw() - and the row spells out which of the
+  // One box per receiver, as the two AHRS are laid out: the left module
+  // with the corrections and the pulse it is fed, the right module with
+  // the heading only it reports. Green on a module needs a 3D fix, an HDOP
+  // under 1.0 and more than 15 satellites all at once - see
+  // MavlinkReceiver::handleGpsRaw() - and its row spells out which of the
   // three is missing rather than just going red.
-  for (const auto& gps : { std::make_pair(MavlinkReceiver::GpsLeft, "Left (GPS2_RAW)"),
-                            std::make_pair(MavlinkReceiver::GpsRight, "Right (GPS_RAW_INT)") })
+  // Rows per receiver, in the order they are drawn.
+  using GpsRow = std::pair<MavlinkReceiver::Group, const char*>;
+  const std::vector<std::pair<const char*, std::vector<GpsRow>>> gpsSections = {
+    { "Left (GPS2_RAW)",
+      { { MavlinkReceiver::GpsLeft, "Module" },
+        { MavlinkReceiver::GpsRtcm, "RTCM (MSM7 valid)" },
+        { MavlinkReceiver::Pps, "PPS (event flags bit 2)" } } },
+    { "Right (GPS_RAW_INT)",
+      // The heading is the yaw field only this receiver reports
+      // (centidegrees). A GPS that does not do yaw sends 0, which is why 0
+      // is red rather than "pointing north".
+      { { MavlinkReceiver::GpsRight, "Module" },
+        { MavlinkReceiver::GpsHeading, "Heading (yaw x0.01)" } } },
+  };
+
+  for (const auto& section : gpsSections)
   {
-    _groupLeds[gps.first] = new IndicatorLed(gpsBox);
-    layout->addWidget(_groupLeds[gps.first], row, 0);
-    layout->addWidget(new QLabel(gps.second, gpsBox), row, 1);
+    auto* sectionBox = new QGroupBox(section.first, gpsBox);
+    auto* sectionGrid = new QGridLayout(sectionBox);
+    gpsLayout->addWidget(sectionBox, /*stretch=*/0, Qt::AlignTop);
 
-    _groupValueLabels[gps.first] = new QLabel("--", gpsBox);
-    layout->addWidget(_groupValueLabels[gps.first], row, 2);
+    int sectionRow = 0;
+    for (const GpsRow& entry : section.second)
+    {
+      const int group = entry.first;
+      _groupLeds[group] = new IndicatorLed(sectionBox);
+      sectionGrid->addWidget(_groupLeds[group], sectionRow, 0);
+      sectionGrid->addWidget(new QLabel(entry.second, sectionBox), sectionRow, 1);
 
-    _groupStdLabels[gps.first] = new QLabel("", gpsBox);
-    layout->addWidget(_groupStdLabels[gps.first], row, 3);
-    ++row;
-  }
+      _groupValueLabels[group] = new QLabel("--", sectionBox);
+      sectionGrid->addWidget(_groupValueLabels[group], sectionRow, 2);
 
-  // The heading the first receiver reports (its yaw field, centidegrees).
-  // A GPS that does not do yaw sends 0, which is why 0 is red rather than
-  // "pointing north".
-  {
-    _groupLeds[MavlinkReceiver::GpsHeading] = new IndicatorLed(gpsBox);
-    layout->addWidget(_groupLeds[MavlinkReceiver::GpsHeading], row, 0);
-    layout->addWidget(new QLabel("Heading (GPS_RAW_INT yaw)", gpsBox), row, 1);
-    _groupValueLabels[MavlinkReceiver::GpsHeading] = new QLabel("--", gpsBox);
-    layout->addWidget(_groupValueLabels[MavlinkReceiver::GpsHeading], row, 2);
-    _groupStdLabels[MavlinkReceiver::GpsHeading] = new QLabel("", gpsBox);
-    layout->addWidget(_groupStdLabels[MavlinkReceiver::GpsHeading], row, 3);
-    ++row;
-  }
-
-  // RTCM corrections and the PPS line, both read out of
-  // CURRENT_EVENT_SEQUENCE's flag bits.
-  for (const auto& flag : { std::make_pair(MavlinkReceiver::GpsRtcm, "RTCM (MSM7 valid)"),
-                            std::make_pair(MavlinkReceiver::Pps, "PPS (event flags bit 2)") })
-  {
-    _groupLeds[flag.first] = new IndicatorLed(gpsBox);
-    layout->addWidget(_groupLeds[flag.first], row, 0);
-    layout->addWidget(new QLabel(flag.second, gpsBox), row, 1);
-
-    _groupValueLabels[flag.first] = new QLabel("--", gpsBox);
-    layout->addWidget(_groupValueLabels[flag.first], row, 2);
-
-    _groupStdLabels[flag.first] = new QLabel("", gpsBox);
-    layout->addWidget(_groupStdLabels[flag.first], row, 3);
-    ++row;
+      _groupStdLabels[group] = new QLabel("", sectionBox);
+      sectionGrid->addWidget(_groupStdLabels[group], sectionRow, 3);
+      ++sectionRow;
+    }
   }
 
   outer->addStretch();

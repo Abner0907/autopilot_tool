@@ -263,6 +263,17 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # The action's default is `packages: "tools platform-tools"`, and
+          # `tools` - the long-obsolete SDK Tools package - was withdrawn
+          # from the SDK repository, so current cmdline-tools cannot find
+          # it and sdkmanager exits 1 ("Failed to find package 'tools'"),
+          # failing the job before anything is built. Nothing here needs it:
+          # the step below installs the packages this build does use,
+          # platform-tools among them. An empty list is skipped entirely -
+          # the action still accepts the licences and exports ANDROID_HOME
+          # / ANDROID_SDK_ROOT.
+          packages: ""
 
       - name: Install Android SDK
         run: |
