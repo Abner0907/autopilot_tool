@@ -15,21 +15,36 @@
 // macro), so it needs its own include.
 #include <standard/mavlink_msg_autopilot_version.h>
 
-// Tracks whether each field-group of HIGHRES_IMU (and DISTANCE_SENSOR's
-// current_distance) is actively changing. A group is "fresh" if its
-// value(s) changed the last time the corresponding message was received;
-// the timestamp of that last change is exposed so the UI can decide when
-// a group has gone stale (> 1s).
+// Tracks whether each field-group of the two AHRS' SCALED_IMU/
+// SCALED_PRESSURE streams (and DISTANCE_SENSOR's current_distance) is
+// actively changing. A group is "fresh" if its value(s) changed the last
+// time the corresponding message was received; the timestamp of that last
+// change is exposed so the UI can decide when a group has gone stale.
 class MavlinkReceiver : public QObject
 {
   Q_OBJECT
 public:
+  // Which of the two AHRS a reading came from. AHRS1 is SCALED_IMU (26)
+  // and SCALED_PRESSURE (29), AHRS2 is SCALED_IMU2 (116) and
+  // SCALED_PRESSURE2 (137) - this airframe carries two of each sensor,
+  // and the point of showing them is being able to compare them.
+  enum Ahrs
+  {
+    Ahrs1 = 0,
+    Ahrs2,
+    AhrsCount
+  };
+
   enum Group
   {
-    Accel = 0,
-    Gyro,
-    Mag,
-    PressureAlt,
+    Accel1 = 0,
+    Gyro1,
+    Mag1,
+    PressureAlt1,
+    Accel2,
+    Gyro2,
+    Mag2,
+    PressureAlt2,
     DistanceSensor,
     // BATTERY_STATUS.id == 123 is this vehicle's sentinel for "the smart
     // battery is actually talking to the autopilot" (see
@@ -41,7 +56,69 @@ public:
     // can fault independently (see handleBatteryStatus()).
     BatteryLockLeft,
     BatteryLockRight,
+    // The two GPS modules, each judged fit or not on its own report: a
+    // 3D fix, an HDOP under kGpsMaxEph and more than kGpsMinSatellites
+    // satellites (see handleGpsRaw()). Left is the second receiver
+    // (GPS2_RAW), right the first (GPS_RAW_INT) - which is also the only
+    // one that reports a heading.
+    GpsLeft,
+    GpsRight,
+    // GPS_RAW_INT's yaw field: a moving-baseline heading. The message
+    // uses 0 for "this GPS does not provide yaw" and UINT16_MAX for
+    // "configured to, but cannot right now", so neither counts as good.
+    GpsHeading,
+    // CURRENT_EVENT_SEQUENCE's flag bits, which this firmware uses to
+    // report two things the GPS needs: valid RTCM MSM7 corrections on
+    // either receiver (bit 0 or bit 1), and the pulse-per-second line
+    // (bit 2).
+    GpsRtcm,
+    Pps,
     GroupCount
+  };
+
+  // A GPS producing a moving-baseline heading drops the odd report: yaw
+  // arrives as 0 ("this receiver does not provide yaw") for a message or
+  // two and then comes back. Treating each of those as a fault made the
+  // heading indicator flash, so the heading counts as lost only once the
+  // zeros have run this long without a real one in between.
+  static constexpr qint64 kGpsHeadingZeroGraceMs = 1000;
+
+  // The group holding one quantity for one AHRS, so callers can loop over
+  // the two units instead of naming eight enumerators.
+  static Group accelGroup(Ahrs ahrs) { return ahrs == Ahrs1 ? Accel1 : Accel2; }
+  static Group gyroGroup(Ahrs ahrs) { return ahrs == Ahrs1 ? Gyro1 : Gyro2; }
+  static Group magGroup(Ahrs ahrs) { return ahrs == Ahrs1 ? Mag1 : Mag2; }
+  static Group pressureAltGroup(Ahrs ahrs) { return ahrs == Ahrs1 ? PressureAlt1 : PressureAlt2; }
+
+  // Pressure altitude in metres from an absolute pressure in hPa, by the
+  // hypsometric equation PX4 itself uses (VehicleAirData::baro_alt_meter):
+  // a standard atmosphere referenced to 1013.25 hPa at 15 degC, with the
+  // -6.5 degC/km lapse rate. Barometers report pressure; what a pilot
+  // reads is the height that pressure corresponds to.
+  static double pressureAltitudeMeters(double pressureHpa);
+
+  // What makes a GPS module good enough to fly behind.
+  static constexpr int kGpsMinFixType = 3;      // 3D fix
+  static constexpr double kGpsMaxEph = 1.0;     // HDOP
+  static constexpr int kGpsMinSatellites = 15;
+
+  // One GPS receiver's last report, for the panel that shows why a module
+  // is red. eph/epv are HDOP/VDOP, already divided by the 100 the wire
+  // carries them multiplied by; satellites is UINT8_MAX when unknown.
+  struct GpsInfo
+  {
+    bool received = false;
+    quint8 fixType = 0;
+    quint8 satellites = 0;
+    double eph = 0.0;
+    bool hasEph = false;
+    // Degrees from north, from GPS_RAW_INT/GPS2_RAW's yaw (centidegrees
+    // on the wire - the "x0.01" the readout shows). Only GPS_RAW_INT's is
+    // used for the heading indicator.
+    double yawDeg = 0.0;
+    bool hasYaw = false;
+    // Whether this report passed the three checks above.
+    bool good = false;
   };
 
   explicit MavlinkReceiver(QObject* parent = nullptr);
@@ -133,6 +210,25 @@ public:
 
   // Latest VFR_HUD figures: ground speed (m/s), climb rate (m/s) and the
   // autopilot's own throttle percentage.
+  // The last GPS_RAW_INT (GpsRight) or GPS2_RAW (GpsLeft) report. Any
+  // other group answers with an empty one.
+  const GpsInfo& gpsInfo(Group group) const;
+
+  // The heading from GPS_RAW_INT's yaw, in degrees, and whether there is
+  // one to show. Unlike GpsInfo::yawDeg - which is whatever the newest
+  // message happened to carry - this is the last real heading, held
+  // through a gap of zeros shorter than kGpsHeadingZeroGraceMs.
+  double gpsHeadingDeg() const { return _gpsHeadingDeg; }
+  bool hasGpsHeading() const { return _hasGpsHeading; }
+
+  // CURRENT_EVENT_SEQUENCE's flag bits, as this firmware uses them: RTCM
+  // MSM7 valid on either receiver, and the PPS line. Both are false until
+  // such a message arrives.
+  bool gpsRtcmWorking() const { return _gpsRtcmWorking; }
+  bool ppsWorking() const { return _ppsWorking; }
+  quint8 eventSequenceFlags() const { return _eventSequenceFlags; }
+  bool hasEventSequence() const { return _hasEventSequence; }
+
   double groundSpeed() const { return _groundSpeed; }
   double climbRate() const { return _climbRate; }
   double throttlePercent() const { return _throttlePercent; }
@@ -239,9 +335,16 @@ public slots:
   void feed(const QByteArray& data);
 
 signals:
-  void highresImuUpdated();
+  // A SCALED_IMU (ahrs = Ahrs1) or SCALED_IMU2 (Ahrs2) arrived.
+  void scaledImuUpdated(int ahrs);
+  // A SCALED_PRESSURE (ahrs = Ahrs1) or SCALED_PRESSURE2 (Ahrs2) arrived.
+  void scaledPressureUpdated(int ahrs);
   void distanceSensorUpdated();
   void batteryStatusUpdated();
+  // A GPS_RAW_INT or GPS2_RAW arrived; the panel re-reads both modules.
+  void gpsRawUpdated();
+  // A CURRENT_EVENT_SEQUENCE arrived (RTCM/PPS flags).
+  void eventSequenceUpdated();
   void escStatusUpdated();
   void attitudeUpdated();
   void globalPositionUpdated();
@@ -308,9 +411,16 @@ signals:
   void bytesToSend(const QByteArray& data);
 
 private:
-  void handleHighresImu(const mavlink_message_t& msg);
+  // SCALED_IMU/SCALED_IMU2 and SCALED_PRESSURE/SCALED_PRESSURE2: the same
+  // payload twice over, once per AHRS.
+  void handleScaledImu(const mavlink_message_t& msg, Ahrs ahrs);
+  void handleScaledPressure(const mavlink_message_t& msg, Ahrs ahrs);
   void handleDistanceSensor(const mavlink_message_t& msg);
   void handleBatteryStatus(const mavlink_message_t& msg);
+  // Both raw-GPS messages land here: they carry the same fields, and only
+  // which module they describe differs.
+  void handleGpsRaw(const mavlink_message_t& msg, Group group);
+  void handleCurrentEventSequence(const mavlink_message_t& msg);
   void handleEscStatus(const mavlink_message_t& msg);
   void handleAttitude(const mavlink_message_t& msg);
   void handleAutopilotVersion(const mavlink_message_t& msg);
@@ -341,8 +451,12 @@ private:
   mavlink_message_t _message{};
   mavlink_status_t _status{};
 
-  bool _hasPrevious = false;
-  mavlink_highres_imu_t _previous{};
+  // Previous SCALED_IMU per AHRS, for the "did anything actually change"
+  // test that decides whether a sensor is alive or stuck.
+  std::array<bool, AhrsCount> _hasPreviousImu{};
+  std::array<mavlink_scaled_imu_t, AhrsCount> _previousImu{};
+  std::array<bool, AhrsCount> _hasPreviousPressure{};
+  std::array<float, AhrsCount> _previousPressureHpa{};
 
   std::array<QElapsedTimer, GroupCount> _lastChangeTimer;
   std::array<bool, GroupCount> _everUpdated{};
@@ -352,6 +466,18 @@ private:
   QElapsedTimer _clock;
   std::array<std::deque<std::pair<qint64, double>>, GroupCount> _history;
   std::array<double, GroupCount> _stdValue{};
+
+  GpsInfo _gpsLeft;
+  GpsInfo _gpsRight;
+  // The heading, with the grace period above applied - see handleGpsRaw().
+  double _gpsHeadingDeg = 0.0;
+  bool _hasGpsHeading = false;
+  QElapsedTimer _lastValidYawTimer;
+  bool _everValidYaw = false;
+  bool _gpsRtcmWorking = false;
+  bool _ppsWorking = false;
+  quint8 _eventSequenceFlags = 0;
+  bool _hasEventSequence = false;
   std::array<bool, GroupCount> _hasStdValue{};
 
   std::array<int, kMaxEscCount> _escRpm{};

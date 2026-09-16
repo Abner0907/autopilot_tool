@@ -5,6 +5,13 @@
 
 namespace
 {
+// CURRENT_EVENT_SEQUENCE flag bits, as this firmware uses them. The message
+// itself only defines the field as a bitset, so what the bits mean is the
+// vehicle's business - see handleCurrentEventSequence().
+constexpr quint8 kEventFlagRtcm1 = 1 << 0;  // MSM7 RTCM valid on one receiver
+constexpr quint8 kEventFlagRtcm2 = 1 << 1;  // ... and on the other
+constexpr quint8 kEventFlagPps = 1 << 2;    // pulse-per-second line alive
+
 // PX4/ArduPilot pack non-float parameters into the wire's float slot as a
 // raw bit pattern (mavlink_param_union_t), not as a numeric float cast -
 // e.g. an INT32 value of 2 is NOT sent as 2.0f, its bytes are reinterpreted
@@ -185,9 +192,21 @@ void MavlinkReceiver::feed(const QByteArray& data)
     {
       emit messageReceived(_message);
 
-      if (_message.msgid == MAVLINK_MSG_ID_HIGHRES_IMU)
+      if (_message.msgid == MAVLINK_MSG_ID_SCALED_IMU)
       {
-        handleHighresImu(_message);
+        handleScaledImu(_message, Ahrs1);
+      }
+      else if (_message.msgid == MAVLINK_MSG_ID_SCALED_IMU2)
+      {
+        handleScaledImu(_message, Ahrs2);
+      }
+      else if (_message.msgid == MAVLINK_MSG_ID_SCALED_PRESSURE)
+      {
+        handleScaledPressure(_message, Ahrs1);
+      }
+      else if (_message.msgid == MAVLINK_MSG_ID_SCALED_PRESSURE2)
+      {
+        handleScaledPressure(_message, Ahrs2);
       }
       else if (_message.msgid == MAVLINK_MSG_ID_DISTANCE_SENSOR)
       {
@@ -196,6 +215,18 @@ void MavlinkReceiver::feed(const QByteArray& data)
       else if (_message.msgid == MAVLINK_MSG_ID_BATTERY_STATUS)
       {
         handleBatteryStatus(_message);
+      }
+      else if (_message.msgid == MAVLINK_MSG_ID_GPS_RAW_INT)
+      {
+        handleGpsRaw(_message, GpsRight);
+      }
+      else if (_message.msgid == MAVLINK_MSG_ID_GPS2_RAW)
+      {
+        handleGpsRaw(_message, GpsLeft);
+      }
+      else if (_message.msgid == MAVLINK_MSG_ID_CURRENT_EVENT_SEQUENCE)
+      {
+        handleCurrentEventSequence(_message);
       }
       else if (_message.msgid == MAVLINK_MSG_ID_ESC_STATUS)
       {
@@ -266,46 +297,126 @@ void MavlinkReceiver::markIfChanged(Group group, bool changed)
   }
 }
 
-void MavlinkReceiver::handleHighresImu(const mavlink_message_t& msg)
+// SCALED_IMU (AHRS1) and SCALED_IMU2 (AHRS2) carry the same nine axes as
+// each other, as raw integers: milli-g, milliradians per second and
+// milligauss. They are converted to m/s^2, rad/s and gauss here, so the
+// figures - and the standard deviation thresholds judged against them -
+// mean the same as they always did.
+void MavlinkReceiver::handleScaledImu(const mavlink_message_t& msg, Ahrs ahrs)
 {
-  mavlink_highres_imu_t imu{};
-  mavlink_msg_highres_imu_decode(&msg, &imu);
+  mavlink_scaled_imu_t imu{};
+  if (msg.msgid == MAVLINK_MSG_ID_SCALED_IMU2)
+  {
+    // SCALED_IMU2 is SCALED_IMU under another id; its decoder writes the
+    // same field layout, so the struct is shared.
+    mavlink_scaled_imu2_t imu2{};
+    mavlink_msg_scaled_imu2_decode(&msg, &imu2);
+    imu.time_boot_ms = imu2.time_boot_ms;
+    imu.xacc = imu2.xacc;
+    imu.yacc = imu2.yacc;
+    imu.zacc = imu2.zacc;
+    imu.xgyro = imu2.xgyro;
+    imu.ygyro = imu2.ygyro;
+    imu.zgyro = imu2.zgyro;
+    imu.xmag = imu2.xmag;
+    imu.ymag = imu2.ymag;
+    imu.zmag = imu2.zmag;
+    imu.temperature = imu2.temperature;
+  }
+  else
+  {
+    mavlink_msg_scaled_imu_decode(&msg, &imu);
+  }
 
-  const bool accelChanged = !_hasPrevious || imu.xacc != _previous.xacc || imu.yacc != _previous.yacc ||
-                             imu.zacc != _previous.zacc;
-  const bool gyroChanged = !_hasPrevious || imu.xgyro != _previous.xgyro || imu.ygyro != _previous.ygyro ||
-                            imu.zgyro != _previous.zgyro;
-  const bool magChanged = !_hasPrevious || imu.xmag != _previous.xmag || imu.ymag != _previous.ymag ||
-                           imu.zmag != _previous.zmag;
-  const bool pressureAltChanged = !_hasPrevious || imu.pressure_alt != _previous.pressure_alt;
+  const mavlink_scaled_imu_t& previous = _previousImu[ahrs];
+  const bool hasPrevious = _hasPreviousImu[ahrs];
+  const bool accelChanged =
+      !hasPrevious || imu.xacc != previous.xacc || imu.yacc != previous.yacc || imu.zacc != previous.zacc;
+  const bool gyroChanged =
+      !hasPrevious || imu.xgyro != previous.xgyro || imu.ygyro != previous.ygyro || imu.zgyro != previous.zgyro;
+  const bool magChanged =
+      !hasPrevious || imu.xmag != previous.xmag || imu.ymag != previous.ymag || imu.zmag != previous.zmag;
 
-  markIfChanged(Accel, accelChanged);
-  markIfChanged(Gyro, gyroChanged);
-  markIfChanged(Mag, magChanged);
-  markIfChanged(PressureAlt, pressureAltChanged);
+  const Group accel = accelGroup(ahrs);
+  const Group gyro = gyroGroup(ahrs);
+  const Group mag = magGroup(ahrs);
 
-  _displayValue[Accel] = std::sqrt(static_cast<double>(imu.xacc) * imu.xacc + static_cast<double>(imu.yacc) * imu.yacc +
-                                    static_cast<double>(imu.zacc) * imu.zacc);
-  _displayValue[Gyro] = std::sqrt(static_cast<double>(imu.xgyro) * imu.xgyro +
-                                   static_cast<double>(imu.ygyro) * imu.ygyro +
-                                   static_cast<double>(imu.zgyro) * imu.zgyro);
-  _displayValue[Mag] = std::sqrt(static_cast<double>(imu.xmag) * imu.xmag + static_cast<double>(imu.ymag) * imu.ymag +
-                                  static_cast<double>(imu.zmag) * imu.zmag);
-  _displayValue[PressureAlt] = imu.pressure_alt;
-  _hasDisplayValue[Accel] = true;
-  _hasDisplayValue[Gyro] = true;
-  _hasDisplayValue[Mag] = true;
-  _hasDisplayValue[PressureAlt] = true;
+  markIfChanged(accel, accelChanged);
+  markIfChanged(gyro, gyroChanged);
+  markIfChanged(mag, magChanged);
 
-  pushHistorySample(Accel, _displayValue[Accel]);
-  pushHistorySample(Gyro, _displayValue[Gyro]);
-  pushHistorySample(Mag, _displayValue[Mag]);
-  pushHistorySample(PressureAlt, _displayValue[PressureAlt]);
+  // Wire units to the ones the panel has always shown: milli-g to m/s^2,
+  // milliradians to radians, milligauss to gauss.
+  constexpr double kMilliGToMetresPerSecondSquared = 9.80665 / 1000.0;
+  constexpr double kMilliToUnit = 1.0 / 1000.0;
+  const auto norm = [](double x, double y, double z) { return std::sqrt(x * x + y * y + z * z); };
 
-  _previous = imu;
-  _hasPrevious = true;
+  _displayValue[accel] = norm(imu.xacc, imu.yacc, imu.zacc) * kMilliGToMetresPerSecondSquared;
+  _displayValue[gyro] = norm(imu.xgyro, imu.ygyro, imu.zgyro) * kMilliToUnit;
+  _displayValue[mag] = norm(imu.xmag, imu.ymag, imu.zmag) * kMilliToUnit;
+  _hasDisplayValue[accel] = true;
+  _hasDisplayValue[gyro] = true;
+  _hasDisplayValue[mag] = true;
 
-  emit highresImuUpdated();
+  pushHistorySample(accel, _displayValue[accel]);
+  pushHistorySample(gyro, _displayValue[gyro]);
+  pushHistorySample(mag, _displayValue[mag]);
+
+  _previousImu[ahrs] = imu;
+  _hasPreviousImu[ahrs] = true;
+
+  emit scaledImuUpdated(ahrs);
+}
+
+double MavlinkReceiver::pressureAltitudeMeters(double pressureHpa)
+{
+  // PX4's VehicleAirData, in its own terms: pressures in kPa, the base
+  // temperature in Kelvin, and the standard lapse rate.
+  constexpr double kSeaLevelKpa = 1013.25 * 0.1;      // the standard atmosphere, in kPa
+  constexpr double kT1 = 15.0 - (-273.15);            // base temperature, Kelvin
+  constexpr double kLapseRate = -6.5 / 1000.0;        // degrees per metre
+  constexpr double kAirGasConstant = 287.1;
+  constexpr double kOneG = 9.80665;
+
+  if (!(pressureHpa > 0.0))
+  {
+    return 0.0;  // a zero or negative pressure is no reading at all
+  }
+  const double p = pressureHpa * 0.1;  // hPa -> kPa
+  return ((std::pow(p / kSeaLevelKpa, -(kLapseRate * kAirGasConstant) / kOneG) * kT1) - kT1) / kLapseRate;
+}
+
+// SCALED_PRESSURE (AHRS1) and SCALED_PRESSURE2 (AHRS2). The barometer
+// reports pressure; the row shows the altitude that pressure works out to,
+// which is what can be compared with the other AHRS and with the GPS.
+void MavlinkReceiver::handleScaledPressure(const mavlink_message_t& msg, Ahrs ahrs)
+{
+  float pressureHpa = 0.0f;
+  if (msg.msgid == MAVLINK_MSG_ID_SCALED_PRESSURE2)
+  {
+    mavlink_scaled_pressure2_t pressure{};
+    mavlink_msg_scaled_pressure2_decode(&msg, &pressure);
+    pressureHpa = pressure.press_abs;
+  }
+  else
+  {
+    mavlink_scaled_pressure_t pressure{};
+    mavlink_msg_scaled_pressure_decode(&msg, &pressure);
+    pressureHpa = pressure.press_abs;
+  }
+
+  const Group group = pressureAltGroup(ahrs);
+  const bool changed = !_hasPreviousPressure[ahrs] || pressureHpa != _previousPressureHpa[ahrs];
+  markIfChanged(group, changed);
+
+  _displayValue[group] = pressureAltitudeMeters(pressureHpa);
+  _hasDisplayValue[group] = true;
+  pushHistorySample(group, _displayValue[group]);
+
+  _previousPressureHpa[ahrs] = pressureHpa;
+  _hasPreviousPressure[ahrs] = true;
+
+  emit scaledPressureUpdated(ahrs);
 }
 
 void MavlinkReceiver::handleDistanceSensor(const mavlink_message_t& msg)
@@ -334,6 +445,167 @@ void MavlinkReceiver::handleDistanceSensor(const mavlink_message_t& msg)
   }
 
   emit distanceSensorUpdated();
+}
+
+const MavlinkReceiver::GpsInfo& MavlinkReceiver::gpsInfo(Group group) const
+{
+  static const GpsInfo none;
+  switch (group)
+  {
+    case GpsLeft:
+      return _gpsLeft;
+    case GpsRight:
+      return _gpsRight;
+    default:
+      return none;
+  }
+}
+
+// GPS_RAW_INT and GPS2_RAW describe one receiver each in the same fields,
+// so both arrive here. A module counts as good on a 3D fix with an HDOP
+// under 1.0 and more than 15 satellites; anything less is a module not fit
+// to fly behind, and is reported as such on the message that says so
+// rather than after a timeout.
+void MavlinkReceiver::handleGpsRaw(const mavlink_message_t& msg, Group group)
+{
+  // The two messages' payloads differ only in the fields this ignores, so
+  // GPS2_RAW is decoded into the same struct - its extra dgps fields sit
+  // past everything read here.
+  GpsInfo info;
+  quint8 fixType = 0;
+  quint8 satellites = 0;
+  quint16 eph = UINT16_MAX;
+  quint16 yaw = 0;
+
+  if (msg.msgid == MAVLINK_MSG_ID_GPS_RAW_INT)
+  {
+    mavlink_gps_raw_int_t gps{};
+    mavlink_msg_gps_raw_int_decode(&msg, &gps);
+    fixType = gps.fix_type;
+    satellites = gps.satellites_visible;
+    eph = gps.eph;
+    yaw = gps.yaw;
+  }
+  else
+  {
+    mavlink_gps2_raw_t gps{};
+    mavlink_msg_gps2_raw_decode(&msg, &gps);
+    fixType = gps.fix_type;
+    satellites = gps.satellites_visible;
+    eph = gps.eph;
+    yaw = gps.yaw;
+  }
+
+  info.received = true;
+  info.fixType = fixType;
+  info.satellites = satellites;
+  // HDOP is sent as the unitless figure times 100, with UINT16_MAX for
+  // "unknown" - which is not a very large HDOP but no reading at all.
+  info.hasEph = eph != UINT16_MAX;
+  info.eph = info.hasEph ? eph / 100.0 : 0.0;
+  // 0 means this receiver does not do yaw at all; UINT16_MAX means it
+  // does but cannot right now. Neither is a heading.
+  info.hasYaw = yaw != 0 && yaw != UINT16_MAX;
+  info.yawDeg = info.hasYaw ? yaw / 100.0 : 0.0;
+
+  info.good = fixType >= kGpsMinFixType && info.hasEph && info.eph < kGpsMaxEph &&
+              satellites != UINT8_MAX && satellites > kGpsMinSatellites;
+
+  if (group == GpsLeft)
+  {
+    _gpsLeft = info;
+  }
+  else
+  {
+    _gpsRight = info;
+  }
+
+  // Satellite count is the one number worth showing in the shared value
+  // column; the rest of the report is read back through gpsInfo().
+  _displayValue[group] = satellites == UINT8_MAX ? 0.0 : satellites;
+  _hasDisplayValue[group] = true;
+  if (info.good)
+  {
+    _lastChangeTimer[group].start();
+    _everUpdated[group] = true;
+  }
+  else
+  {
+    _everUpdated[group] = false;
+  }
+
+  // Only the first receiver's yaw drives the heading indicator - the
+  // second module on this airframe does not report one.
+  if (group == GpsRight)
+  {
+    if (info.hasYaw)
+    {
+      _gpsHeadingDeg = info.yawDeg;
+      _lastValidYawTimer.start();
+      _everValidYaw = true;
+    }
+
+    // A message carrying a heading is good on its own account; one
+    // carrying a zero is only bad once the zeros have outlasted the grace
+    // period. Judged per message rather than on the clock alone, so a
+    // receiver sending a heading once a second stays green instead of
+    // racing the deadline.
+    _hasGpsHeading = info.hasYaw ||
+                      (_everValidYaw && _lastValidYawTimer.isValid() &&
+                       _lastValidYawTimer.elapsed() <= kGpsHeadingZeroGraceMs);
+
+    _displayValue[GpsHeading] = _gpsHeadingDeg;
+    _hasDisplayValue[GpsHeading] = _hasGpsHeading;
+    // The timer is restarted on every GPS_RAW_INT, heading or not: it is
+    // what the panel measures silence with, and a stream of zeros is not
+    // silence. Whether there is a heading is _everUpdated's business.
+    _lastChangeTimer[GpsHeading].start();
+    _everUpdated[GpsHeading] = _hasGpsHeading;
+  }
+
+  emit gpsRawUpdated();
+}
+
+// CURRENT_EVENT_SEQUENCE's flag bits, as this firmware uses them: bit 0 and
+// bit 1 each say the RTCM MSM7 corrections for one receiver are valid
+// (either one is enough for RTCM to count as working), bit 2 that the
+// pulse-per-second line is alive.
+void MavlinkReceiver::handleCurrentEventSequence(const mavlink_message_t& msg)
+{
+  mavlink_current_event_sequence_t event{};
+  mavlink_msg_current_event_sequence_decode(&msg, &event);
+
+  _eventSequenceFlags = event.flags;
+  _hasEventSequence = true;
+  _gpsRtcmWorking = (event.flags & (kEventFlagRtcm1 | kEventFlagRtcm2)) != 0;
+  _ppsWorking = (event.flags & kEventFlagPps) != 0;
+
+  _displayValue[GpsRtcm] = event.flags & (kEventFlagRtcm1 | kEventFlagRtcm2);
+  _hasDisplayValue[GpsRtcm] = true;
+  _displayValue[Pps] = (event.flags & kEventFlagPps) ? 1.0 : 0.0;
+  _hasDisplayValue[Pps] = true;
+
+  if (_gpsRtcmWorking)
+  {
+    _lastChangeTimer[GpsRtcm].start();
+    _everUpdated[GpsRtcm] = true;
+  }
+  else
+  {
+    _everUpdated[GpsRtcm] = false;
+  }
+
+  if (_ppsWorking)
+  {
+    _lastChangeTimer[Pps].start();
+    _everUpdated[Pps] = true;
+  }
+  else
+  {
+    _everUpdated[Pps] = false;
+  }
+
+  emit eventSequenceUpdated();
 }
 
 void MavlinkReceiver::handleBatteryStatus(const mavlink_message_t& msg)
