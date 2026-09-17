@@ -20,6 +20,8 @@ struct ULogTransformSpec
     ScaleOffset,
     Absolute,
     OutlierRemoval,
+    PressureAltitude,  // barometric pressure (hPa) -> ISA altitude (m)
+    FFT,                // amplitude spectrum (Welch's method) of the curve
   };
 
   Type type = None;

@@ -12,6 +12,10 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <vector>
+
+#include "log_analysis.h"
+#include "math_constants.h"
 
 QString ULogTransformSpec::typeName(Type t)
 {
@@ -26,6 +30,8 @@ QString ULogTransformSpec::typeName(Type t)
     case ScaleOffset: return "Scale / Offset";
     case Absolute: return "Absolute Value";
     case OutlierRemoval: return "Outlier Removal";
+    case PressureAltitude: return "Pressure -> Altitude";
+    case FFT: return "FFT (Amplitude Spectrum)";
   }
   return "None (raw data)";
 }
@@ -33,7 +39,7 @@ QString ULogTransformSpec::typeName(Type t)
 QStringList ULogTransformSpec::allTypeNames()
 {
   QStringList names;
-  for (int t = None; t <= OutlierRemoval; ++t)
+  for (int t = None; t <= FFT; ++t)
   {
     names.append(typeName(static_cast<Type>(t)));
   }
@@ -71,6 +77,180 @@ void finalize(ULogCurveData& d)
   d.xMax = d.x.back();
   d.yMin = lo;
   d.yMax = hi;
+}
+
+// Same ISA barometric formula as MavlinkReceiver::pressureAltitudeMeters
+// (mavlink_receiver.cpp) - kept as a standalone copy so post-flight log
+// transforms don't need to link against the live mavlink receiver.
+double pressureHpaToAltitudeMeters(double pressureHpa)
+{
+  constexpr double kSeaLevelKpa = 1013.25 * 0.1;
+  constexpr double kT1 = 15.0 - (-273.15);
+  constexpr double kLapseRate = -6.5 / 1000.0;
+  constexpr double kAirGasConstant = 287.1;
+  constexpr double kOneG = 9.80665;
+
+  if (!(pressureHpa > 0.0))
+  {
+    return 0.0;
+  }
+  const double p = pressureHpa * 0.1;  // hPa -> kPa
+  return ((std::pow(p / kSeaLevelKpa, -(kLapseRate * kAirGasConstant) / kOneG) * kT1) - kT1) / kLapseRate;
+}
+
+// In-place radix-2 FFT, ported from log_analyzers.cpp's fftRadix2. Size
+// must be a power of two.
+void fftRadix2(std::vector<double>& real, std::vector<double>& imag)
+{
+  const size_t n = real.size();
+  for (size_t i = 1, j = 0; i < n; ++i)
+  {
+    size_t bit = n >> 1;
+    for (; j & bit; bit >>= 1)
+    {
+      j ^= bit;
+    }
+    j ^= bit;
+    if (i < j)
+    {
+      std::swap(real[i], real[j]);
+      std::swap(imag[i], imag[j]);
+    }
+  }
+  for (size_t len = 2; len <= n; len <<= 1)
+  {
+    const double angle = -2.0 * PI / static_cast<double>(len);
+    const double wReal = std::cos(angle);
+    const double wImag = std::sin(angle);
+    for (size_t i = 0; i < n; i += len)
+    {
+      double curReal = 1.0;
+      double curImag = 0.0;
+      for (size_t k = 0; k < len / 2; ++k)
+      {
+        const double uReal = real[i + k];
+        const double uImag = imag[i + k];
+        const double vReal = real[i + k + len / 2] * curReal - imag[i + k + len / 2] * curImag;
+        const double vImag = real[i + k + len / 2] * curImag + imag[i + k + len / 2] * curReal;
+        real[i + k] = uReal + vReal;
+        imag[i + k] = uImag + vImag;
+        real[i + k + len / 2] = uReal - vReal;
+        imag[i + k + len / 2] = uImag - vImag;
+        const double nextReal = curReal * wReal - curImag * wImag;
+        curImag = curReal * wImag + curImag * wReal;
+        curReal = nextReal;
+      }
+    }
+  }
+}
+
+// Welch's method (Hann-windowed, half-overlapping segments averaged in
+// power), ported from log_analyzers.cpp's computeSpectrum. Resamples onto
+// an even time grid first, since the source curve need not be evenly
+// sampled. Produces an amplitude-vs-frequency curve; too little data (or
+// non-monotonic/degenerate timestamps) yields an empty curve.
+void computeAmplitudeSpectrum(const ULogCurveData& src, std::vector<double>& outFreq, std::vector<double>& outAmp)
+{
+  std::vector<double> time;
+  std::vector<double> value;
+  for (size_t i = 0; i < src.y.size(); ++i)
+  {
+    if (!std::isfinite(src.y[i]))
+    {
+      continue;
+    }
+    time.push_back(src.x[i]);
+    value.push_back(src.y[i]);
+  }
+  constexpr size_t kSegment = 1024;
+  if (time.size() < kSegment * 2)
+  {
+    return;
+  }
+
+  std::vector<double> intervals;
+  intervals.reserve(time.size() - 1);
+  for (size_t i = 1; i < time.size(); ++i)
+  {
+    intervals.push_back(time[i] - time[i - 1]);
+  }
+  const double dt = loganalysis::percentile(intervals, 0.5);
+  if (dt <= 0.0)
+  {
+    return;
+  }
+  const double sampleRate = 1.0 / dt;
+
+  const double span = time.back() - time.front();
+  const size_t uniformCount = static_cast<size_t>(span / dt) + 1;
+  if (uniformCount < kSegment * 2)
+  {
+    return;
+  }
+  std::vector<double> uniform(uniformCount);
+  {
+    size_t j = 0;
+    for (size_t i = 0; i < uniformCount; ++i)
+    {
+      const double t = time.front() + static_cast<double>(i) * dt;
+      while (j + 2 < time.size() && time[j + 1] < t)
+      {
+        ++j;
+      }
+      const double t0 = time[j];
+      const double t1 = time[j + 1];
+      const double f = (t1 > t0) ? (t - t0) / (t1 - t0) : 0.0;
+      uniform[i] = value[j] + (value[j + 1] - value[j]) * std::min(std::max(f, 0.0), 1.0);
+    }
+  }
+
+  std::vector<double> window(kSegment);
+  double windowSum = 0.0;
+  for (size_t i = 0; i < kSegment; ++i)
+  {
+    window[i] = 0.5 * (1.0 - std::cos(2.0 * PI * static_cast<double>(i) / static_cast<double>(kSegment - 1)));
+    windowSum += window[i];
+  }
+
+  constexpr size_t kMaxSegments = 64;
+  const size_t available = (uniformCount - kSegment) / (kSegment / 2) + 1;
+  const size_t segments = std::min(available, kMaxSegments);
+  const size_t stride = available > segments ? (uniformCount - kSegment) / (segments - 1) : kSegment / 2;
+
+  const size_t bins = kSegment / 2;
+  std::vector<double> power(bins, 0.0);
+  for (size_t s = 0; s < segments; ++s)
+  {
+    const size_t offset = std::min(s * stride, uniformCount - kSegment);
+    double mean = 0.0;
+    for (size_t i = 0; i < kSegment; ++i)
+    {
+      mean += uniform[offset + i];
+    }
+    mean /= static_cast<double>(kSegment);
+
+    std::vector<double> real(kSegment);
+    std::vector<double> imag(kSegment, 0.0);
+    for (size_t i = 0; i < kSegment; ++i)
+    {
+      real[i] = (uniform[offset + i] - mean) * window[i];
+    }
+    fftRadix2(real, imag);
+    for (size_t k = 0; k < bins; ++k)
+    {
+      const double magnitude = std::hypot(real[k], imag[k]);
+      power[k] += magnitude * magnitude;
+    }
+  }
+
+  outFreq.reserve(bins);
+  outAmp.reserve(bins);
+  for (size_t k = 0; k < bins; ++k)
+  {
+    const double amplitude = 2.0 * std::sqrt(power[k] / static_cast<double>(segments)) / windowSum;
+    outFreq.push_back(static_cast<double>(k) * sampleRate / static_cast<double>(kSegment));
+    outAmp.push_back(amplitude);
+  }
 }
 }  // namespace
 
@@ -270,6 +450,28 @@ std::shared_ptr<const ULogCurveData> applyULogTransform(const ULogCurveData& src
       }
       break;
     }
+
+    // Pressure (hPa) -> ISA altitude (m), sample by sample; the time axis
+    // is unchanged.
+    case ULogTransformSpec::PressureAltitude:
+    {
+      out->x.reserve(n);
+      out->y.reserve(n);
+      for (size_t i = 0; i < n; ++i)
+      {
+        out->x.push_back(src.x[i]);
+        out->y.push_back(pressureHpaToAltitudeMeters(src.y[i]));
+      }
+      break;
+    }
+
+    // Amplitude spectrum of the whole curve. The output's x axis is
+    // frequency (Hz), not time.
+    case ULogTransformSpec::FFT:
+    {
+      computeAmplitudeSpectrum(src, out->x, out->y);
+      break;
+    }
   }
 
   finalize(*out);
@@ -395,6 +597,10 @@ ULogTransformDialog::ULogTransformDialog(const QStringList& curveNames, const QS
     f->addRow("Threshold factor:", _threshold);
     _paramStack->addWidget(page);
   }
+  _paramStack->addWidget(
+      new QLabel("Converts a barometric pressure curve (hPa) to altitude (m) using the ISA formula.", this));
+  _paramStack->addWidget(new QLabel(
+      "Replaces the curve with its amplitude spectrum (Welch's method): x becomes frequency (Hz).", this));
 
   layout->addWidget(_paramStack);
   _paramStack->setCurrentIndex(_typeCombo->currentIndex());
