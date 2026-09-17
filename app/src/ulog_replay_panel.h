@@ -97,8 +97,25 @@ private:
   QLabel* _timeLabel;
   QComboBox* _speedCombo;
 
+  // Playback is a one-shot timer that re-arms itself when the frame it
+  // produced has actually been painted (see eventFilter), rather than a
+  // repeating one. A repeating timer keeps handing out frames whether or
+  // not the last one reached the screen, and on a platform where the
+  // repaint costs more than the interval - macOS, where the map is drawn
+  // at twice the pixels - the ticks pile up, the paint events never get a
+  // turn, and the replay lurches between the few frames that do get
+  // drawn.
   QTimer* _timer;
   QElapsedTimer _wallClock;
+  // Set when a frame's state has been pushed to the widgets and the map
+  // has yet to paint it.
+  bool _framePending = false;
+  // Frame accounting for the optional playback diagnostics - see
+  // replayDebugEnabled() in the .cpp.
+  int _framesProduced = 0;
+  int _framesPainted = 0;
+  QElapsedTimer _debugClock;
+  double _debugStartTime = 0.0;
   bool _playing = false;
   double _time = 0.0;   // seconds into the log
   double _speed = 1.0;  // playback rate

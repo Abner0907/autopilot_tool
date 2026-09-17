@@ -88,7 +88,8 @@ QSize contentNaturalSize(QWidget* content, const QSize& designSize)
 class ProportionalFitView : public QGraphicsView
 {
 public:
-  ProportionalFitView(QWidget* content, const QSize& designSize, QWidget* parent)
+  ProportionalFitView(QWidget* content, const QSize& designSize, QGraphicsView::ViewportUpdateMode updateMode,
+                      QWidget* parent)
     : QGraphicsView(parent), _content(content), _designSize(designSize)
   {
     setFrameShape(QFrame::NoFrame);
@@ -103,13 +104,26 @@ public:
     // so the view must anchor to it rather than centering leftover space.
     setAlignment(Qt::AlignLeft | Qt::AlignTop);
     setTransformationAnchor(QGraphicsView::NoAnchor);
-    setViewportUpdateMode(QGraphicsView::FullViewportUpdate);
+    // See the two installers for which mode each path uses and why.
+    setViewportUpdateMode(updateMode);
 
     auto* scene = new QGraphicsScene(this);
     setScene(scene);
     // addWidget() requires an unparented widget; both installers hand over
     // ownership of `content` before constructing this view.
     _proxy = scene->addWidget(content);
+
+    // Content laid out once at startup is not content laid out forever: a
+    // vehicle connecting fills in real values where placeholders ("--")
+    // were - a GPS module's status, a UUID, a firmware string - and those
+    // are often wider than the placeholder they replace. When that growth
+    // bubbles up to make `content`'s own size hint bigger, Qt posts it a
+    // LayoutRequest (the normal way a widget tree tells its top level "I
+    // need more room"), which is refit()'s cue to measure again - without
+    // this, the newly-arrived text is simply clipped at whatever edge the
+    // startup fit happened to end at, and the window looks complete only
+    // for as long as it is showing nothing but placeholders.
+    _content->installEventFilter(this);
   }
 
 protected:
@@ -125,6 +139,15 @@ protected:
     // The first resize can arrive before the content has been polished, so
     // its minimum size hint is only trustworthy from here on.
     refit();
+  }
+
+  bool eventFilter(QObject* watched, QEvent* event) override
+  {
+    if (watched == _content && event->type() == QEvent::LayoutRequest)
+    {
+      refit();
+    }
+    return QGraphicsView::eventFilter(watched, event);
   }
 
 private:
@@ -215,7 +238,7 @@ QWidget* removeScrollContainers(QWidget* content)
 // Moves a window's existing contents inside a ProportionalFitView. Called
 // once, on the window's first show: the windows that ask for this do so from
 // their constructor, before they have built their layout.
-void installProportionalFit(QWidget* window, const QSize& designSize)
+void installProportionalFit(QWidget* window, const QSize& designSize, QGraphicsView::ViewportUpdateMode updateMode)
 {
   if (auto* mainWindow = qobject_cast<QMainWindow*>(window))
   {
@@ -227,7 +250,7 @@ void installProportionalFit(QWidget* window, const QSize& designSize)
       return;
     }
     content = removeScrollContainers(content);
-    mainWindow->setCentralWidget(new ProportionalFitView(content, designSize, mainWindow));
+    mainWindow->setCentralWidget(new ProportionalFitView(content, designSize, updateMode, mainWindow));
     return;
   }
 
@@ -247,7 +270,7 @@ void installProportionalFit(QWidget* window, const QSize& designSize)
 
   auto* outerLayout = new QVBoxLayout(window);
   outerLayout->setContentsMargins(0, 0, 0, 0);
-  outerLayout->addWidget(new ProportionalFitView(content, designSize, window));
+  outerLayout->addWidget(new ProportionalFitView(content, designSize, updateMode, window));
 }
 
 // Defers installProportionalFit() to the window's first show, then gets out
@@ -255,7 +278,9 @@ void installProportionalFit(QWidget* window, const QSize& designSize)
 class ProportionalFitInstaller : public QObject
 {
 public:
-  ProportionalFitInstaller(QWidget* window, const QSize& designSize) : QObject(window), _designSize(designSize)
+  ProportionalFitInstaller(QWidget* window, const QSize& designSize,
+                           QGraphicsView::ViewportUpdateMode updateMode = QGraphicsView::FullViewportUpdate)
+    : QObject(window), _designSize(designSize), _updateMode(updateMode)
   {
     window->installEventFilter(this);
   }
@@ -266,7 +291,7 @@ protected:
     if (event->type() == QEvent::Show && watched == parent())
     {
       watched->removeEventFilter(this);
-      installProportionalFit(qobject_cast<QWidget*>(watched), _designSize);
+      installProportionalFit(qobject_cast<QWidget*>(watched), _designSize, _updateMode);
       deleteLater();
     }
     return QObject::eventFilter(watched, event);
@@ -274,6 +299,7 @@ protected:
 
 private:
   QSize _designSize;
+  QGraphicsView::ViewportUpdateMode _updateMode;
 };
 }  // namespace
 
@@ -486,4 +512,74 @@ void ScreenScaling::applyPreferredSize(QWidget* window, int preferredWidth, int 
   }
 
   window->resize(preferredWidth, preferredHeight);
+}
+
+void ScreenScaling::fitContentToWindow(QWidget* window, int designWidth, int designHeight)
+{
+  if (usesProportionalFit())
+  {
+    // Small screen: the fit and the maximized window are what
+    // applyPreferredSize already does there.
+    applyPreferredSize(window, designWidth, designHeight);
+    return;
+  }
+
+  const QSize designSize(designWidth, designHeight);
+
+  // The size the content needs for nothing to be cut off, measured before
+  // it is moved into the fit view (where a QMainWindow's central widget
+  // is still the scroll area the window was built with).
+  QWidget* content = window;
+  if (auto* mainWindow = qobject_cast<QMainWindow*>(window))
+  {
+    if (mainWindow->centralWidget())
+    {
+      content = mainWindow->centralWidget();
+    }
+  }
+  content->ensurePolished();
+  QSize natural = contentNaturalSize(content, designSize);
+  if (content != window)
+  {
+    // Whatever the window keeps around its central widget (a QMainWindow's
+    // own margins, and any tool, menu or status bars it has).
+    natural += window->sizeHint().expandedTo(window->minimumSizeHint()) - content->sizeHint();
+  }
+
+  // A little room over the measured size. The fit view re-measures the
+  // content once its scroll container has been taken out, and that comes
+  // back a few pixels larger - enough to scale everything by 0.998, which
+  // resamples every glyph for nothing. The slack goes to the stretchy
+  // panels instead; the fit never enlarges content past 1:1.
+  constexpr int kFitSlack = 24;
+  natural += QSize(kFitSlack, kFitSlack);
+
+  // Partial repaints, not the whole viewport per change. The main window
+  // is where the live telemetry is - the attitude indicator alone repaints
+  // for every ATTITUDE, 50 times a second over USB - and redrawing a
+  // desktop-sized window through the scale transform for each of those
+  // took a quarter to a third of a core and started dropping messages on
+  // a large screen. The view maps each widget's dirty rectangle through
+  // the transform itself, so only that corner is redrawn.
+  new ProportionalFitInstaller(window, designSize, QGraphicsView::SmartViewportUpdate);
+
+  QSize available;
+  if (!availableScreenSize(available))
+  {
+    // No screen to measure: open at the content's own size and let the fit
+    // view shrink it if the window manager has other ideas.
+    window->resize(natural);
+    return;
+  }
+
+  if (natural.width() > available.width() || natural.height() > available.height())
+  {
+    // More than the screen can show at full size - take the whole usable
+    // area, and the fit view scales the content onto it.
+    window->resize(available);
+    window->setWindowState(window->windowState() | Qt::WindowMaximized);
+    return;
+  }
+
+  window->resize(natural);
 }

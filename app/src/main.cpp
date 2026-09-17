@@ -23,10 +23,13 @@ int main(int argc, char* argv[])
   }
 
   MainWindow window(dialog.takeLink());
-  // 900x700 is what the layout is designed around; on anything smaller
-  // (Android, small laptops) this opens the window at the screen's size
-  // instead, and the panels scale themselves down to match.
-  ScreenScaling::applyPreferredSize(&window, 900, 700);
+  // The panels outgrew any fixed window size - opened at one, the right
+  // and bottom of the layout were simply cut off. So the window is sized to
+  // what its content needs (within the screen), and the content is scaled
+  // to whatever the window actually is, now and whenever it is resized:
+  // everything stays visible, in the same arrangement, just smaller when
+  // the window is.
+  ScreenScaling::fitContentToWindow(&window, 900, 700);
   window.show();
 
   return app.exec();

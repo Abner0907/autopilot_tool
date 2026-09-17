@@ -335,10 +335,12 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   // freely, and content that doesn't fit simply scrolls instead of forcing
   // the window open.
   //
-  // This is the desktop arrangement only. On a small screen the app runs in
-  // proportional-fit mode, where this scroll area is taken back out and the
-  // whole layout is scaled to fit instead - nothing scrolls there, by
-  // design. See screen_scaling.h.
+  // main.cpp then takes this scroll area back out again, on every screen:
+  // ScreenScaling::fitContentToWindow() lays the content out at the size it
+  // needs and scales it onto the window, so it is all visible at once
+  // rather than cut off at the right and bottom. The scroll area stays here
+  // for any caller that shows the window without that. See
+  // screen_scaling.h.
   auto* scrollArea = new QScrollArea(this);
   scrollArea->setWidget(central);
   scrollArea->setWidgetResizable(true);

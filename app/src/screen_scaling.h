@@ -68,4 +68,21 @@ void applyApplicationScaling(QApplication& app);
 // set, so a window never opens larger than the screen it's on. Falls back
 // to the preferred size if the screen can't be queried. Call before show().
 void applyPreferredSize(QWidget* window, int preferredWidth, int preferredHeight);
+
+// Makes everything in `window` visible at once, whatever size the window
+// is: its content is laid out at the size it needs and drawn through a
+// uniform scale onto the window, the same proportional fit a phone gets
+// (see usesProportionalFit), so nothing is clipped at the right or bottom
+// and the layout keeps its shape. Resizing the window re-fits; content is
+// never enlarged past its natural size, only shrunk when the window is too
+// small for it.
+//
+// The window is also sized for its content before it first shows: as large
+// as the content needs, or the usable screen area (maximized) when the
+// content needs more than the screen has. Call before show(), after the
+// window has built its layout.
+//
+// On a screen where usesProportionalFit() already applies, this is the same
+// as applyPreferredSize() - the fit is installed either way, never twice.
+void fitContentToWindow(QWidget* window, int designWidth, int designHeight);
 }  // namespace ScreenScaling

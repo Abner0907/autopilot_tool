@@ -30,6 +30,32 @@ constexpr int kDefaultSpeedIndex = 2;  // 1x
 // repaint per frame stays comfortable.
 constexpr int kFrameIntervalMs = 33;
 
+// How long to wait for a frame to be painted before giving up on it and
+// producing the next one anyway. Without a backstop the replay would stop
+// dead whenever the map cannot paint at all - the window minimised, the
+// tab switched away - since the paint that re-arms the timer never comes.
+constexpr int kFrameTimeoutMs = 250;
+
+// The most the replay may advance in one frame. Playback follows the wall
+// clock so that a slow frame does not slow the flight down, but a long
+// stall - a window being dragged between screens, a burst of tile
+// decoding - would otherwise teleport it seconds ahead. Dropping the
+// excess costs a little accuracy against the wall clock and keeps the
+// replay something you can watch.
+constexpr double kMaxFrameAdvanceSec = 0.25;
+
+// Set AUTOPILOT_TOOLS_REPLAY_DEBUG=1 to have playback report, once a
+// second, how many frames it produced, how many of them the map actually
+// drew, and how far the replay clock drifted from the wall clock. It is
+// the difference between "the replay is slow" and "the replay is fine but
+// only every tenth frame reaches the screen", which is not something a
+// screen recording can tell you.
+bool replayDebugEnabled()
+{
+  static const bool on = !qEnvironmentVariableIsEmpty("AUTOPILOT_TOOLS_REPLAY_DEBUG");
+  return on;
+}
+
 QString formatTime(double seconds)
 {
   if (seconds < 0.0 || std::isnan(seconds))
@@ -233,6 +259,11 @@ ULogReplayPanel::ULogReplayPanel(QWidget* parent) : QWidget(parent)
   layout->addLayout(transport);
 
   _timer = new QTimer(this);
+  // One shot, re-armed per frame (see onTick/eventFilter), and precise:
+  // a coarse timer is free to be grouped with whatever else the platform
+  // has pending, which shows up as uneven playback.
+  _timer->setSingleShot(true);
+  _timer->setTimerType(Qt::PreciseTimer);
   _timer->setInterval(kFrameIntervalMs);
   connect(_timer, &QTimer::timeout, this, &ULogReplayPanel::onTick);
 
@@ -333,10 +364,11 @@ void ULogReplayPanel::setPlaying(bool playing)
 {
   _playing = playing && _track != nullptr;
   _playButton->setText(_playing ? "Pause" : "Play");
+  _framePending = false;
   if (_playing)
   {
     _wallClock.restart();
-    _timer->start();
+    _timer->start(kFrameIntervalMs);
   }
   else
   {
@@ -352,15 +384,48 @@ void ULogReplayPanel::onTick()
     return;
   }
   // Advance by real elapsed time rather than the nominal interval, so the
-  // replay keeps wall-clock pace even when a frame is late.
-  const double elapsed = _wallClock.restart() / 1000.0;
+  // replay keeps wall-clock pace even when a frame is late - but never by
+  // more than one stall's worth at a time.
+  const double elapsed = std::min(_wallClock.restart() / 1000.0, kMaxFrameAdvanceSec);
   double next = _time + elapsed * _speed;
-  if (next >= _track->duration())
+  const bool finished = next >= _track->duration();
+  if (finished)
   {
     next = _track->duration();
     setPlaying(false);
   }
+
+  // Marked before the state is pushed out: setTime() schedules the
+  // repaints whose arrival re-arms the timer.
+  _framePending = _playing;
+  ++_framesProduced;
   setTime(next);
+
+  if (replayDebugEnabled())
+  {
+    if (!_debugClock.isValid())
+    {
+      _debugClock.start();
+      _debugStartTime = _time;
+    }
+    else if (_debugClock.elapsed() >= 1000)
+    {
+      const double wall = _debugClock.restart() / 1000.0;
+      qInfo("replay: %d frames produced, %d painted in %.2f s wall; replay advanced %.2f s at %.2gx",
+            _framesProduced, _framesPainted, wall, _time - _debugStartTime, _speed);
+      _framesProduced = 0;
+      _framesPainted = 0;
+      _debugStartTime = _time;
+    }
+  }
+
+  if (_playing)
+  {
+    // The backstop only. The frame's own paint normally re-arms the timer
+    // first (eventFilter), which is what keeps one frame from being
+    // started before the last one is on screen.
+    _timer->start(kFrameTimeoutMs);
+  }
 }
 
 void ULogReplayPanel::onSliderMoved(int valueMs)
@@ -434,6 +499,20 @@ bool ULogReplayPanel::eventFilter(QObject* watched, QEvent* event)
   {
     layoutOverlays();
   }
+
+  // The map has drawn the frame that was just produced, so the next one
+  // can be scheduled - at whatever is left of this frame's budget, or
+  // immediately when drawing it already took longer than that. Pacing
+  // playback on the frames that actually reach the screen is what stops
+  // the timer from queueing frames faster than they can be drawn.
+  if (watched == _map && event->type() == QEvent::Paint && _playing && _framePending)
+  {
+    _framePending = false;
+    ++_framesPainted;
+    const qint64 sinceTick = _wallClock.elapsed();
+    _timer->start(static_cast<int>(std::max<qint64>(1, kFrameIntervalMs - sinceTick)));
+  }
+
   return QWidget::eventFilter(watched, event);
 }
 
