@@ -30,8 +30,8 @@ const char* ulogXYMimeType();
 
 // A single plot pane, modeled on PlotJuggler's PlotWidget:
 //  - several curves sharing one X (time) axis
-//  - wheel = zoom about the cursor, left-drag = pan,
-//    ctrl/right-drag = zoom to rectangle, double-click = zoom to fit
+//  - wheel = zoom about the cursor, left-drag = zoom to rectangle,
+//    ctrl+left-drag = pan, double-click = zoom to fit
 //  - a vertical time tracker showing each curve's value at the cursor
 //  - curves are added by dropping them from the curve tree
 //

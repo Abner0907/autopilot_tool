@@ -1369,19 +1369,18 @@ void ULogPlotWidget::mousePressEvent(QMouseEvent* event)
     return;
   }
 
-  // Ctrl+left (or right-drag) draws a zoom rectangle; plain left pans -
-  // matching PlotJuggler's PlotZoomer/PlotPanner split.
+  // Plain left drags a zoom-selection rectangle; Ctrl+left pans instead.
   if (event->button() == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier))
-  {
-    _rubberBand = true;
-    _dragStart = event->pos();
-    _dragCurrent = event->pos();
-  }
-  else if (event->button() == Qt::LeftButton)
   {
     _panning = true;
     _dragStart = event->pos();
     setCursor(Qt::ClosedHandCursor);
+  }
+  else if (event->button() == Qt::LeftButton)
+  {
+    _rubberBand = true;
+    _dragStart = event->pos();
+    _dragCurrent = event->pos();
   }
 }
 
