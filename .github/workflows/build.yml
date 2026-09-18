@@ -249,9 +249,27 @@ jobs:
   android:
     # Qt 6.6 was built with Android NDK r25b.  Keeping that NDK version
     # avoids ABI/symbol mismatches when linking against Qt's prebuilt Android
-    # libraries.  arm64-v8a covers current 64-bit Android devices.
+    # libraries.
+    #
+    # One job per ABI rather than a single multi-ABI ("fat") APK: a multi-ABI
+    # build needs every target's Qt kit installed at once and doubles the
+    # download size for every user, while separate APKs let a 32-bit device
+    # grab only what it needs.  arm64-v8a covers current 64-bit devices;
+    # armeabi-v7a covers older/32-bit ARM devices.
+    #
+    # Note there is no `armeabi` (ARMv5TE) entry: that ABI was removed from
+    # the NDK in r17 and Qt has never shipped an Android kit for it, so it
+    # cannot be built here.  armeabi-v7a is the oldest ARM target available.
     needs: version
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            qt_arch: android_arm64_v8a
+          - abi: armeabi-v7a
+            qt_arch: android_armv7
     steps:
       - uses: actions/checkout@v4
 
@@ -301,7 +319,7 @@ jobs:
           version: "6.6.1"
           host: linux
           target: android
-          arch: android_arm64_v8a
+          arch: ${{ matrix.qt_arch }}
           modules: qtserialport
 
       - name: Configure
@@ -314,6 +332,7 @@ jobs:
             -DAUTOPILOT_TOOLS_VERSION=${{ needs.version.outputs.version }} \
             -DCMAKE_TOOLCHAIN_FILE="$QT_ROOT_DIR/lib/cmake/Qt6/qt.toolchain.cmake" \
             -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
+            -DANDROID_ABI=${{ matrix.abi }} \
             -DCMAKE_ANDROID_NDK="$ANDROID_SDK_ROOT/ndk/25.2.9519653" \
             -DANDROID_PLATFORM=android-34 \
             -DCMAKE_ANDROID_API=34 \
@@ -328,13 +347,13 @@ jobs:
         run: |
           apk_path=$(find build -type f -name "*.apk" | head -n 1)
           test -n "$apk_path"
-          cp "$apk_path" Autopilot_Tools-android-arm64-v8a-debug.apk
+          cp "$apk_path" Autopilot_Tools-android-${{ matrix.abi }}-debug.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Autopilot_Tools-android-arm64-v8a_${{ needs.version.outputs.version }}
-          path: Autopilot_Tools-android-arm64-v8a-debug.apk
+          name: Autopilot_Tools-android-${{ matrix.abi }}_${{ needs.version.outputs.version }}
+          path: Autopilot_Tools-android-${{ matrix.abi }}-debug.apk
 
   # Publishes a proper GitHub Release (Releases page, not just a CI-run
   # artifact that requires being logged in to download) whenever a version
@@ -368,5 +387,6 @@ jobs:
             artifacts/Autopilot_Tools-windows-qt5_${{ needs.version.outputs.version }}/*
             artifacts/Autopilot_Tools-windows-qt6_${{ needs.version.outputs.version }}/*
             artifacts/Autopilot_Tools-android-arm64-v8a_${{ needs.version.outputs.version }}/*
+            artifacts/Autopilot_Tools-android-armeabi-v7a_${{ needs.version.outputs.version }}/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
