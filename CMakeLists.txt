@@ -58,6 +58,29 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
+# Android's dynamic linker only learned to resolve ELF TLS relocations in
+# API 29 (Android 10). Qt 6.6 sets minSdkVersion 28, and NDK r23+ Clang
+# defaults to *native* TLS, so any `thread_local` (we have one in
+# ulog_plot_widget.cpp, and libc++ has its own) emits relocations an
+# Android 9 device cannot resolve - the library fails to dlopen at startup
+# with "unknown reloc type 17" (R_ARM_TLS_DTPMOD32 on 32-bit ARM; the
+# arm64 equivalent fails the same way) and the app dies in QtNative's
+# System.load before main() ever runs.
+#
+# -femulated-tls restores the pre-r23 behaviour: thread_local goes through
+# __emutls_get_address (a plain function call, resolved by compiler-rt)
+# instead of TLS relocations, which works on every API level. It has to be
+# set before the first target is defined so the vendored third_party
+# libraries get it too, and passed at link time as well as compile time.
+#
+# This is the supported fix rather than downgrading the NDK: Qt 6.6's
+# prebuilt Android libraries are built with r25b, and pairing them with an
+# older NDK risks libc++/ABI mismatches instead.
+if(ANDROID)
+    add_compile_options(-femulated-tls)
+    add_link_options(-femulated-tls)
+endif()
+
 find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets Network SerialPort)
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets Network SerialPort)
 
