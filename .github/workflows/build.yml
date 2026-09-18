@@ -343,6 +343,27 @@ jobs:
       - name: Build APK
         run: cmake --build build --target apk --parallel
 
+      # Guards the -femulated-tls setting in CMakeLists.txt. If a native TLS
+      # relocation ever makes it into the app library again, the APK still
+      # builds and installs fine and only fails at startup on a pre-API-29
+      # device ("dlopen failed: unknown reloc type 17"). Catching it here is
+      # cheaper than catching it on a user's phone.
+      - name: Check for ELF TLS relocations
+        run: |
+          set -euo pipefail
+          readelf="$ANDROID_SDK_ROOT/ndk/25.2.9519653/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          # Both tested up front: `set -o pipefail` would otherwise turn a
+          # missing readelf or library into a silently "passing" grep.
+          test -x "$readelf"
+          lib=$(find build -type f -name "libAutopilot_Tools_*.so" | head -n 1)
+          test -n "$lib"
+          echo "Checking $lib"
+          if "$readelf" -r "$lib" | grep -E "TLS_(DTPMOD|DTPREL|DTPOFF|TPOFF)"; then
+            echo "::error::Native TLS relocations found - will not dlopen below API 29"
+            exit 1
+          fi
+          echo "No TLS relocations - OK"
+
       - name: Collect APK
         run: |
           apk_path=$(find build -type f -name "*.apk" | head -n 1)
