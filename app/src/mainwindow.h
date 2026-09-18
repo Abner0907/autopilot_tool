@@ -5,6 +5,7 @@
 #include <memory>
 
 #include "mavlink_link.h"
+#include "mavlink_forwarder.h"
 #include "mavlink_receiver.h"
 #include "status_panel.h"
 #include "param_panel.h"
@@ -22,8 +23,12 @@
 #include "esc_file_transfer_panel.h"
 #include "vehicle_ui_window.h"
 
+class QCheckBox;
 class QLabel;
+class QLineEdit;
 class QPushButton;
+class QSpinBox;
+class QTimer;
 
 class MainWindow : public QMainWindow
 {
@@ -44,10 +49,18 @@ private slots:
   void onOpenULogViewerClicked();
   void onOpenFirmwareUpgradeClicked();
   void onAttitudeIndicatorClicked();
+  void onForwardingToggled(bool enabled);
+  void onForwardingError(const QString& message);
+  void updateForwardingStats();
 
 private:
   void setLink(std::unique_ptr<MavlinkLink> link);
   void setConnectButtonsForLink(bool connected);
+  // Everything the vehicle sends and everything we send it is copied to
+  // the forwarder, so a mirror carries the whole conversation. Called for
+  // each new link, since the link object is what changes.
+  void connectForwarding(MavlinkLink* link);
+  QWidget* buildForwardingRow(QWidget* parent);
 
   std::unique_ptr<MavlinkLink> _link;
   MavlinkReceiver* _receiver;
@@ -64,6 +77,16 @@ private:
   // onLinkErrorOccurred().
   QPushButton* _connectButton;
   QPushButton* _disconnectButton;
+
+  // Outbound UDP mirror of the link's traffic - see mavlink_forwarder.h.
+  MavlinkForwarder* _forwarder = nullptr;
+  QCheckBox* _forwardEnableCheck = nullptr;
+  QLineEdit* _forwardAddressEdit = nullptr;
+  QSpinBox* _forwardPortSpin = nullptr;
+  QLabel* _forwardStatusLabel = nullptr;
+  // The counters move on every datagram; polling them once a second keeps
+  // the label off the telemetry hot path.
+  QTimer* _forwardStatsTimer = nullptr;
   StatusTextPanel* _statusTextPanel;
   ConsolePanel* _consolePanel;
   EscFileTransferPanel* _escFileTransferPanel;

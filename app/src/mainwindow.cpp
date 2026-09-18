@@ -4,12 +4,19 @@
 #include "autopilot_tools_version.h"
 #include "screen_scaling.h"
 
+#include <QCheckBox>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QRegularExpressionValidator>
 #include <QScrollArea>
+#include <QSettings>
+#include <QSpinBox>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -93,6 +100,20 @@ QString infoField(const QString& name, const QString& value, bool monospace = fa
 QString infoFieldStyle()
 {
   return QString("padding: %1px %2px;").arg(ScreenScaling::scaled(2)).arg(ScreenScaling::scaled(6));
+}
+
+// The forwarding target is remembered between runs: it is a fixed machine
+// on a fixed subnet, and retyping an address every launch is the kind of
+// friction that makes a feature go unused.
+constexpr char kForwardAddressKey[] = "forwarding/address";
+constexpr char kForwardPortKey[] = "forwarding/port";
+constexpr char kForwardEnabledKey[] = "forwarding/enabled";
+
+QSettings appSettings()
+{
+  // Same organization/application pair the ULog viewer already uses, so
+  // everything lands in one settings file.
+  return QSettings("autopilot_tools", "autopilot_tools");
 }
 
 QString linkStatusStyle(const QString& color = QString())
@@ -231,6 +252,16 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   _linkStatusLabel->setStyleSheet(linkStatusStyle());
   vehicleInfoSecondRow->addWidget(_linkStatusLabel);
 
+  // --- Third row: the UDP mirror. It sits with the connection controls
+  // because it is part of the same question - where this link's traffic
+  // goes - rather than being a tool of its own. ---
+  _forwarder = new MavlinkForwarder(this);
+  connect(_forwarder, &MavlinkForwarder::errorOccurred, this, &MainWindow::onForwardingError);
+  // The half of the conversation we generate. The vehicle's half is hooked
+  // up per link, in connectForwarding().
+  connect(_receiver, &MavlinkReceiver::bytesToSend, _forwarder, &MavlinkForwarder::forward);
+  vehicleInfoColumn->addWidget(buildForwardingRow(vehicleInfoWidget));
+
   topRow->addWidget(outline(vehicleInfoWidget, central));
 
   auto* toolsWidget = new QWidget(central);
@@ -349,6 +380,138 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   setLink(std::move(link));
 }
 
+// "[x] Forward to [192.168.1.6] : [14550]   <status>" on one line. Kept to
+// a single row so it reads as one setting rather than as a panel: it is
+// off and irrelevant most of the time.
+QWidget* MainWindow::buildForwardingRow(QWidget* parent)
+{
+  auto* row = new QWidget(parent);
+  auto* layout = new QHBoxLayout(row);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(ScreenScaling::scaled(4));
+
+  _forwardEnableCheck = new QCheckBox("Forward to", row);
+  _forwardEnableCheck->setToolTip(
+      "Send a copy of this link's MAVLink traffic to another machine over UDP.\n"
+      "One-way: nothing coming back on that socket is sent to the vehicle.\n"
+      "A broadcast address (e.g. 192.168.1.255) reaches every machine on that subnet.");
+  layout->addWidget(_forwardEnableCheck);
+
+  auto settings = appSettings();
+
+  _forwardAddressEdit = new QLineEdit(settings.value(kForwardAddressKey, "192.168.1.255").toString(), row);
+  _forwardAddressEdit->setMinimumWidth(ScreenScaling::scaled(110));
+  // A literal address only - MavlinkForwarder does not resolve hostnames.
+  // The validator is deliberately loose (it has to accept a half-typed
+  // address); setTarget() is what actually decides if it parses.
+  _forwardAddressEdit->setValidator(
+      new QRegularExpressionValidator(QRegularExpression("[0-9a-fA-F.:]{0,45}"), _forwardAddressEdit));
+  _forwardAddressEdit->setPlaceholderText("192.168.1.6");
+  layout->addWidget(_forwardAddressEdit);
+
+  layout->addWidget(new QLabel(":", row));
+
+  _forwardPortSpin = new QSpinBox(row);
+  _forwardPortSpin->setRange(1, 65535);
+  _forwardPortSpin->setValue(settings.value(kForwardPortKey, 14550).toInt());
+  layout->addWidget(_forwardPortSpin);
+
+  _forwardStatusLabel = new QLabel(row);
+  _forwardStatusLabel->setStyleSheet(linkStatusStyle());
+  layout->addWidget(_forwardStatusLabel);
+  layout->addStretch();
+
+  // Changing where the copy goes while it is running retargets it, rather
+  // than silently continuing to send to the old address until the checkbox
+  // is toggled.
+  const auto retarget = [this]() {
+    if (_forwardEnableCheck->isChecked())
+    {
+      onForwardingToggled(true);
+    }
+  };
+  connect(_forwardAddressEdit, &QLineEdit::editingFinished, this, retarget);
+  connect(_forwardPortSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, retarget);
+  connect(_forwardEnableCheck, &QCheckBox::toggled, this, &MainWindow::onForwardingToggled);
+
+  _forwardStatsTimer = new QTimer(this);
+  _forwardStatsTimer->setInterval(1000);
+  connect(_forwardStatsTimer, &QTimer::timeout, this, &MainWindow::updateForwardingStats);
+
+  // Restored last, so toggling it runs the normal enable path (validate,
+  // open the socket, start the stats timer) instead of duplicating it.
+  _forwardEnableCheck->setChecked(settings.value(kForwardEnabledKey, false).toBool());
+  return row;
+}
+
+void MainWindow::onForwardingToggled(bool enabled)
+{
+  auto settings = appSettings();
+  settings.setValue(kForwardEnabledKey, enabled);
+
+  if (!enabled)
+  {
+    _forwarder->setEnabled(false);
+    _forwardStatsTimer->stop();
+    _forwardStatusLabel->setStyleSheet(linkStatusStyle());
+    _forwardStatusLabel->clear();
+    return;
+  }
+
+  const QString address = _forwardAddressEdit->text().trimmed();
+  const quint16 port = static_cast<quint16>(_forwardPortSpin->value());
+  if (!_forwarder->setTarget(address, port))
+  {
+    // Unchecking re-enters this function with `enabled` false, which
+    // clears the message - so the text is set afterwards, not before.
+    _forwardEnableCheck->setChecked(false);
+    _forwardStatusLabel->setStyleSheet(linkStatusStyle("#c92b2b"));
+    _forwardStatusLabel->setText(QString("Not an IP address: %1").arg(address));
+    return;
+  }
+
+  settings.setValue(kForwardAddressKey, address);
+  settings.setValue(kForwardPortKey, port);
+
+  // setEnabled(true) on an already-enabled forwarder is a no-op, and a
+  // retarget has to actually take effect - so cycle it.
+  _forwarder->setEnabled(false);
+  _forwarder->setEnabled(true);
+  _forwardStatsTimer->start();
+  _forwardStatusLabel->setStyleSheet(linkStatusStyle("#2eb82e"));
+  _forwardStatusLabel->setText(QString("-> %1").arg(_forwarder->targetDescription()));
+}
+
+void MainWindow::updateForwardingStats()
+{
+  if (!_forwarder->isEnabled())
+  {
+    return;
+  }
+  const quint64 packets = _forwarder->packetsForwarded();
+  // 0 packets after a second of being on is the interesting case: it means
+  // the link is idle or not connected, not that forwarding is broken.
+  _forwardStatusLabel->setStyleSheet(linkStatusStyle(packets == 0 ? "#e6c200" : "#2eb82e"));
+  _forwardStatusLabel->setText(QString("-> %1  %2 pkt / %3 KiB")
+                                   .arg(_forwarder->targetDescription())
+                                   .arg(packets)
+                                   .arg(_forwarder->bytesForwarded() / 1024));
+}
+
+void MainWindow::onForwardingError(const QString& message)
+{
+  _forwardStatusLabel->setStyleSheet(linkStatusStyle(message.contains("resumed") ? "#2eb82e" : "#c92b2b"));
+  _forwardStatusLabel->setText(message);
+}
+
+// Each new link gets the vehicle's half of the conversation wired into the
+// mirror. Our own half is connected once, in the constructor, since the
+// receiver outlives every link.
+void MainWindow::connectForwarding(MavlinkLink* link)
+{
+  connect(link, &MavlinkLink::bytesReceived, _forwarder, &MavlinkForwarder::forward);
+}
+
 void MainWindow::setLink(std::unique_ptr<MavlinkLink> link)
 {
   if (_link)
@@ -367,6 +530,7 @@ void MainWindow::setLink(std::unique_ptr<MavlinkLink> link)
   }
 
   connect(_link.get(), &MavlinkLink::bytesReceived, _receiver, &MavlinkReceiver::feed);
+  connectForwarding(_link.get());
   connect(_receiver, &MavlinkReceiver::bytesToSend, _link.get(), &MavlinkLink::write);
   connect(_link.get(), &MavlinkLink::errorOccurred, this, &MainWindow::onLinkErrorOccurred);
   _linkStatusLabel->setStyleSheet(linkStatusStyle("#2eb82e"));

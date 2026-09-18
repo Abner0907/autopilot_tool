@@ -60,6 +60,9 @@ private:
   static qint64 staleAfterMs(MavlinkReceiver::Group group);
   // "3D fix, 18 sats, eph 0.62" for one GPS module.
   QString gpsSummary(MavlinkReceiver::Group group) const;
+  // Pins each value column to its widest possible text so the boxes do
+  // not resize as telemetry ticks - see the definition.
+  void reserveValueColumnWidths();
 
   MavlinkReceiver* _receiver;
   // One per AHRS: when its last SCALED_IMU arrived, and whether one ever

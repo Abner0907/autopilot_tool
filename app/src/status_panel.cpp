@@ -4,6 +4,7 @@
 
 #include <vector>
 
+#include <QFontMetrics>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QLabel>
@@ -228,6 +229,8 @@ StatusPanel::StatusPanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget(p
 
   outer->addStretch();
 
+  reserveValueColumnWidths();
+
   connect(_receiver, &MavlinkReceiver::scaledImuUpdated, this, &StatusPanel::onImuMessage);
   connect(_receiver, &MavlinkReceiver::scaledPressureUpdated, this, [this](int) { refresh(); });
   connect(_receiver, &MavlinkReceiver::distanceSensorUpdated, this, &StatusPanel::refresh);
@@ -238,6 +241,81 @@ StatusPanel::StatusPanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget(p
   auto* timer = new QTimer(this);
   connect(timer, &QTimer::timeout, this, &StatusPanel::refresh);
   timer->start(200);
+}
+
+// Every value/std label is given the width of the widest thing it can ever
+// show, up front. Without this each box is exactly as wide as its current
+// text, so a value going from "9.812" to "10.034" - or a std appearing
+// where there was none - resized the AHRS1 box, shoved AHRS2 and the GPS
+// box sideways, and, since any change in the content's size hint makes
+// ScreenScaling refit the whole window, could rescale everything else
+// with it. Several times a second, at telemetry rates.
+//
+// A minimum rather than a fixed width: a value wider than its sample (an
+// eph in the hundreds of metres, say) still shows in full, it just costs
+// one jump when it first appears instead of clipping.
+void StatusPanel::reserveValueColumnWidths()
+{
+  const auto hasStdHistory = [](MavlinkReceiver::Group group) {
+    for (int unit = 0; unit < MavlinkReceiver::AhrsCount; ++unit)
+    {
+      const auto ahrs = static_cast<MavlinkReceiver::Ahrs>(unit);
+      if (group == MavlinkReceiver::accelGroup(ahrs) || group == MavlinkReceiver::gyroGroup(ahrs) ||
+          group == MavlinkReceiver::magGroup(ahrs) || group == MavlinkReceiver::pressureAltGroup(ahrs))
+      {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const auto reserve = [](QLabel* label, std::initializer_list<const char*> samples) {
+    const QFontMetrics metrics = label->fontMetrics();
+    int width = 0;
+    for (const char* sample : samples)
+    {
+      width = qMax(width, metrics.horizontalAdvance(QLatin1String(sample)));
+    }
+    label->setMinimumWidth(width);
+  };
+
+  for (int i = 0; i < MavlinkReceiver::GroupCount; ++i)
+  {
+    QLabel* value = _groupValueLabels[i];
+    QLabel* std = _groupStdLabels[i];
+    switch (static_cast<MavlinkReceiver::Group>(i))
+    {
+      case MavlinkReceiver::GpsLeft:
+      case MavlinkReceiver::GpsRight:
+        reserve(value, { "RTK float, 000 sats, eph 000.00", "no fix, sats ?, eph ?" });
+        break;
+      case MavlinkReceiver::GpsHeading:
+        reserve(value, { "000.00 deg", "no heading" });
+        break;
+      case MavlinkReceiver::GpsRtcm:
+        reserve(value, { "MSM7 valid (bit 0, bit 1)", "no MSM7" });
+        reserve(std, { "flags 0b000" });
+        break;
+      case MavlinkReceiver::Pps:
+        reserve(value, { "pulse present", "no pulse" });
+        reserve(std, { "flags 0b000" });
+        break;
+      default:
+        // Plain numbers, printed 'f', 3. Right-aligned so the decimal
+        // points line up down the column and a sign appearing does not
+        // nudge the digits after it.
+        reserve(value, { "-00000.000" });
+        value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        // Only the AHRS rows keep a history to take a std of (see
+        // MavlinkReceiver::pushHistorySample); elsewhere the label stays
+        // empty and reserving room for it would just be padding.
+        if (hasStdHistory(static_cast<MavlinkReceiver::Group>(i)))
+        {
+          reserve(std, { "std 000.000" });
+        }
+        break;
+    }
+  }
 }
 
 void StatusPanel::onImuMessage(int ahrs)

@@ -201,6 +201,8 @@ set(AUTOPILOT_TOOLS_SOURCES
     app/src/mission_plan_panel.cpp
     app/src/mission_plan_panel.h
     app/src/mavlink_link.h
+    app/src/mavlink_forwarder.cpp
+    app/src/mavlink_forwarder.h
     app/src/serial_link.cpp
     app/src/serial_link.h
     app/src/udp_link.cpp
