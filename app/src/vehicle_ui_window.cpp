@@ -106,7 +106,6 @@ VehicleUiWindow::VehicleUiWindow(MavlinkReceiver* receiver, QWidget* parent)
 {
   setWindowTitle("vehicle_ui");
   setWindowFlag(Qt::Window);
-  ScreenScaling::applyPreferredSize(this, 1180, 720);
 
   auto* outer = new QVBoxLayout(this);
 
@@ -445,6 +444,11 @@ VehicleUiWindow::VehicleUiWindow(MavlinkReceiver* receiver, QWidget* parent)
   refreshMissionView();
   onRefreshJoysticks();
   updateControlEnabled();
+
+  // As the main window: content laid out at its natural size and scaled to
+  // fit the window, instead of a fixed 1180x720 that overflowed a smaller
+  // screen. Measured here, at the end, once the layout is built.
+  ScreenScaling::fitContentToWindow(this, 1180, 720);
 }
 
 void VehicleUiWindow::onMapSourceChanged(int index)

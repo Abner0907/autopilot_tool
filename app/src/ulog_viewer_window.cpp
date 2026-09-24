@@ -286,9 +286,6 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
 {
   setWindowTitle("ULog Viewer");
   setWindowFlag(Qt::Window);
-  // Desktop size, clamped to the screen if it does not fit (and kept
-  // as-is if the screen cannot be measured) - see screen_scaling.h.
-  ScreenScaling::applyPreferredSize(this, 1280, 760);
 
   auto* outerLayout = new QVBoxLayout(this);
 
@@ -656,6 +653,15 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   _logTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
   logsTabLayout->addWidget(_logTable);
   tabs->addTab(logsTab, "Message Logs");
+
+  // Sized and scaled the way the main window is, rather than opened at a
+  // fixed desktop size: the content is laid out at the size it needs and
+  // scaled onto whatever the window actually is, so nothing is clipped at
+  // the right or bottom and a small screen gets the whole viewer instead
+  // of the top-left corner of it. Last in the constructor, because it
+  // measures the layout - called before the panels exist, it would size
+  // the window against an empty one. See screen_scaling.h.
+  ScreenScaling::fitContentToWindow(this, 1280, 760);
 }
 
 void ULogViewerWindow::setPlotsUnderReplay(bool underReplay)
