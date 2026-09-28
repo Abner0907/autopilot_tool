@@ -1,4 +1,5 @@
 #include "ulog_map_widget.h"
+#include "screen_scaling.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -62,7 +63,7 @@ constexpr double kPi = 3.14159265358979323846;
 
 ULogMapWidget::ULogMapWidget(QWidget* parent) : QWidget(parent)
 {
-  setMinimumSize(320, 240);
+  setMinimumSize(ScreenScaling::scaled(320), ScreenScaling::scaled(240));
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
   // Hover feedback for the compass, which is clickable.
   setMouseTracking(true);

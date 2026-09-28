@@ -1,4 +1,5 @@
 #include "ulog_plot_widget.h"
+#include "screen_scaling.h"
 #include "ulog_transform.h"
 #include "plot_render.h"
 
@@ -62,7 +63,7 @@ const char* ulogXYMimeType()
 
 ULogPlotWidget::ULogPlotWidget(QWidget* parent) : QWidget(parent)
 {
-  setMinimumSize(160, 110);
+  setMinimumSize(ScreenScaling::scaled(160), ScreenScaling::scaled(110));
   setMouseTracking(true);
   setAcceptDrops(true);
   setFocusPolicy(Qt::StrongFocus);

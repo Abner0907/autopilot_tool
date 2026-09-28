@@ -1,4 +1,5 @@
 #include "ulog_plot3d_widget.h"
+#include "screen_scaling.h"
 
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -40,7 +41,7 @@ QString shortLabel(const QString& name)
 
 ULog3DPlotWidget::ULog3DPlotWidget(QWidget* parent) : QWidget(parent)
 {
-  setMinimumSize(320, 260);
+  setMinimumSize(ScreenScaling::scaled(320), ScreenScaling::scaled(260));
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
   setAttribute(Qt::WA_OpaquePaintEvent, true);
   setFocusPolicy(Qt::StrongFocus);

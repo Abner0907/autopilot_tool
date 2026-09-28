@@ -1,4 +1,5 @@
 #include "ulog_replay_panel.h"
+#include "screen_scaling.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -146,7 +147,7 @@ ULogReplayPanel::ULogReplayPanel(QWidget* parent) : QWidget(parent)
   _tiltSlider = new QSlider(Qt::Horizontal, this);
   _tiltSlider->setRange(0, 70);
   _tiltSlider->setValue(55);
-  _tiltSlider->setFixedWidth(80);
+  _tiltSlider->setFixedWidth(ScreenScaling::scaled(80));
   toolbar->addWidget(_tiltSlider);
 
   _altScaleLabel = new QLabel("Alt x2.0:", this);
@@ -156,14 +157,14 @@ ULogReplayPanel::ULogReplayPanel(QWidget* parent) : QWidget(parent)
   // visible bump at true scale.
   _altScaleSlider->setRange(5, 100);
   _altScaleSlider->setValue(20);
-  _altScaleSlider->setFixedWidth(80);
+  _altScaleSlider->setFixedWidth(ScreenScaling::scaled(80));
   toolbar->addWidget(_altScaleSlider);
 
   toolbar->addWidget(new QLabel("Model size:", this));
   _modelSizeSlider = new QSlider(Qt::Horizontal, this);
   _modelSizeSlider->setRange(14, 90);
   _modelSizeSlider->setValue(44);
-  _modelSizeSlider->setFixedWidth(90);
+  _modelSizeSlider->setFixedWidth(ScreenScaling::scaled(90));
   toolbar->addWidget(_modelSizeSlider);
 
   _summaryLabel = new QLabel("No log loaded.", this);
@@ -222,7 +223,7 @@ ULogReplayPanel::ULogReplayPanel(QWidget* parent) : QWidget(parent)
   // --- transport bar -------------------------------------------------
   auto* transport = new QHBoxLayout;
   _playButton = new QPushButton("Play", this);
-  _playButton->setFixedWidth(80);
+  _playButton->setFixedWidth(ScreenScaling::scaled(80));
   connect(_playButton, &QPushButton::clicked, this, &ULogReplayPanel::onPlayPause);
   transport->addWidget(_playButton);
 

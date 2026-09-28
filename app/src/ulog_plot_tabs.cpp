@@ -1,4 +1,5 @@
 #include "ulog_plot_tabs.h"
+#include "screen_scaling.h"
 #include "ulog_plot_grid.h"
 #include "ulog_plot_widget.h"
 
@@ -20,7 +21,7 @@ ULogPlotTabs::ULogPlotTabs(QWidget* parent) : QWidget(parent)
 
   // "+" lives in the tab bar's corner, like PlotJuggler's add-tab button.
   auto* addButton = new QPushButton("+", this);
-  addButton->setFixedSize(26, 22);
+  addButton->setFixedSize(ScreenScaling::scaled(26), ScreenScaling::scaled(22));
   addButton->setToolTip("Add a new plot tab");
   connect(addButton, &QPushButton::clicked, this, [this]() { addTab(); });
   _tabs->setCornerWidget(addButton, Qt::TopRightCorner);
