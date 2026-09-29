@@ -50,6 +50,17 @@ void PlotWidget::dragEnterEvent(QDragEnterEvent* event)
   }
 }
 
+// Needed as well as the enter when the window is drawn through
+// ScreenScaling's fit view (small screens): the proxy there delivers moves
+// un-accepted, and a rejected move cancels the drop.
+void PlotWidget::dragMoveEvent(QDragMoveEvent* event)
+{
+  if (event->mimeData()->hasFormat(kInspectorCurveMime))
+  {
+    event->acceptProposedAction();
+  }
+}
+
 void PlotWidget::dropEvent(QDropEvent* event)
 {
   if (!event->mimeData()->hasFormat(kInspectorCurveMime))

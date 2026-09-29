@@ -1761,6 +1761,18 @@ void ULogPlotWidget::dragEnterEvent(QDragEnterEvent* event)
   }
 }
 
+// Accepting the enter is not enough once the viewer is drawn through
+// ScreenScaling's fit view: the QGraphicsProxyWidget in between hands every
+// move to us un-accepted (a plain widget window pre-accepts them after an
+// accepted enter), and a move left rejected makes Qt cancel the drop.
+void ULogPlotWidget::dragMoveEvent(QDragMoveEvent* event)
+{
+  if (event->mimeData()->hasFormat(kCurveMimeType) || event->mimeData()->hasFormat(kXYMimeType))
+  {
+    event->acceptProposedAction();
+  }
+}
+
 void ULogPlotWidget::dropEvent(QDropEvent* event)
 {
   if (event->mimeData()->hasFormat(kXYMimeType))

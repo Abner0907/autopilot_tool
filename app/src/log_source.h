@@ -54,6 +54,16 @@ public:
   virtual const std::map<std::string, std::string>& info() const = 0;
   virtual const std::vector<MessageLog>& logs() const = 0;
 
+  // When logging started, on the same clock as the timestamps
+  // (microseconds), for a format that records it - a ULog file header does.
+  // 0 when the format does not.
+  //
+  // This, not the earliest sample, is where a log begins: PX4 writes each
+  // message's last value, with its original timestamp, the moment it
+  // subscribes, and some are stamped 0 because they were never set. So a
+  // log started 20 minutes after boot still has samples from 0 s on.
+  virtual uint64_t recordedStartUsec() const { return 0; }
+
   // ULog INFO_MULTIPLE ('M') records: information too long for one
   // message, written across several of them - the boot console output,
   // the pre- and post-flight `perf top` dumps, the hardware description.

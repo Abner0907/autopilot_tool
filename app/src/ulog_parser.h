@@ -93,6 +93,7 @@ public:
   const std::map<std::string, std::string>& info() const override { return _info; }
   const std::map<std::string, std::vector<std::string>>& infoMultiple() const override { return _infoMultiple; }
   const std::vector<MessageLog>& logs() const override { return _messageLogs; }
+  uint64_t recordedStartUsec() const override { return _headerTimestamp; }
 
 private:
   bool readFileHeader(DataStream& ds);
@@ -115,6 +116,8 @@ private:
 
   std::vector<char> _readBuffer;
   size_t _dataSectionStart = 0;
+  // The file header's timestamp: when logging started.
+  uint64_t _headerTimestamp = 0;
 
   std::map<std::string, Format> _formats;
   std::map<std::string, std::string> _info;

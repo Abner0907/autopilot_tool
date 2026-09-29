@@ -91,27 +91,71 @@ std::unique_ptr<LogSource> openLog(const QString& path, std::vector<char>& bytes
   }
 }
 
-// The log's time origin, so every figure in a file shares one X axis -
-// the same rule the viewer's plots use.
+// The log's time origin - when recording started - so every figure in a
+// file shares one X axis and "0 s to 30 s" means the first half-minute of
+// the recording.
+//
+// Not simply the earliest sample: a PX4 log carries messages stamped 0
+// (never set) and others stamped with whenever they were last published
+// before logging began, which puts the origin at boot. A log started 20
+// minutes after boot then plots nothing at all in its "first" 30 s. The
+// time the format recorded as its start is used when there is one and it
+// lies within the data; otherwise the earliest sample that is not 0.
 double logStartUsec(const LogSource& log)
 {
-  double start = 0.0;
-  bool have = false;
+  uint64_t earliest = 0;
+  uint64_t latest = 0;
   for (const auto& [topic, series] : log.timeseries())
   {
     (void)topic;
-    if (series.timestamps.empty())
+    for (const uint64_t t : series.timestamps)
     {
-      continue;
+      if (t != 0)
+      {
+        earliest = (earliest == 0) ? t : std::min(earliest, t);
+        break;  // only the first non-zero one matters here
+      }
     }
-    const double first = static_cast<double>(series.timestamps.front());
-    if (!have || first < start)
+    if (!series.timestamps.empty())
     {
-      start = first;
-      have = true;
+      latest = std::max(latest, series.timestamps.back());
     }
   }
-  return start;
+
+  const uint64_t recorded = log.recordedStartUsec();
+  if (recorded != 0 && recorded <= latest)
+  {
+    return static_cast<double>(recorded);
+  }
+  return static_cast<double>(earliest);
+}
+
+// Whether `options` asks for less than the whole log, and whether a time
+// (seconds from the log's start) falls inside what it asks for.
+bool hasTimeWindow(const Options& options)
+{
+  return options.fromSec > 0.0 || options.toSec > options.fromSec;
+}
+
+bool insideTimeWindow(double timeSec, const Options& options)
+{
+  if (timeSec < options.fromSec)
+  {
+    return false;
+  }
+  return !(options.toSec > options.fromSec) || timeSec <= options.toSec;
+}
+
+QString formatSeconds(double seconds)
+{
+  return QString("%1 s").arg(seconds, 0, 'f', 1);
+}
+
+// "60.0 s to 180.0 s", or "60.0 s to the end" when it runs to the end.
+QString describeTimeWindow(const Options& options)
+{
+  const QString to = (options.toSec > options.fromSec) ? formatSeconds(options.toSec) : QString("the end");
+  return QString("%1 to %2").arg(formatSeconds(options.fromSec), to);
 }
 
 // Copies one field into a chart series, dropping non-finite samples (a
@@ -123,21 +167,46 @@ double logStartUsec(const LogSource& log)
 // what the plot widget draws when zoomed out, and for the same reason:
 // the result is indistinguishable at page resolution but bounded in size,
 // where the raw field can be millions of samples.
+//
+// Only the samples inside the options' time window are taken, and they are
+// cut out before the reduction rather than after, so a short window is
+// drawn at the detail its own length allows instead of the few buckets
+// the whole log would have given it.
 loganalysis::ChartSeries buildSeries(const QString& name, const std::vector<uint64_t>& timestamps,
-                                     const std::vector<double>& values, double startUsec, int maxPoints)
+                                     const std::vector<double>& values, double startUsec, const Options& options)
 {
   loganalysis::ChartSeries series;
   series.name = name;
 
-  const size_t count = std::min(timestamps.size(), values.size());
+  const int maxPoints = options.maxPointsPerSeries;
+  const size_t total = std::min(timestamps.size(), values.size());
   const auto timeAt = [&](size_t i) { return (static_cast<double>(timestamps[i]) - startUsec) / 1e6; };
+
+  // The samples inside the window, as indices into the field. Only built
+  // when there is a window: without one it is every sample, and a field
+  // can be millions of them long.
+  const bool windowed = hasTimeWindow(options);
+  std::vector<size_t> inWindow;
+  if (windowed)
+  {
+    for (size_t i = 0; i < total; ++i)
+    {
+      if (insideTimeWindow(timeAt(i), options))
+      {
+        inWindow.push_back(i);
+      }
+    }
+  }
+  const size_t count = windowed ? inWindow.size() : total;
+  const auto sampleAt = [&](size_t k) { return windowed ? inWindow[k] : k; };
 
   if (maxPoints <= 0 || count <= static_cast<size_t>(maxPoints) * 2)
   {
     series.x.reserve(count);
     series.y.reserve(count);
-    for (size_t i = 0; i < count; ++i)
+    for (size_t k = 0; k < count; ++k)
     {
+      const size_t i = sampleAt(k);
       if (std::isfinite(values[i]))
       {
         series.x.push_back(timeAt(i));
@@ -154,24 +223,25 @@ loganalysis::ChartSeries buildSeries(const QString& name, const std::vector<uint
   {
     const size_t from = count * b / buckets;
     const size_t to = count * (b + 1) / buckets;
-    size_t lowest = count;
-    size_t highest = count;
-    for (size_t i = from; i < to; ++i)
+    size_t lowest = total;
+    size_t highest = total;
+    for (size_t k = from; k < to; ++k)
     {
+      const size_t i = sampleAt(k);
       if (!std::isfinite(values[i]))
       {
         continue;
       }
-      if (lowest == count || values[i] < values[lowest])
+      if (lowest == total || values[i] < values[lowest])
       {
         lowest = i;
       }
-      if (highest == count || values[i] > values[highest])
+      if (highest == total || values[i] > values[highest])
       {
         highest = i;
       }
     }
-    if (lowest == count)
+    if (lowest == total)
     {
       continue;  // every sample in this bucket was non-finite
     }
@@ -204,10 +274,13 @@ bool isTimestampField(const QString& field)
 // A signal names a message and a field; both are looked up here rather
 // than being carried in from whichever log was sampled to build the list,
 // so a folder whose logs differ slightly still plots what each of them
-// actually has. A figure none of whose signals are in this log is left
-// out rather than drawn empty.
-QVector<loganalysis::Chart> buildCharts(const LogSource& log, const Options& options)
+// actually has. A figure none of whose signals are in this log - or none
+// of whose samples fall inside the time window - is left out rather than
+// drawn empty. `carriesSignals` says whether any of them were in the log
+// at all, which is what tells those two apart.
+QVector<loganalysis::Chart> buildCharts(const LogSource& log, const Options& options, bool* carriesSignals)
 {
+  *carriesSignals = false;
   const double startUsec = logStartUsec(log);
 
   QVector<loganalysis::Chart> charts;
@@ -256,6 +329,7 @@ QVector<loganalysis::Chart> buildCharts(const LogSource& log, const Options& opt
     {
       continue;
     }
+    *carriesSignals = true;
 
     loganalysis::Chart chart;
     // A figure of one message is titled with it, which is what the
@@ -271,7 +345,7 @@ QVector<loganalysis::Chart> buildCharts(const LogSource& log, const Options& opt
       // with it.
       const QString name = (topics.size() == 1) ? item.field.mid(1) : (item.topic + item.field);
       loganalysis::ChartSeries built =
-          buildSeries(name, item.series->timestamps, *item.values, startUsec, options.maxPointsPerSeries);
+          buildSeries(name, item.series->timestamps, *item.values, startUsec, options);
       if (!built.x.empty())
       {
         chart.series.append(built);
@@ -475,6 +549,9 @@ Result exportFolderPdf(const QStringList& logPaths, const QString& pdfPath, cons
   QStringList coverLines;
   coverLines << QString("Folder: %1").arg(folderLabel);
   coverLines << QString("%1 log file%2").arg(logPaths.size()).arg(logPaths.size() == 1 ? "" : "s");
+  coverLines << (hasTimeWindow(options)
+                     ? QString("Time range: %1 of each log, counted from that log's start").arg(describeTimeWindow(options))
+                     : QString("Time range: the whole of each log"));
   // The figures, spelled out: which signals share a pair of axes is a
   // choice the reader cannot recover from the plots alone once messages
   // are mixed on one, so it is recorded on the cover.
@@ -521,10 +598,12 @@ Result exportFolderPdf(const QStringList& logPaths, const QString& pdfPath, cons
       continue;
     }
 
-    const QVector<loganalysis::Chart> charts = buildCharts(*log, options);
+    bool carriesSignals = false;
+    const QVector<loganalysis::Chart> charts = buildCharts(*log, options, &carriesSignals);
     if (charts.isEmpty())
     {
-      result.skipped << QString("%1 - holds none of the signals asked for").arg(fileName);
+      result.skipped << (carriesSignals ? QString("%1 - nothing logged from %2").arg(fileName, describeTimeWindow(options))
+                                        : QString("%1 - holds none of the signals asked for").arg(fileName));
       continue;
     }
     const double duration = logDurationSec(*log);
@@ -545,11 +624,13 @@ Result exportFolderPdf(const QStringList& logPaths, const QString& pdfPath, cons
     painter.setFont(bodyFont);
     painter.setPen(QColor(0x54, 0x6e, 0x7a));
     painter.drawText(QRectF(0, cursorY, pageWidth, bodyMetrics.height()), Qt::AlignLeft | Qt::AlignVCenter,
-                      QString("%1 - %2 - %3 figure%4")
+                      QString("%1 - %2 - %3 figure%4%5")
                           .arg(formatDuration(duration))
                           .arg(QLocale().formattedDataSize(QFileInfo(path).size()))
                           .arg(charts.size())
-                          .arg(charts.size() == 1 ? "" : "s"));
+                          .arg(charts.size() == 1 ? "" : "s")
+                          .arg(hasTimeWindow(options) ? QString(" - showing %1").arg(describeTimeWindow(options))
+                                                      : QString()));
     cursorY += bodyMetrics.height() * 1.6;
     painter.setPen(QPen(QColor(0xcf, 0xd8, 0xdc), writer.resolution() / 300.0));
     painter.drawLine(QPointF(0, cursorY), QPointF(pageWidth, cursorY));

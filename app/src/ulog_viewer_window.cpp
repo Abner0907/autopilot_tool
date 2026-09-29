@@ -31,6 +31,7 @@
 #include <QApplication>
 #include <QMouseEvent>
 #include <QCheckBox>
+#include <QDoubleSpinBox>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -2679,6 +2680,38 @@ void ULogViewerWindow::onExportFolderPlotsClicked()
     return numbers;
   };
 
+  // Which part of each log to plot. The whole of it unless asked
+  // otherwise; a range is in seconds from each log's own start - the
+  // clock the figures' X axis shows - and applies to every log alike.
+  auto* timeRow = new QHBoxLayout;
+  auto* wholeLogCheck = new QCheckBox("Whole log", &chooser);
+  wholeLogCheck->setChecked(true);
+  wholeLogCheck->setToolTip("Untick to plot only part of each log");
+  timeRow->addWidget(wholeLogCheck);
+  timeRow->addSpacing(12);
+  const auto makeTimeBox = [&chooser]() {
+    auto* box = new QDoubleSpinBox(&chooser);
+    box->setRange(0.0, 1e6);
+    box->setDecimals(1);
+    box->setSingleStep(10.0);
+    box->setSuffix(" s");
+    box->setEnabled(false);
+    return box;
+  };
+  auto* fromBox = makeTimeBox();
+  fromBox->setToolTip("Seconds from the start of each log");
+  auto* toBox = makeTimeBox();
+  // 0 is shown as words: a log's length is not known here, and "to the
+  // end" is what a range that only trims the start wants.
+  toBox->setSpecialValueText("end of log");
+  toBox->setToolTip("Seconds from the start of each log - 0 runs to the end of it");
+  timeRow->addWidget(new QLabel("From", &chooser));
+  timeRow->addWidget(fromBox);
+  timeRow->addWidget(new QLabel("to", &chooser));
+  timeRow->addWidget(toBox);
+  timeRow->addStretch(1);
+  chooserLayout->addLayout(timeRow);
+
   auto* countLabel = new QLabel(&chooser);
   chooserLayout->addWidget(countLabel);
 
@@ -2721,15 +2754,26 @@ void ULogViewerWindow::onExportFolderPlotsClicked()
         }
       }
     }
-    countLabel->setText(QString("%1 signal%2 across %3 message%4 - %5 figure%6 per log")
+    // A range that ends before it starts would plot nothing from any log.
+    const bool rangeValid = wholeLogCheck->isChecked() || toBox->value() <= 0.0 || toBox->value() > fromBox->value();
+    countLabel->setText(QString("%1 signal%2 across %3 message%4 - %5 figure%6 per log%7")
                             .arg(signalCount)
                             .arg(signalCount == 1 ? "" : "s")
                             .arg(messages)
                             .arg(messages == 1 ? "" : "s")
                             .arg(figureNumbers.size())
-                            .arg(figureNumbers.size() == 1 ? "" : "s"));
-    buttons->button(QDialogButtonBox::Ok)->setEnabled(!figureNumbers.isEmpty());
+                            .arg(figureNumbers.size() == 1 ? "" : "s")
+                            .arg(rangeValid ? QString() : QString(" - the time range ends before it starts")));
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(!figureNumbers.isEmpty() && rangeValid);
   };
+
+  connect(wholeLogCheck, &QCheckBox::toggled, &chooser, [&](bool whole) {
+    fromBox->setEnabled(!whole);
+    toBox->setEnabled(!whole);
+    updateCount();
+  });
+  connect(fromBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged), &chooser, [&]() { updateCount(); });
+  connect(toBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged), &chooser, [&]() { updateCount(); });
 
   // Ticking a message ticks its signals; ticking signals drives the
   // message's own box back to checked/part-checked/clear. The guard stops
@@ -2877,6 +2921,11 @@ void ULogViewerWindow::onExportFolderPlotsClicked()
   }
 
   logbatch::Options options;
+  if (!wholeLogCheck->isChecked())
+  {
+    options.fromSec = fromBox->value();
+    options.toSec = toBox->value();
+  }
   for (auto it = byFigure.constBegin(); it != byFigure.constEnd(); ++it)
   {
     logbatch::Figure figure;

@@ -55,6 +55,12 @@ struct Options
   // The figures to draw, in the order they should appear. A log that
   // carries none of a figure's signals simply does not get that figure.
   QVector<Figure> figures;
+  // The part of each log to plot, in seconds from that log's own start -
+  // the clock the figures' X axis shows. Applied to every log in the
+  // folder alike. `toSec` of 0 (or anything not past `fromSec`) means "to
+  // the end of the log", so the defaults plot the whole of it.
+  double fromSec = 0.0;
+  double toSec = 0.0;
   // Figures stacked on one landscape page.
   int figuresPerPage = 2;
   // Longest series drawn at full resolution. Anything above this is

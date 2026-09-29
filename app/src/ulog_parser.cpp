@@ -523,7 +523,12 @@ bool ULogParser::readFileHeader(DataStream& ds)
     return false;
   }
   static const uint8_t magic[7] = { 'U', 'L', 'o', 'g', 0x01, 0x12, 0x35 };
-  return memcmp(magic, header.magic, sizeof(magic)) == 0;
+  if (memcmp(magic, header.magic, sizeof(magic)) != 0)
+  {
+    return false;
+  }
+  _headerTimestamp = header.timestamp;
+  return true;
 }
 
 bool ULogParser::readFileDefinitions(DataStream& ds)
