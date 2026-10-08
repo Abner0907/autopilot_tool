@@ -12,7 +12,8 @@ class QCheckBox;
 class QTableWidget;
 
 // Hidden "Advanced" tool window: send an arbitrary PARAM_SET and watch the
-// PARAM_VALUE the vehicle answers with.
+// PARAM_VALUE the vehicle answers with, or - on its "Send message" tab
+// (MavlinkSendPanel) - send any common-dialect message, field by field.
 //
 // Deliberately not reachable from the toolbar - it writes whatever
 // parameter name the operator types, with no metadata check and no enum

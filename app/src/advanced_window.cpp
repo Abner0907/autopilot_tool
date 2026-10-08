@@ -1,5 +1,6 @@
 #include "advanced_window.h"
 
+#include "mavlink_send_panel.h"
 #include "screen_scaling.h"
 
 #include <QCheckBox>
@@ -11,6 +12,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QTabWidget>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
@@ -61,9 +63,14 @@ AdvancedWindow::AdvancedWindow(MavlinkReceiver* receiver, QWidget* parent) : QWi
   setWindowFlag(Qt::Window);
   // Desktop size, clamped to the screen if it does not fit (and kept
   // as-is if the screen cannot be measured) - see screen_scaling.h.
-  ScreenScaling::applyPreferredSize(this, 760, 560);
+  ScreenScaling::applyPreferredSize(this, 800, 640);
 
-  auto* layout = new QVBoxLayout(this);
+  auto* outerLayout = new QVBoxLayout(this);
+  auto* tabs = new QTabWidget(this);
+  outerLayout->addWidget(tabs);
+
+  auto* paramPage = new QWidget(tabs);
+  auto* layout = new QVBoxLayout(paramPage);
 
   auto* warning = new QLabel("Sends PARAM_SET with whatever name, type and value you enter - no metadata check, no "
                              "range check. A wrong type is not a display problem: the vehicle decodes the value "
@@ -138,6 +145,9 @@ AdvancedWindow::AdvancedWindow(MavlinkReceiver* receiver, QWidget* parent) : QWi
   _table->setSelectionBehavior(QAbstractItemView::SelectRows);
   _table->verticalHeader()->setVisible(false);
   layout->addWidget(_table, /*stretch=*/1);
+
+  tabs->addTab(paramPage, "Parameter");
+  tabs->addTab(new MavlinkSendPanel(_receiver, tabs), "Send message");
 
   connect(_receiver, &MavlinkReceiver::paramValueReceived, this, &AdvancedWindow::onParamValueReceived);
   connect(_receiver, &MavlinkReceiver::vehicleDiscovered, this, &AdvancedWindow::onVehicleDiscovered);

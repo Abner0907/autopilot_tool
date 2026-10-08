@@ -188,6 +188,8 @@ set(AUTOPILOT_TOOLS_SOURCES
     app/src/esc_file_transfer_panel.h
     app/src/advanced_window.cpp
     app/src/advanced_window.h
+    app/src/mavlink_send_panel.cpp
+    app/src/mavlink_send_panel.h
     app/src/vehicle_ui_window.cpp
     app/src/vehicle_ui_window.h
     app/src/joystick.cpp
