@@ -2068,7 +2068,13 @@ void ULogViewerWindow::populateInfo()
 //    entered.
 bool ULogViewerWindow::eventFilter(QObject* watched, QEvent* event)
 {
-  if (watched == _fileLabel && event->type() == QEvent::MouseButtonRelease)
+  // Counted on the press, not the release: the window's contents sit in a
+  // QGraphicsProxyWidget (ScreenScaling::fitContentToWindow), and a QLabel
+  // ignores presses, so the scene never grabs the mouse for it and the
+  // release never reaches the label. A quick second click arrives as a
+  // double-click instead of a press.
+  if (watched == _fileLabel &&
+      (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick))
   {
     const auto* mouseEvent = static_cast<QMouseEvent*>(event);
     if (mouseEvent->button() == Qt::LeftButton && _parser && _tabs->indexOf(_paramTab) < 0)

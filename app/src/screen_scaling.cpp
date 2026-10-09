@@ -71,6 +71,57 @@ QSize contentNaturalSize(QWidget* content, const QSize& designSize)
   return natural.expandedTo(designSize).expandedTo(QSize(kMinContentEdge, kMinContentEdge));
 }
 
+// Keeps dialogs out of the scene. A window whose parent sits inside a
+// QGraphicsProxyWidget is embedded into that proxy's scene by Qt as it is
+// parented - which for a dialog means its contents are painted inside the
+// fitted window while its own native window opens empty and black (a
+// QColorDialog::getColor(..., this) from a plot, a QMessageBox from a
+// panel). Popups (combo lists, menus) are deliberately left alone: embedded
+// they follow the scale transform, and that is where they belong.
+//
+// The flag has to be on the window before Qt decides to embed it, which
+// happens inside QWidget's constructor - too early for the caller to set
+// it, so it is set from ChildAdded, the one notification sent in between.
+// Dialogs still centre over the right window: mapToGlobal() maps through
+// the proxy and the view.
+class DialogProxyBypass : public QObject
+{
+public:
+  static void install()
+  {
+    static DialogProxyBypass* instance = nullptr;
+    if (!instance)
+    {
+      instance = new DialogProxyBypass(qApp);
+      qApp->installEventFilter(instance);
+    }
+  }
+
+protected:
+  bool eventFilter(QObject* watched, QEvent* event) override
+  {
+    if (event->type() == QEvent::ChildAdded && watched->isWidgetType())
+    {
+      QObject* child = static_cast<QChildEvent*>(event)->child();
+      if (child->isWidgetType() && static_cast<QWidget*>(watched)->window()->graphicsProxyWidget())
+      {
+        auto* widget = static_cast<QWidget*>(child);
+        const Qt::WindowType type = widget->windowType();
+        if (type == Qt::Dialog || type == Qt::Window)
+        {
+          // overrideWindowFlags(), not setWindowFlags(): the widget is still
+          // being constructed, and setWindowFlags() would re-parent it.
+          widget->overrideWindowFlags(widget->windowFlags() | Qt::BypassGraphicsProxyWidget);
+        }
+      }
+    }
+    return QObject::eventFilter(watched, event);
+  }
+
+private:
+  using QObject::QObject;
+};
+
 // Hosts the desktop layout at its natural (desktop) logical size and draws
 // it through a uniform scale transform, so a phone screen shows the same UI
 // the desktop does, just smaller - every font, box and gap shrunk by the
@@ -112,6 +163,7 @@ public:
     // addWidget() requires an unparented widget; both installers hand over
     // ownership of `content` before constructing this view.
     _proxy = scene->addWidget(content);
+    DialogProxyBypass::install();
 
     // Content laid out once at startup is not content laid out forever: a
     // vehicle connecting fills in real values where placeholders ("--")
