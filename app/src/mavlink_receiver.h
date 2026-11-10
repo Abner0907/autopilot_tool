@@ -272,10 +272,21 @@ public:
   quint8 targetSystem() const { return _targetSystem; }
   quint8 targetComponent() const { return _targetComponent; }
 
-  // MANUAL_CONTROL: stick positions as the vehicle's own RC would give
-  // them. x is pitch, y roll, z throttle and r yaw, each -1000..1000
-  // (throttle usually 0..1000), matching what QGC's Joystick sends.
-  void sendManualControl(int x, int y, int z, int r, quint16 buttons);
+  // MANUAL_CONTROL from a joystick, as QGC's
+  // Vehicle::sendJoystickDataThreadSafe sends it: roll/pitch/yaw -1..1,
+  // thrust 0..1 (or -1..1 for negative thrust), scaled to the wire's
+  // -1000..1000. `extensions` are the optional fields in wire order - s
+  // (pitch extension), t (roll extension), aux1-6 - and NaN leaves one out.
+  void sendJoystickData(float roll, float pitch, float yaw, float thrust, quint16 buttons, quint16 buttons2,
+                        const std::array<float, 8>& extensions);
+
+  // RC_CHANNELS_OVERRIDE for a joystick's additional axes on channels
+  // 5-10, as QGC's Vehicle::sendJoystickAuxRcOverrideThreadSafe sends it.
+  // Channels 1-4 are left alone. Once there is nothing left to override
+  // (or `useRcOverride` is off) one release is sent, handing the channels
+  // back to the vehicle's own RC, and nothing more until it is used again.
+  void sendJoystickAuxRcOverride(const std::array<quint16, 6>& pwm, const std::array<bool, 6>& enabled,
+                                 bool useRcOverride);
 
   // Custom firmware version ("major.minor.patch") from AUTOPILOT_VERSION's
   // flight_custom_version[2]/[1]/[0] - matching
@@ -506,6 +517,9 @@ private:
   bool _hasHomePosition = false;
 
   bool _armed = false;
+  // Whether sendJoystickAuxRcOverride() has channels overridden that still
+  // need releasing.
+  bool _joystickAuxRcOverrideActive = false;
   quint8 _baseMode = 0;
   quint32 _customMode = 0;
   quint8 _autopilotType = 0;

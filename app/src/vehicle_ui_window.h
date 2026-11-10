@@ -31,9 +31,9 @@ class AdvancedWindow;
 //   attitude   the artificial horizon, from ATTITUDE
 //   telemetry  altitude, speed, heading, armed state and flight mode
 //   commands   arm/disarm and the PX4 flight modes
-//   joystick   an attached gamepad, streamed to the vehicle as
-//              MANUAL_CONTROL (see joystick.h, which follows QGC's
-//              src/Joystick)
+//   joystick   an attached gamepad, calibrated and set up as QGC does it
+//              and streamed to the vehicle as MANUAL_CONTROL (see
+//              joystick.h)
 //
 // It is deliberately behind the same gesture that unlocks the Advanced
 // window: this is the only window in the app that can put a vehicle in the
@@ -48,9 +48,11 @@ private slots:
   void onPositionUpdated();
   void onAttitudeUpdated();
   void onVehicleStateChanged();
-  void onRefreshJoysticks();
-  void onJoystickSelected(int index);
-  void onJoystickAxes();
+  void refreshJoystickPanel();
+  void onJoystickAxisValues(float roll, float pitch, float yaw, float throttle);
+  void onJoystickOutput(const Joystick::Output& output);
+  void onJoystickEnabledChanged(bool enabled);
+  void onJoystickFlightMode(const QString& mode);
   void onArmClicked();
   // Opens the raw PARAM_SET window as a sub-window of this one.
   void onAdvancedClicked();
@@ -121,19 +123,16 @@ private:
   // collected survives closing and reopening it.
   AdvancedWindow* _advancedWindow = nullptr;
 
-  QComboBox* _joystickCombo;
-  QPushButton* _joystickRefreshButton;
   QCheckBox* _joystickEnableCheck;
   QLabel* _joystickStatusLabel;
-  QDoubleSpinBox* _deadbandSpin;
-  QDoubleSpinBox* _expoSpin;
-  // One row per stick, in Joystick::Axis order: source axis, inversion,
-  // and what is currently being read from it.
-  QComboBox* _axisCombos[Joystick::AxisCount];
-  QCheckBox* _axisInverts[Joystick::AxisCount];
-  QProgressBar* _axisBars[Joystick::AxisCount];
-  // Fills the mapping combos with the open device's axes.
-  void populateAxisCombos();
+  QPushButton* _joystickSetupButton;
+  // What each stick sends, in Joystick::AxisFunction order (roll, pitch,
+  // yaw, throttle), on the wire's -1000..1000 scale.
+  static constexpr int kStickCount = Joystick::ThrottleFunction + 1;
+  QProgressBar* _axisBars[kStickCount];
+  // Calibration, buttons and settings - QGC's joystick setup page. Created
+  // on first use.
+  JoystickConfigWindow* _joystickWindow = nullptr;
 
   // The flight path so far, appended to as positions arrive so the map has
   // something to draw behind the vehicle.

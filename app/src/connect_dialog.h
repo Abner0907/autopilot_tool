@@ -26,6 +26,12 @@ private slots:
   void refreshSerialPorts();
 
 private:
+  // The last connection that opened is remembered, so the dialog comes back
+  // with it filled in rather than with the defaults - after a disconnect,
+  // and on the next start.
+  void loadSettings();
+  void saveSettings() const;
+
   QComboBox* _typeCombo;
   QStackedWidget* _stack;
 

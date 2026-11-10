@@ -1,5 +1,6 @@
 #include "mavlink_receiver.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -1190,27 +1191,76 @@ void MavlinkReceiver::armDisarm(bool arm, bool force)
   emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
 }
 
-void MavlinkReceiver::sendManualControl(int x, int y, int z, int r, quint16 buttons)
+void MavlinkReceiver::sendJoystickData(float roll, float pitch, float yaw, float thrust, quint16 buttons,
+                                       quint16 buttons2, const std::array<float, 8>& extensions)
 {
   if (!_hasTarget)
   {
     return;
   }
 
-  // MANUAL_CONTROL, as QGC's Joystick sends it: pitch/roll/yaw are
-  // -1000..1000 and throttle 0..1000 (or -1000..1000 where the vehicle
-  // accepts it). The axes have already been scaled by the caller.
-  const auto clamp = [](int v) { return static_cast<int16_t>(std::max(-1000, std::min(1000, v))); };
+  const auto scale = [](float v) {
+    return static_cast<int16_t>(std::max(-1000.0f, std::min(1000.0f, v * 1000.0f)));
+  };
+  // Each extension that is present sets its bit in enabled_extensions;
+  // the vehicle ignores the fields whose bit is clear.
+  uint8_t enabledExtensions = 0;
+  int16_t ext[8] = {};
+  for (size_t i = 0; i < extensions.size(); ++i)
+  {
+    if (!std::isnan(extensions[i]))
+    {
+      ext[i] = scale(extensions[i]);
+      enabledExtensions |= static_cast<uint8_t>(1u << i);
+    }
+  }
+
+  // MANUAL_CONTROL's x is pitch, y roll, z thrust and r yaw.
   mavlink_message_t msg;
-  // The extension fields (buttons2, the s/t sticks and aux1-6) are not
-  // used: enabled_extensions = 0 tells the vehicle to ignore them.
-  mavlink_msg_manual_control_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, clamp(x), clamp(y), clamp(z),
-                                  clamp(r), buttons, /*buttons2=*/0, /*enabled_extensions=*/0, /*s=*/0, /*t=*/0,
-                                  /*aux1=*/0, /*aux2=*/0, /*aux3=*/0, /*aux4=*/0, /*aux5=*/0, /*aux6=*/0);
+  mavlink_msg_manual_control_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, scale(pitch), scale(roll),
+                                  scale(thrust), scale(yaw), buttons, buttons2, enabledExtensions, ext[0], ext[1],
+                                  ext[2], ext[3], ext[4], ext[5], ext[6], ext[7]);
 
   uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
   const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
   emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
+}
+
+void MavlinkReceiver::sendJoystickAuxRcOverride(const std::array<quint16, 6>& pwm, const std::array<bool, 6>& enabled,
+                                                bool useRcOverride)
+{
+  if (!_hasTarget)
+  {
+    return;
+  }
+
+  const bool anyEnabled = std::find(enabled.begin(), enabled.end(), true) != enabled.end();
+  const bool release = !useRcOverride || !anyEnabled;
+  if (release && !_joystickAuxRcOverrideActive)
+  {
+    return;
+  }
+
+  // UINT16_MAX leaves a channel alone. Releasing is 0 on channels 1-8 and
+  // UINT16_MAX-1 on the extension channels 9-18.
+  constexpr uint16_t kIgnore = UINT16_MAX;
+  constexpr uint16_t kRelease = 0;
+  constexpr uint16_t kReleaseExtension = UINT16_MAX - 1;
+  uint16_t channel[6];
+  for (int i = 0; i < 6; ++i)
+  {
+    const uint16_t released = (i < 4) ? kRelease : kReleaseExtension;
+    channel[i] = (!release && enabled[i]) ? pwm[i] : released;
+  }
+
+  mavlink_message_t msg;
+  mavlink_msg_rc_channels_override_pack(kOwnSystemId, kOwnComponentId, &msg, _targetSystem, _targetComponent,
+                                        kIgnore, kIgnore, kIgnore, kIgnore, channel[0], channel[1], channel[2],
+                                        channel[3], channel[4], channel[5], 0, 0, 0, 0, 0, 0, 0, 0);
+  uint8_t buffer[MAVLINK_MAX_PACKET_LEN];
+  const uint16_t length = mavlink_msg_to_send_buffer(buffer, &msg);
+  emit bytesToSend(QByteArray(reinterpret_cast<const char*>(buffer), length));
+  _joystickAuxRcOverrideActive = !release;
 }
 
 void MavlinkReceiver::eraseAllLogs()

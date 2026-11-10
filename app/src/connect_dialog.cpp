@@ -8,6 +8,7 @@
 #include <QPushButton>
 #include <QHostInfo>
 #include <QSerialPortInfo>
+#include <QSettings>
 #include <QIntValidator>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -136,11 +137,63 @@ ConnectDialog::ConnectDialog(QWidget* parent) : QDialog(parent)
   mainLayout->addWidget(buttons);
 
   refreshSerialPorts();
+  // After the port list, so a remembered port that is plugged in is picked
+  // from it, and one that is not is still shown as typed.
+  loadSettings();
 
   // The dialog is laid out at desktop metrics like every other window, so on
   // a phone it needs the same treatment: scaled onto the screen rather than
   // opened wider than it. 480x460 is roughly what the form asks for.
   ScreenScaling::applyPreferredSize(this, 480, 460);
+}
+
+void ConnectDialog::loadSettings()
+{
+  QSettings settings("autopilot_tools", "autopilot_tools");
+  settings.beginGroup("Connection");
+  // Each field keeps its default when nothing was stored for it.
+  const int type = settings.value("type", _typeCombo->currentIndex()).toInt();
+  if (type >= 0 && type < _typeCombo->count())
+  {
+    _typeCombo->setCurrentIndex(type);
+  }
+
+  _portCombo->setCurrentText(settings.value("serialPort", _portCombo->currentText()).toString());
+  _baudCombo->setCurrentText(settings.value("serialBaud", _baudCombo->currentText()).toString());
+
+  _udpLocalAddressEdit->setText(settings.value("udpLocalAddress", _udpLocalAddressEdit->text()).toString());
+  _udpLocalPortSpin->setValue(settings.value("udpLocalPort", _udpLocalPortSpin->value()).toInt());
+  _udpAddressEdit->setText(settings.value("udpTargetAddress", _udpAddressEdit->text()).toString());
+  _udpPortSpin->setValue(settings.value("udpTargetPort", _udpPortSpin->value()).toInt());
+
+  _tcpLocalAddressEdit->setText(settings.value("tcpLocalAddress", _tcpLocalAddressEdit->text()).toString());
+  _tcpLocalPortSpin->setValue(settings.value("tcpLocalPort", _tcpLocalPortSpin->value()).toInt());
+  _tcpAddressEdit->setText(settings.value("tcpTargetAddress", _tcpAddressEdit->text()).toString());
+  _tcpPortSpin->setValue(settings.value("tcpTargetPort", _tcpPortSpin->value()).toInt());
+  settings.endGroup();
+}
+
+void ConnectDialog::saveSettings() const
+{
+  // Every page, not just the one used: switching type later should still
+  // find the other pages as they were last left.
+  QSettings settings("autopilot_tools", "autopilot_tools");
+  settings.beginGroup("Connection");
+  settings.setValue("type", _typeCombo->currentIndex());
+
+  settings.setValue("serialPort", _portCombo->currentText().trimmed());
+  settings.setValue("serialBaud", _baudCombo->currentText().trimmed());
+
+  settings.setValue("udpLocalAddress", _udpLocalAddressEdit->text().trimmed());
+  settings.setValue("udpLocalPort", _udpLocalPortSpin->value());
+  settings.setValue("udpTargetAddress", _udpAddressEdit->text().trimmed());
+  settings.setValue("udpTargetPort", _udpPortSpin->value());
+
+  settings.setValue("tcpLocalAddress", _tcpLocalAddressEdit->text().trimmed());
+  settings.setValue("tcpLocalPort", _tcpLocalPortSpin->value());
+  settings.setValue("tcpTargetAddress", _tcpAddressEdit->text().trimmed());
+  settings.setValue("tcpTargetPort", _tcpPortSpin->value());
+  settings.endGroup();
 }
 
 void ConnectDialog::refreshSerialPorts()
@@ -261,6 +314,8 @@ void ConnectDialog::onConnectClicked()
     return;
   }
 
+  // Only a connection that actually opened is worth coming back to.
+  saveSettings();
   _link = std::move(link);
   accept();
 }

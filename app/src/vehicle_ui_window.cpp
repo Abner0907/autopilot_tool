@@ -312,90 +312,75 @@ VehicleUiWindow::VehicleUiWindow(MavlinkReceiver* receiver, QWidget* parent)
   auto* joystickBox = new QGroupBox("Joystick", this);
   auto* joystickLayout = new QVBoxLayout(joystickBox);
 
-  auto* deviceRow = new QHBoxLayout;
-  _joystickCombo = new QComboBox(joystickBox);
-  deviceRow->addWidget(_joystickCombo, /*stretch=*/1);
-  _joystickRefreshButton = new QPushButton("Rescan", joystickBox);
-  connect(_joystickRefreshButton, &QPushButton::clicked, this, &VehicleUiWindow::onRefreshJoysticks);
-  deviceRow->addWidget(_joystickRefreshButton);
-  joystickLayout->addLayout(deviceRow);
-
+  // Which device, whether it is calibrated, and the switch that sends it.
+  // Everything else - calibration, button actions, throttle mode, expo -
+  // is on the setup page, as in QGC.
   _joystickStatusLabel = new QLabel(joystickBox);
   _joystickStatusLabel->setWordWrap(true);
   joystickLayout->addWidget(_joystickStatusLabel);
 
-  // One row per stick: which hardware axis drives it, whether that axis is
-  // reversed, and what the vehicle would be sent right now. The defaults
-  // are the mode-2 gamepad layout; a stick that is wired differently is
-  // remapped here rather than in code.
+  auto* joystickRow = new QHBoxLayout;
+  _joystickEnableCheck = new QCheckBox("Send sticks to the vehicle", joystickBox);
+  connect(_joystickEnableCheck, &QCheckBox::clicked, _joystick, &Joystick::setEnabled);
+  joystickRow->addWidget(_joystickEnableCheck, /*stretch=*/1);
+  _joystickSetupButton = new QPushButton("Joystick setup...", joystickBox);
+  _joystickSetupButton->setToolTip("Calibration, button actions and settings.");
+  connect(_joystickSetupButton, &QPushButton::clicked, this, [this]() {
+    if (!_joystickWindow)
+    {
+      _joystickWindow = new JoystickConfigWindow(_joystick, this);
+      _joystickWindow->setVehicleArmed(_receiver->armed());
+    }
+    _joystickWindow->show();
+    _joystickWindow->raise();
+    _joystickWindow->activateWindow();
+  });
+  joystickRow->addWidget(_joystickSetupButton);
+  joystickLayout->addLayout(joystickRow);
+
+  // What the vehicle is being sent, or would be: -1000..1000 is what goes
+  // on the wire, so the bar shows the number the vehicle will see.
   auto* axisGrid = new QGridLayout;
-  static const char* kAxisNames[Joystick::AxisCount] = { "Roll", "Pitch", "Yaw", "Throttle" };
-  for (int i = 0; i < Joystick::AxisCount; ++i)
+  static const char* kStickNames[kStickCount] = { "Roll", "Pitch", "Yaw", "Throttle" };
+  for (int i = 0; i < kStickCount; ++i)
   {
-    const auto axis = static_cast<Joystick::Axis>(i);
-    axisGrid->addWidget(new QLabel(kAxisNames[i], joystickBox), i, 0);
-
-    _axisCombos[i] = new QComboBox(joystickBox);
-    _axisCombos[i]->setToolTip("Which of the joystick's own axes drives this stick.");
-    connect(_axisCombos[i], QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, axis](int index) {
-      _joystick->setMapping(axis, _axisCombos[axis]->itemData(index).toInt(), _axisInverts[axis]->isChecked());
-    });
-    axisGrid->addWidget(_axisCombos[i], i, 1);
-
-    _axisInverts[i] = new QCheckBox("Inv", joystickBox);
-    connect(_axisInverts[i], &QCheckBox::toggled, this, [this, axis](bool inverted) {
-      _joystick->setMapping(axis, _joystick->mapping(axis).hardwareAxis, inverted);
-    });
-    axisGrid->addWidget(_axisInverts[i], i, 2);
-
+    axisGrid->addWidget(new QLabel(kStickNames[i], joystickBox), i, 0);
     _axisBars[i] = new QProgressBar(joystickBox);
-    // One scale for every stick: -1000..1000 is what goes on the wire, so
-    // the bar shows the number the vehicle will actually see.
     _axisBars[i]->setRange(-1000, 1000);
     _axisBars[i]->setValue(0);
     _axisBars[i]->setFormat("%v");
-    axisGrid->addWidget(_axisBars[i], i, 3);
+    axisGrid->addWidget(_axisBars[i], i, 1);
   }
-  axisGrid->setColumnStretch(3, 1);
+  axisGrid->setColumnStretch(1, 1);
   joystickLayout->addLayout(axisGrid);
-
-  auto* tuningForm = new QFormLayout;
-  _deadbandSpin = new QDoubleSpinBox(joystickBox);
-  _deadbandSpin->setRange(0.0, 0.5);
-  _deadbandSpin->setSingleStep(0.01);
-  _deadbandSpin->setValue(_joystick->deadband());
-  connect(_deadbandSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double v) { _joystick->setDeadband(v); });
-  tuningForm->addRow("Deadband:", _deadbandSpin);
-
-  _expoSpin = new QDoubleSpinBox(joystickBox);
-  _expoSpin->setRange(0.0, 1.0);
-  _expoSpin->setSingleStep(0.05);
-  _expoSpin->setValue(_joystick->expo());
-  connect(_expoSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-          [this](double v) { _joystick->setExpo(v); });
-  tuningForm->addRow("Expo:", _expoSpin);
-  joystickLayout->addLayout(tuningForm);
-
-  _joystickEnableCheck = new QCheckBox("Send sticks to the vehicle", joystickBox);
-  _joystickEnableCheck->setToolTip("Streams the joystick as MANUAL_CONTROL at 25 Hz.\n"
-                                   "The vehicle only obeys it in a mode that accepts manual input,\n"
-                                   "and PX4 needs COM_RC_IN_MODE set to accept a joystick.");
-  joystickLayout->addWidget(_joystickEnableCheck);
   side->addWidget(joystickBox);
 
   side->addStretch();
   middle->addLayout(side);
   outer->addLayout(middle, /*stretch=*/1);
 
-  connect(_joystickCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-          &VehicleUiWindow::onJoystickSelected);
-  connect(_joystick, &Joystick::axesChanged, this, &VehicleUiWindow::onJoystickAxes);
-  connect(_joystick, &Joystick::deviceLost, this, [this]() {
-    _joystickEnableCheck->setChecked(false);
-    _joystickStatusLabel->setText("The joystick was unplugged.");
-    onRefreshJoysticks();
+  connect(_joystick, &Joystick::activeJoystickChanged, this, &VehicleUiWindow::refreshJoystickPanel);
+  connect(_joystick, &Joystick::settingsChanged, this, &VehicleUiWindow::refreshJoystickPanel);
+  connect(_joystick, &Joystick::enabledChanged, this, &VehicleUiWindow::onJoystickEnabledChanged);
+  connect(_joystick, &Joystick::axisValues, this, &VehicleUiWindow::onJoystickAxisValues);
+  connect(_joystick, &Joystick::output, this, &VehicleUiWindow::onJoystickOutput);
+  // Button actions. Arm and disarm go straight out, without the dialog the
+  // Arm button shows: the button was given that job on purpose, as in QGC.
+  connect(_joystick, &Joystick::armRequested, this, [this](bool arm) {
+    _receiver->armDisarm(arm);
+    setStatus(arm ? "Joystick: arm command sent." : "Joystick: disarm command sent.");
   });
+  connect(_joystick, &Joystick::toggleArmRequested, this, [this]() {
+    const bool arm = !_receiver->armed();
+    _receiver->armDisarm(arm);
+    setStatus(arm ? "Joystick: arm command sent." : "Joystick: disarm command sent.");
+  });
+  connect(_joystick, &Joystick::emergencyStopRequested, this, [this]() {
+    // QGC's Vehicle::emergencyStop(): a forced disarm, motors stop now.
+    _receiver->armDisarm(false, /*force=*/true);
+    setStatus("Joystick: emergency stop sent.", "#ff5252");
+  });
+  connect(_joystick, &Joystick::flightModeRequested, this, &VehicleUiWindow::onJoystickFlightMode);
 
   connect(_receiver, &MavlinkReceiver::globalPositionUpdated, this, &VehicleUiWindow::onPositionUpdated);
   connect(_receiver, &MavlinkReceiver::attitudeUpdated, this, &VehicleUiWindow::onAttitudeUpdated);
@@ -442,7 +427,7 @@ VehicleUiWindow::VehicleUiWindow(MavlinkReceiver* receiver, QWidget* parent)
 
   populateModes();
   refreshMissionView();
-  onRefreshJoysticks();
+  refreshJoystickPanel();
   updateControlEnabled();
 
   // As the main window: content laid out at its natural size and scaled to
@@ -551,6 +536,14 @@ void VehicleUiWindow::populateModes()
       _modeCombo->addItem(mode.name, px4CustomMode(mode));
     }
   }
+
+  // The same modes are what joystick buttons can switch to.
+  QStringList modeNames;
+  for (int i = 0; i < _modeCombo->count(); ++i)
+  {
+    modeNames.append(_modeCombo->itemText(i));
+  }
+  _joystick->setFlightModes(modeNames);
 }
 
 void VehicleUiWindow::onTick()
@@ -619,7 +612,19 @@ void VehicleUiWindow::updateControlEnabled()
   _setModeButton->setEnabled(haveVehicle);
   _armButton->setEnabled(haveVehicle && !_receiver->armed());
   _disarmButton->setEnabled(haveVehicle && _receiver->armed());
-  _joystickEnableCheck->setEnabled(haveVehicle && _joystick->isOpen());
+  _joystick->setVehicleAvailable(haveVehicle);
+  // Rovers, boats and subs take reverse on the throttle, as QGC's firmware
+  // plugins say: PX4 for rovers and subs, ArduPilot for all three.
+  const quint8 type = _receiver->vehicleType();
+  const bool apm = _receiver->autopilotType() == MAV_AUTOPILOT_ARDUPILOTMEGA;
+  _joystick->setVehicleSupportsNegativeThrust(
+      haveVehicle && (type == MAV_TYPE_GROUND_ROVER || type == MAV_TYPE_SUBMARINE ||
+                      (apm && type == MAV_TYPE_SURFACE_BOAT)));
+  if (_joystickWindow)
+  {
+    _joystickWindow->setVehicleArmed(haveVehicle && _receiver->armed());
+  }
+  refreshJoystickPanel();
 
   if (!haveVehicle)
   {
@@ -774,110 +779,86 @@ void VehicleUiWindow::onCommandAck(quint16 command, quint8 result)
   setStatus(QString("%1 %2").arg(what, reason), "#ff5252");
 }
 
-void VehicleUiWindow::onRefreshJoysticks()
+void VehicleUiWindow::refreshJoystickPanel()
 {
-  const QSignalBlocker blocker(_joystickCombo);
-  _joystickCombo->clear();
-
-  if (!Joystick::available())
-  {
-    _joystickCombo->setEnabled(false);
-    _joystickRefreshButton->setEnabled(false);
-    _joystickStatusLabel->setText("This build has no joystick support: it was compiled without SDL2.");
-    _joystickEnableCheck->setEnabled(false);
-    return;
-  }
-
-  const QStringList devices = _joystick->devices();
-  _joystickCombo->addItem("(none)", -1);
-  for (int i = 0; i < devices.size(); ++i)
-  {
-    _joystickCombo->addItem(devices[i], i);
-  }
-  if (!devices.isEmpty())
-  {
-    _joystickStatusLabel->setText(QString("%1 joystick(s) found.").arg(devices.size()));
-  }
-  else
+  QString status;
+  if (!Joystick::available() || (!_joystick->isOpen() && !_joystick->errorString().isEmpty()))
   {
     // SDL's own words when it has any, rather than a blanket "not found":
     // on a fresh machine the reason is usually a permission or a driver,
     // and that is worth reading.
-    _joystickStatusLabel->setText(_joystick->errorString().isEmpty()
-                                      ? "No joystick found. Plug one in and press Rescan."
-                                      : _joystick->errorString());
+    status = _joystick->errorString();
   }
-  updateControlEnabled();
+  else if (!_joystick->isOpen())
+  {
+    status = "No joystick or gamepad detected. Plug one in - it is picked up by itself.";
+  }
+  else
+  {
+    status = QString("%1 - %2").arg(_joystick->name(),
+                                    _joystick->calibrated() ? "calibrated" : "requires calibration (Joystick setup)");
+  }
+  _joystickStatusLabel->setText(status);
+  _joystickSetupButton->setEnabled(Joystick::available());
+
+  const QSignalBlocker blocker(_joystickEnableCheck);
+  _joystickEnableCheck->setChecked(_joystick->isEnabled());
+  _joystickEnableCheck->setEnabled(_joystick->isEnabled() || _joystick->canEnable());
+  if (!_joystick->isOpen() || !_joystick->calibrated())
+  {
+    _joystickEnableCheck->setToolTip("Calibrate the joystick first (Joystick setup).");
+    for (QProgressBar* bar : _axisBars)
+    {
+      bar->setValue(0);
+    }
+  }
+  else
+  {
+    _joystickEnableCheck->setToolTip("Streams the joystick as MANUAL_CONTROL.\n"
+                                     "The vehicle only obeys it in a mode that accepts manual input,\n"
+                                     "and PX4 needs COM_RC_IN_MODE set to accept a joystick.");
+  }
 }
 
-void VehicleUiWindow::onJoystickSelected(int index)
+void VehicleUiWindow::onJoystickAxisValues(float roll, float pitch, float yaw, float throttle)
 {
-  _joystickEnableCheck->setChecked(false);
-  const int deviceIndex = _joystickCombo->itemData(index).toInt();
-  if (deviceIndex < 0)
+  const float values[kStickCount] = { roll, pitch, yaw, throttle };
+  for (int i = 0; i < kStickCount; ++i)
   {
-    _joystick->close();
-    _joystickStatusLabel->setText("No joystick selected.");
-    updateControlEnabled();
+    _axisBars[i]->setValue(static_cast<int>(std::lround(values[i] * 1000.0f)));
+  }
+}
+
+void VehicleUiWindow::onJoystickOutput(const Joystick::Output& output)
+{
+  if (!_receiver->hasVehicle())
+  {
     return;
   }
+  _receiver->sendJoystickData(output.roll, output.pitch, output.yaw, output.throttle, output.buttons,
+                              output.buttons2, output.extensions);
+  _receiver->sendJoystickAuxRcOverride(output.rcOverridePwm, output.rcOverrideEnabled, output.rcOverride);
+}
 
-  if (!_joystick->open(deviceIndex))
+void VehicleUiWindow::onJoystickEnabledChanged(bool enabled)
+{
+  if (!enabled)
   {
-    _joystickStatusLabel->setText("Could not open that joystick.");
-    updateControlEnabled();
+    // Hand any aux channels back to the vehicle's own RC now, rather than
+    // leaving them held at their last value until the override times out.
+    _receiver->sendJoystickAuxRcOverride({}, {}, /*useRcOverride=*/false);
+  }
+  refreshJoystickPanel();
+}
+
+void VehicleUiWindow::onJoystickFlightMode(const QString& mode)
+{
+  const int index = _modeCombo->findText(mode);
+  if (index < 0 || !_receiver->hasVehicle())
+  {
     return;
   }
-  _joystickStatusLabel->setText(QString("%1 - %2 axes, %3 buttons")
-                                    .arg(_joystick->deviceName())
-                                    .arg(_joystick->axisCount())
-                                    .arg(_joystick->buttonCount()));
-  populateAxisCombos();
-  updateControlEnabled();
-}
-
-void VehicleUiWindow::populateAxisCombos()
-{
-  for (int i = 0; i < Joystick::AxisCount; ++i)
-  {
-    const auto axis = static_cast<Joystick::Axis>(i);
-    const Joystick::AxisMapping mapping = _joystick->mapping(axis);
-
-    const QSignalBlocker comboBlocker(_axisCombos[i]);
-    const QSignalBlocker invertBlocker(_axisInverts[i]);
-    _axisCombos[i]->clear();
-    _axisCombos[i]->addItem("(none)", -1);
-    for (int hardwareAxis = 0; hardwareAxis < _joystick->axisCount(); ++hardwareAxis)
-    {
-      _axisCombos[i]->addItem(QString("Axis %1").arg(hardwareAxis), hardwareAxis);
-    }
-    // A default mapping that this device does not have that many axes for
-    // falls back to unmapped rather than reading a neighbouring stick.
-    const int comboIndex = _axisCombos[i]->findData(mapping.hardwareAxis);
-    _axisCombos[i]->setCurrentIndex(comboIndex >= 0 ? comboIndex : 0);
-    if (comboIndex < 0)
-    {
-      _joystick->setMapping(axis, -1, mapping.reversed);
-    }
-    _axisInverts[i]->setChecked(mapping.reversed);
-  }
-}
-
-void VehicleUiWindow::onJoystickAxes()
-{
-  const int roll = static_cast<int>(_joystick->value(Joystick::RollAxis) * 1000.0);
-  const int pitch = static_cast<int>(_joystick->value(Joystick::PitchAxis) * 1000.0);
-  const int yaw = static_cast<int>(_joystick->value(Joystick::YawAxis) * 1000.0);
-  const int throttle = static_cast<int>(_joystick->value(Joystick::ThrottleAxis) * 1000.0);
-
-  _axisBars[Joystick::RollAxis]->setValue(roll);
-  _axisBars[Joystick::PitchAxis]->setValue(pitch);
-  _axisBars[Joystick::YawAxis]->setValue(yaw);
-  _axisBars[Joystick::ThrottleAxis]->setValue(throttle);
-
-  if (_joystickEnableCheck->isChecked() && _receiver->hasVehicle())
-  {
-    // MANUAL_CONTROL's x is pitch and y is roll; throttle is one-sided.
-    _receiver->sendManualControl(pitch, roll, throttle, yaw, _joystick->buttonBits());
-  }
+  _receiver->setFlightMode(_modeCombo->itemData(index).toUInt());
+  _pendingModeName = mode;
+  setStatus(QString("Joystick: requested mode %1").arg(mode));
 }
