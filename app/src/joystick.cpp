@@ -2184,7 +2184,7 @@ void JoystickConfigWindow::onAvailableJoysticksChanged()
     names.append(_joystick->name());
   }
   _deviceCombo->addItems(names);
-  _deviceCombo->setCurrentIndex(std::max(0, names.indexOf(_joystick->name())));
+  _deviceCombo->setCurrentIndex(std::max(0, static_cast<int>(names.indexOf(_joystick->name()))));
 }
 
 void JoystickConfigWindow::onActiveJoystickChanged()
