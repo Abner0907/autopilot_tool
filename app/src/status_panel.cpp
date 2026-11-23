@@ -9,6 +9,7 @@
 #include <QGroupBox>
 #include <QLabel>
 #include <QPainter>
+#include <QPushButton>
 #include <QTimer>
 #include <QHBoxLayout>
 
@@ -135,6 +136,20 @@ StatusPanel::StatusPanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget(p
 
     _groupStdLabels[group] = new QLabel("", sensorBox);
     layout->addWidget(_groupStdLabels[group], row, 3);
+
+    if (group == MavlinkReceiver::DistanceSensor)
+    {
+      auto* distanceOnButton = new QPushButton("Distance ON", sensorBox);
+      distanceOnButton->setEnabled(_receiver->hasVehicle());
+      layout->addWidget(distanceOnButton, row, 4);
+      connect(distanceOnButton, &QPushButton::clicked, this, [this]() {
+        _receiver->sendConsoleCommand("siman_sky test\n");
+      });
+      connect(_receiver, &MavlinkReceiver::vehicleDiscovered, distanceOnButton, [distanceOnButton]() {
+        distanceOnButton->setEnabled(true);
+      });
+    }
+
     ++row;
   }
 
