@@ -9,7 +9,7 @@ int main(int argc, char* argv[])
 {
   QApplication app(argc, argv);
   QApplication::setApplicationName("autopilot_tools");
-  QApplication::setWindowIcon(QIcon(":/icon_codev.ico"));
+  QApplication::setWindowIcon(QIcon(":/icon_octorpus.ico"));
 
   // Must happen before any widget is constructed: widgets cache metrics
   // from the application font when they are created. A no-op on a normal
