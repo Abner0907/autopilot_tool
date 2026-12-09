@@ -3,6 +3,7 @@
 #include "mavlink_fields.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 
 namespace
@@ -22,8 +23,130 @@ MavlinkInspector::MavlinkInspector(QObject* parent) : QObject(parent)
   _rateTimer.start(kRateTimerIntervalMs);
 }
 
+MavlinkInspector::~MavlinkInspector()
+{
+  stopTlogRecording();
+}
+
+bool MavlinkInspector::startTlogRecording(const QString& filePath, QString* errorMessage)
+{
+  if (_tlogFile.isOpen())
+  {
+    stopTlogRecording();
+  }
+
+  _tlogFile.setFileName(filePath);
+  if (!_tlogFile.open(QIODevice::WriteOnly | QIODevice::Truncate))
+  {
+    if (errorMessage)
+    {
+      *errorMessage = _tlogFile.errorString();
+    }
+    return false;
+  }
+
+  _tlogFilePath = filePath;
+  _recordedMessageCount = 0;
+  _recordedBytes = 0;
+  emit tlogRecordingChanged(true);
+  return true;
+}
+
+void MavlinkInspector::stopTlogRecording()
+{
+  if (!_tlogFile.isOpen())
+  {
+    return;
+  }
+
+  _tlogFile.flush();
+  _tlogFile.close();
+  emit tlogRecordingChanged(false);
+}
+
+void MavlinkInspector::writeTlogMessage(const mavlink_message_t& message)
+{
+  if (!_tlogFile.isOpen())
+  {
+    return;
+  }
+
+  // Standard .tlog record: 8-byte big-endian UNIX microsecond timestamp
+  // followed by the raw MAVLink packet on the wire.
+  const auto now = std::chrono::system_clock::now();
+  const uint64_t timestampUSecs = static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count());
+
+  constexpr int kTimestampSize = 8;
+  uint8_t record[kTimestampSize + MAVLINK_MAX_PACKET_LEN];
+  for (int i = 0; i < kTimestampSize; ++i)
+  {
+    record[i] = static_cast<uint8_t>((timestampUSecs >> ((7 - i) * 8)) & 0xFFu);
+  }
+
+  // Reconstruct the received packet with its original wire length rather
+  // than calling mavlink_msg_to_send_buffer() (which trims trailing zeros
+  // on MAVLink 2 and could invalidate the received checksum if the sender
+  // had not trimmed them).
+  uint8_t* pkt = record + kTimestampSize;
+  uint16_t packetLen = 0;
+  if (message.magic == MAVLINK_STX_MAVLINK1)
+  {
+    pkt[0] = message.magic;
+    pkt[1] = message.len;
+    pkt[2] = message.seq;
+    pkt[3] = message.sysid;
+    pkt[4] = message.compid;
+    pkt[5] = static_cast<uint8_t>(message.msgid & 0xFFu);
+    std::memcpy(pkt + 6, _MAV_PAYLOAD(&message), message.len);
+    uint8_t* ck = pkt + 6 + message.len;
+    ck[0] = static_cast<uint8_t>(message.checksum & 0xFFu);
+    ck[1] = static_cast<uint8_t>((message.checksum >> 8) & 0xFFu);
+    packetLen = static_cast<uint16_t>(8 + message.len);
+  }
+  else
+  {
+    pkt[0] = message.magic;
+    pkt[1] = message.len;
+    pkt[2] = message.incompat_flags;
+    pkt[3] = message.compat_flags;
+    pkt[4] = message.seq;
+    pkt[5] = message.sysid;
+    pkt[6] = message.compid;
+    pkt[7] = static_cast<uint8_t>(message.msgid & 0xFFu);
+    pkt[8] = static_cast<uint8_t>((message.msgid >> 8) & 0xFFu);
+    pkt[9] = static_cast<uint8_t>((message.msgid >> 16) & 0xFFu);
+    std::memcpy(pkt + 10, _MAV_PAYLOAD(&message), message.len);
+    uint8_t* ck = pkt + 10 + message.len;
+    ck[0] = static_cast<uint8_t>(message.checksum & 0xFFu);
+    ck[1] = static_cast<uint8_t>((message.checksum >> 8) & 0xFFu);
+    const uint8_t signatureLen =
+        (message.incompat_flags & MAVLINK_IFLAG_SIGNED) ? MAVLINK_SIGNATURE_BLOCK_LEN : 0;
+    if (signatureLen > 0)
+    {
+      std::memcpy(ck + 2, message.signature, signatureLen);
+    }
+    packetLen = static_cast<uint16_t>(12 + message.len + signatureLen);
+  }
+
+  const qint64 totalLen = kTimestampSize + packetLen;
+  const qint64 written = _tlogFile.write(reinterpret_cast<const char*>(record), totalLen);
+  if (written != totalLen)
+  {
+    const QString error = _tlogFile.errorString();
+    stopTlogRecording();
+    emit tlogRecordingError(QString("Failed writing telemetry log: %1").arg(error));
+    return;
+  }
+
+  ++_recordedMessageCount;
+  _recordedBytes += static_cast<quint64>(written);
+}
+
 void MavlinkInspector::onMessageReceived(const mavlink_message_t& message)
 {
+  writeTlogMessage(message);
+
   auto it = _entries.find(message.msgid);
   if (it == _entries.end())
   {
@@ -43,6 +166,11 @@ void MavlinkInspector::onMessageReceived(const mavlink_message_t& message)
 
 void MavlinkInspector::refreshRates()
 {
+  if (_tlogFile.isOpen())
+  {
+    _tlogFile.flush();
+  }
+
   for (auto it = _entries.begin(); it != _entries.end(); ++it)
   {
     // Exponential moving average, matching QGCMAVLinkMessage::updateFreq.

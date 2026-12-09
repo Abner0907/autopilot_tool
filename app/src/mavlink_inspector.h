@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QFile>
 #include <QObject>
 #include <QMap>
 #include <QString>
@@ -30,6 +31,7 @@ public:
   };
 
   explicit MavlinkInspector(QObject* parent = nullptr);
+  ~MavlinkInspector() override;
 
   // msgid -> "NAME (msgid)", sorted by name, for every message type seen so far.
   QStringList messageLabels() const;
@@ -43,6 +45,16 @@ public:
   // QGCMAVLinkMessage's constructor; char/string fields are display-only.
   QVector<Field> fields(quint32 msgid) const;
 
+  // Records every received MAVLink message to a standard QGC .tlog file
+  // (8-byte big-endian UNIX microsecond timestamp followed by the raw
+  // MAVLink wire frame - see TlogParser).
+  bool startTlogRecording(const QString& filePath, QString* errorMessage = nullptr);
+  void stopTlogRecording();
+  bool isTlogRecording() const { return _tlogFile.isOpen(); }
+  QString tlogFilePath() const { return _tlogFilePath; }
+  quint64 recordedMessageCount() const { return _recordedMessageCount; }
+  quint64 recordedBytes() const { return _recordedBytes; }
+
 public slots:
   void onMessageReceived(const mavlink_message_t& message);
 
@@ -51,11 +63,17 @@ signals:
   void newMessageSeen();
   // Rates were recomputed (once per second).
   void ratesUpdated();
+  // .tlog recording started or stopped.
+  void tlogRecordingChanged(bool recording);
+  // Recording stopped unexpectedly due to a file write error.
+  void tlogRecordingError(const QString& message);
 
 private slots:
   void refreshRates();
 
 private:
+  void writeTlogMessage(const mavlink_message_t& message);
+
   struct Entry
   {
     QString name;
@@ -66,4 +84,9 @@ private:
 
   QMap<quint32, Entry> _entries;
   QTimer _rateTimer;
+
+  QFile _tlogFile;
+  QString _tlogFilePath;
+  quint64 _recordedMessageCount = 0;
+  quint64 _recordedBytes = 0;
 };

@@ -62,6 +62,8 @@ private slots:
   void addPlot();
   // Opens the three selected numeric fields as one live 3D plot.
   void openPlot3D();
+  void toggleTlogRecording();
+  void updateRecordingUi();
 
 private:
   struct PlottedField
@@ -80,6 +82,13 @@ private:
   void onCurveRemoved(int plotIndex, const QString& seriesName);
 
   MavlinkInspector* _inspector;
+
+  QPushButton* _recordTlogButton;
+  QLabel* _recordStatusLabel;
+  bool _hasCompletedRecording = false;
+  QString _lastRecordedFilePath;
+  quint64 _lastRecordedMessages = 0;
+  quint64 _lastRecordedBytes = 0;
 
   QListWidget* _messageList;
   InspectorFieldTable* _fieldTable;

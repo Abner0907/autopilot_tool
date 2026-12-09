@@ -4,6 +4,10 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDateTime>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QDrag>
@@ -12,6 +16,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QPushButton>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QTableWidget>
@@ -25,6 +30,20 @@ constexpr int kSampleIntervalMs = 200;
 // bound: at one sample per tick this is a little over an hour of flight,
 // and the shape being looked at is the recent part of it.
 constexpr int kMax3DPoints = 20000;
+constexpr char kTlogLastDirKey[] = "inspector/tlogLastDir";
+
+QString formatByteCount(quint64 bytes)
+{
+  if (bytes >= 1024ULL * 1024ULL)
+  {
+    return QString("%1 MB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 2);
+  }
+  if (bytes >= 1024ULL)
+  {
+    return QString("%1 KB").arg(bytes / 1024.0, 0, 'f', 1);
+  }
+  return QString("%1 B").arg(bytes);
+}
 
 }  // namespace
 
@@ -73,14 +92,30 @@ InspectorWindow::InspectorWindow(MavlinkInspector* inspector, QWidget* parent)
   // as-is if the screen cannot be measured) - see screen_scaling.h.
   ScreenScaling::applyPreferredSize(this, 1100, 650);
 
-  auto* mainLayout = new QHBoxLayout(this);
+  auto* mainLayout = new QVBoxLayout(this);
   mainLayout->setContentsMargins(0, 0, 0, 0);
+  mainLayout->setSpacing(0);
+
+  auto* topBar = new QHBoxLayout;
+  topBar->setContentsMargins(8, 6, 8, 4);
+  topBar->setSpacing(8);
+
+  _recordTlogButton = new QPushButton("Record .tlog", this);
+  _recordTlogButton->setToolTip("Record all received MAVLink messages to a .tlog telemetry log file.");
+  connect(_recordTlogButton, &QPushButton::clicked, this, &InspectorWindow::toggleTlogRecording);
+  topBar->addWidget(_recordTlogButton);
+
+  _recordStatusLabel = new QLabel(this);
+  _recordStatusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  topBar->addWidget(_recordStatusLabel);
+  topBar->addStretch();
+  mainLayout->addLayout(topBar);
 
   // A splitter (rather than plain stretch factors) so the user can drag to
   // resize each panel - the plot column defaults much wider than the two
   // list panels, but isn't locked to that.
   auto* splitter = new QSplitter(Qt::Horizontal, this);
-  mainLayout->addWidget(splitter);
+  mainLayout->addWidget(splitter, /*stretch=*/1);
 
   auto* leftPane = new QWidget(splitter);
   auto* leftColumn = new QVBoxLayout(leftPane);
@@ -151,15 +186,106 @@ InspectorWindow::InspectorWindow(MavlinkInspector* inspector, QWidget* parent)
   connect(_messageList, &QListWidget::currentItemChanged, this, &InspectorWindow::onMessageSelectionChanged);
   connect(_inspector, &MavlinkInspector::newMessageSeen, this, &InspectorWindow::refreshMessageList);
   connect(_inspector, &MavlinkInspector::ratesUpdated, this, &InspectorWindow::refreshRatesDisplay);
+  connect(_inspector, &MavlinkInspector::tlogRecordingChanged, this, &InspectorWindow::updateRecordingUi);
+  connect(_inspector, &MavlinkInspector::tlogRecordingError, this, [this](const QString& message) {
+    QMessageBox::warning(this, "Record .tlog", message);
+  });
 
   auto* sampleTimer = new QTimer(this);
   connect(sampleTimer, &QTimer::timeout, this, [this]() {
     refreshFieldTable();
     sampleCheckedFields();
+    if (_inspector->isTlogRecording())
+    {
+      updateRecordingUi();
+    }
   });
   sampleTimer->start(kSampleIntervalMs);
 
   refreshMessageList();
+  updateRecordingUi();
+}
+
+void InspectorWindow::toggleTlogRecording()
+{
+  if (_inspector->isTlogRecording())
+  {
+    _lastRecordedFilePath = _inspector->tlogFilePath();
+    _lastRecordedMessages = _inspector->recordedMessageCount();
+    _lastRecordedBytes = _inspector->recordedBytes();
+    _hasCompletedRecording = true;
+    _inspector->stopTlogRecording();
+    return;
+  }
+
+  QSettings settings("autopilot_tools", "autopilot_tools");
+  const QString lastDir = settings.value(kTlogLastDirKey, QDir::homePath()).toString();
+  const QString defaultName =
+      QString("mavlink_%1.tlog").arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss"));
+  const QString suggested = QDir(lastDir).filePath(defaultName);
+
+  QString path = QFileDialog::getSaveFileName(this, "Record MAVLink Telemetry Log", suggested,
+                                              "MAVLink Telemetry Log (*.tlog);;All Files (*)");
+  if (path.isEmpty())
+  {
+    return;
+  }
+
+  if (QFileInfo(path).suffix().isEmpty())
+  {
+    path += ".tlog";
+  }
+
+  settings.setValue(kTlogLastDirKey, QFileInfo(path).absolutePath());
+
+  QString errorMessage;
+  if (!_inspector->startTlogRecording(path, &errorMessage))
+  {
+    QMessageBox::warning(this, "Record .tlog",
+                         QString("Could not open \"%1\" for writing:\n%2").arg(path, errorMessage));
+    return;
+  }
+  _hasCompletedRecording = false;
+}
+
+void InspectorWindow::updateRecordingUi()
+{
+  if (_inspector->isTlogRecording())
+  {
+    _recordTlogButton->setText("Stop Recording");
+    _recordTlogButton->setStyleSheet(
+        "QPushButton { background-color: #c62828; color: white; font-weight: bold; padding: 5px 12px; "
+        "border-radius: 4px; }"
+        "QPushButton:hover { background-color: #e53935; }");
+    const QString fileName = QFileInfo(_inspector->tlogFilePath()).fileName();
+    _recordStatusLabel->setText(QString("Recording to %1 - %2 msgs (%3)")
+                                    .arg(fileName)
+                                    .arg(_inspector->recordedMessageCount())
+                                    .arg(formatByteCount(_inspector->recordedBytes())));
+    _recordStatusLabel->setToolTip(_inspector->tlogFilePath());
+  }
+  else
+  {
+    _recordTlogButton->setText("Record .tlog");
+    _recordTlogButton->setStyleSheet(
+        "QPushButton { background-color: #1e7d32; color: white; font-weight: bold; padding: 5px 12px; "
+        "border-radius: 4px; }"
+        "QPushButton:hover { background-color: #26963f; }");
+    if (_hasCompletedRecording)
+    {
+      const QString fileName = QFileInfo(_lastRecordedFilePath).fileName();
+      _recordStatusLabel->setText(QString("Saved %1 msgs (%2) to %3")
+                                      .arg(_lastRecordedMessages)
+                                      .arg(formatByteCount(_lastRecordedBytes))
+                                      .arg(fileName));
+      _recordStatusLabel->setToolTip(_lastRecordedFilePath);
+    }
+    else
+    {
+      _recordStatusLabel->clear();
+      _recordStatusLabel->setToolTip(QString());
+    }
+  }
 }
 
 void InspectorWindow::addPlot()
