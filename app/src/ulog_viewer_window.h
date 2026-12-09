@@ -115,6 +115,9 @@ private:
   // firmware was built with unless one that fits is already known. Returns
   // an empty array when the user cancels or the file cannot be read.
   QByteArray decryptLogFile(const QByteArray& fileBytes, const QString& path);
+  // Prompts for the unlock password and saves the decrypted plaintext
+  // ULog stream of an encrypted PX4 log as a standard .ulg file.
+  void exportDecryptedUlog();
   void populateCurveTree();
   void populateInfo();
   void populateParameters();
@@ -265,6 +268,14 @@ private:
   int _replayTabClicks = 0;
   qint64 _lastReplayTabClickMs = 0;
   bool _analysisUnlocked = false;
+
+  // Hidden export of the decrypted plaintext ULog for an encrypted PX4 log:
+  // kDecryptExportUnlockClicks consecutive clicks on the "sys_uuid" row in
+  // the Info table, then the password.
+  static constexpr int kDecryptExportUnlockClicks = 10;
+  static constexpr qint64 kDecryptExportClickGapMs = 5000;
+  int _sysUuidClicks = 0;
+  qint64 _lastSysUuidClickMs = 0;
 
   // Automatic analysis: the report is built once per file and rendered as
   // HTML, which is also what gets printed to the PDF.

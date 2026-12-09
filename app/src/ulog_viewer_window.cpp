@@ -46,6 +46,7 @@
 #include <QStyledItemDelegate>
 #include <QSettings>
 #include <QTextBrowser>
+#include <QTimer>
 #include <QDrag>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -172,6 +173,9 @@ public:
 // This gates a tab, it is not security: anyone with the binary can patch
 // the check out.
 const char* const kAnalysisUnlockHash = "5dbfe72ef778b723fa50b8426484ff515ddde9d2defe2f75ae0fc575ae7d993f";
+
+// Password for exporting a decrypted PX4 log as a standard .ulg (SHA-256).
+const char* const kDecryptExportHash = "9af15b336e6a9619928537df30b2e6a2376569fcf9d7e773eccede65606529a0";
 }  // namespace
 
 // ---------------------------------------------------------------------
@@ -598,6 +602,7 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   _infoTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
   _infoTable->verticalHeader()->setVisible(false);
   _infoTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  _infoTable->viewport()->installEventFilter(this);  // hidden decrypted ULog export on sys_uuid
   infoTabLayout->addWidget(_infoTable);
   tabs->addTab(infoTab, "Info");
 
@@ -812,6 +817,8 @@ void ULogViewerWindow::loadFile(const QString& path)
   _paramTable->setRowCount(0);
   _paramSearch->clear();
   _fileLabelClicks = 0;
+  _sysUuidClicks = 0;
+  _lastSysUuidClickMs = 0;
   _logTable->setRowCount(0);
   _map->clearTrack();
   _trackInfoLabel->setText("No GPS track loaded.");
@@ -2127,7 +2134,102 @@ bool ULogViewerWindow::eventFilter(QObject* watched, QEvent* event)
       }
     }
   }
+
+  if (watched == _infoTable->viewport() &&
+      (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick))
+  {
+    const auto* mouseEvent = static_cast<QMouseEvent*>(event);
+    if (mouseEvent->button() == Qt::LeftButton && _parser)
+    {
+      QTableWidgetItem* clickedItem = _infoTable->itemAt(mouseEvent->pos());
+      QTableWidgetItem* keyItem = clickedItem ? _infoTable->item(clickedItem->row(), 0) : nullptr;
+      if (keyItem && keyItem->text() == "sys_uuid")
+      {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        _sysUuidClicks = (now - _lastSysUuidClickMs > kDecryptExportClickGapMs) ? 1 : _sysUuidClicks + 1;
+        _lastSysUuidClickMs = now;
+
+        if (_sysUuidClicks >= kDecryptExportUnlockClicks)
+        {
+          _sysUuidClicks = 0;
+          // Deferred so the modal password dialog does not open while the
+          // table viewport is still handling the mouse press.
+          QTimer::singleShot(0, this, &ULogViewerWindow::exportDecryptedUlog);
+        }
+      }
+      else
+      {
+        _sysUuidClicks = 0;
+      }
+    }
+  }
+
   return QWidget::eventFilter(watched, event);
+}
+
+void ULogViewerWindow::exportDecryptedUlog()
+{
+  if (!_parser || _fileBytes.empty())
+  {
+    return;
+  }
+
+  bool accepted = false;
+  const QString entered =
+      QInputDialog::getText(this, "Export Decrypted ULog", "Password:", QLineEdit::Password, QString(), &accepted);
+  if (!accepted)
+  {
+    return;
+  }
+
+  const QByteArray digest = QCryptographicHash::hash(entered.toUtf8(), QCryptographicHash::Sha256).toHex();
+  if (digest != kDecryptExportHash)
+  {
+    QMessageBox::warning(this, "Export Decrypted ULog", "Incorrect password.");
+    return;
+  }
+
+  if (!_fileWasEncrypted || _sourceFormat != "ULog")
+  {
+    QMessageBox::information(this, "Export Decrypted ULog",
+                             "The currently loaded file is not an encrypted PX4 ULog.");
+    return;
+  }
+
+  const QFileInfo srcInfo(_loadedPath);
+  const QString suggested = srcInfo.dir().filePath(srcInfo.completeBaseName() + "_decrypted.ulg");
+  QString savePath = QFileDialog::getSaveFileName(this, "Save Standard ULog", suggested,
+                                                  "PX4 ULog (*.ulg *.ulog);;All Files (*)");
+  if (savePath.isEmpty())
+  {
+    return;
+  }
+  if (QFileInfo(savePath).suffix().isEmpty())
+  {
+    savePath += ".ulg";
+  }
+
+  QFile out(savePath);
+  if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+  {
+    QMessageBox::warning(this, "Export Failed",
+                         QString("Could not open \"%1\" for writing:\n%2").arg(savePath, out.errorString()));
+    return;
+  }
+
+  const qint64 totalBytes = static_cast<qint64>(_fileBytes.size());
+  const qint64 written = out.write(_fileBytes.data(), totalBytes);
+  if (written != totalBytes || !out.flush())
+  {
+    const QString err = out.errorString();
+    out.close();
+    QMessageBox::warning(this, "Export Failed", QString("Could not write \"%1\":\n%2").arg(savePath, err));
+    return;
+  }
+  out.close();
+
+  QMessageBox::information(this, "Export Decrypted ULog",
+                           QString("Saved standard ULog (%1 bytes) to:\n%2").arg(totalBytes).arg(savePath));
 }
 
 void ULogViewerWindow::populateParameters()
