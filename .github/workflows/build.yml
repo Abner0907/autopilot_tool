@@ -78,14 +78,21 @@ jobs:
           # linuxdeployqt's own compatibility check expects; this is the
           # documented workaround rather than a real compatibility risk for
           # our own build.
-          ./linuxdeployqt-continuous-x86_64.AppImage --appimage-extract-and-run \
+          VERSION="${{ needs.version.outputs.version }}" ./linuxdeployqt-continuous-x86_64.AppImage --appimage-extract-and-run \
             build/Autopilot_Tools -appimage -unsupported-allow-new-glibc
+
+          appimage=$(ls Autopilot_Tools-*.AppImage | head -n 1)
+          test -n "$appimage"
+          target="Autopilot_Tools-${{ needs.version.outputs.version }}-ubuntu-x86_64.AppImage"
+          if [ "$appimage" != "$target" ]; then
+            mv "$appimage" "$target"
+          fi
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: Autopilot_Tools-ubuntu_${{ needs.version.outputs.version }}
-          path: "*.AppImage"
+          path: Autopilot_Tools-${{ needs.version.outputs.version }}-ubuntu-x86_64.AppImage
 
   macos:
     needs: version
@@ -146,13 +153,13 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$APP"
 
       - name: Zip app bundle for distribution
-        run: ditto -c -k --keepParent build/Autopilot_Tools.app Autopilot_Tools-macos.zip
+        run: ditto -c -k --keepParent build/Autopilot_Tools.app "Autopilot_Tools-${{ needs.version.outputs.version }}-macos.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: Autopilot_Tools-macos_${{ needs.version.outputs.version }}
-          path: Autopilot_Tools-macos.zip
+          path: Autopilot_Tools-${{ needs.version.outputs.version }}-macos.zip
 
       # Built with hdiutil rather than create-dmg: create-dmg drives Finder
       # over AppleScript to lay the window out, which is unreliable on a
@@ -168,21 +175,22 @@ jobs:
           cp -R build/Autopilot_Tools.app "$STAGING/"
           ln -s /Applications "$STAGING/Applications"
 
+          DMG_NAME="Autopilot_Tools-${{ needs.version.outputs.version }}-macos.dmg"
           hdiutil create \
             -volname "Autopilot Tools" \
             -srcfolder "$STAGING" \
             -ov -format UDZO \
-            Autopilot_Tools-macos.dmg
+            "$DMG_NAME"
 
           # Verifies the image's checksums - catches a truncated/corrupt DMG
           # in CI instead of leaving the user with "image not recognized".
-          hdiutil verify Autopilot_Tools-macos.dmg
+          hdiutil verify "$DMG_NAME"
 
       - name: Upload DMG
         uses: actions/upload-artifact@v4
         with:
           name: Autopilot_Tools-macos-dmg_${{ needs.version.outputs.version }}
-          path: Autopilot_Tools-macos.dmg
+          path: Autopilot_Tools-${{ needs.version.outputs.version }}-macos.dmg
 
   windows:
     needs: version
@@ -238,13 +246,13 @@ jobs:
       # proper one-file downloadable asset for both the workflow artifact
       # and, on a tagged push, the GitHub Release.
       - name: Zip build for distribution
-        run: Compress-Archive -Path build\Release\* -DestinationPath Autopilot_Tools-windows-${{ matrix.label }}.zip
+        run: Compress-Archive -Path build\Release\* -DestinationPath "Autopilot_Tools-${{ needs.version.outputs.version }}-windows-${{ matrix.label }}.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: Autopilot_Tools-windows-${{ matrix.label }}_${{ needs.version.outputs.version }}
-          path: Autopilot_Tools-windows-${{ matrix.label }}.zip
+          path: Autopilot_Tools-${{ needs.version.outputs.version }}-windows-${{ matrix.label }}.zip
 
   android:
     # Qt 6.6 was built with Android NDK r25b.  Keeping that NDK version
@@ -368,13 +376,13 @@ jobs:
         run: |
           apk_path=$(find build -type f -name "*.apk" | head -n 1)
           test -n "$apk_path"
-          cp "$apk_path" Autopilot_Tools-android-${{ matrix.abi }}-debug.apk
+          cp "$apk_path" "Autopilot_Tools-${{ needs.version.outputs.version }}-android-${{ matrix.abi }}-debug.apk"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: Autopilot_Tools-android-${{ matrix.abi }}_${{ needs.version.outputs.version }}
-          path: Autopilot_Tools-android-${{ matrix.abi }}-debug.apk
+          path: Autopilot_Tools-${{ needs.version.outputs.version }}-android-${{ matrix.abi }}-debug.apk
 
   # Publishes a proper GitHub Release (Releases page, not just a CI-run
   # artifact that requires being logged in to download) whenever a version
