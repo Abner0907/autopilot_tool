@@ -1,6 +1,6 @@
 <RCC>
   <qresource prefix="/">
     <file>parameters.xml</file>
-    <file>icon_octorpus.ico</file>
+    <file>icon_auto.ico</file>
   </qresource>
 </RCC>

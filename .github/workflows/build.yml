@@ -69,7 +69,7 @@ jobs:
           # that placeholder is missing the Categories= key appimagetool
           # requires, which fails the build. Supplying our own avoids that.
           cp resources/Autopilot_Tools.desktop build/Autopilot_Tools.desktop
-          cp resources/icon_octorpus.png build/Autopilot_Tools.png
+          cp resources/icon_auto.png build/Autopilot_Tools.png
 
           # --appimage-extract-and-run: sidesteps needing FUSE on the runner
           # (not reliably available in CI containers) to execute the tool

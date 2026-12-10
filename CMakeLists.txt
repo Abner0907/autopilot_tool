@@ -255,7 +255,7 @@ if(WIN32)
 endif()
 
 if(APPLE)
-    # The .icns is generated from resources/icon_octorpus.png at configure time
+    # The .icns is generated from resources/icon_auto.png at configure time
     # (see below) and must be listed as a source with MACOSX_PACKAGE_LOCATION
     # so CMake copies it into Contents/Resources/ inside the bundle.
     set(MACOSX_ICON_NAME "Autopilot_Tools.icns")
@@ -268,18 +268,18 @@ if(APPLE)
     file(MAKE_DIRECTORY "${ICONSET_DIR}")
     add_custom_command(
         OUTPUT "${MACOSX_ICON_PATH}"
-        COMMAND sips -z 16 16   "${CMAKE_SOURCE_DIR}/resources/icon_octorpus.png" --out "${ICONSET_DIR}/icon_16x16.png"
-        COMMAND sips -z 32 32   "${CMAKE_SOURCE_DIR}/resources/icon_octorpus.png" --out "${ICONSET_DIR}/icon_16x16@2x.png"
-        COMMAND sips -z 32 32   "${CMAKE_SOURCE_DIR}/resources/icon_octorpus.png" --out "${ICONSET_DIR}/icon_32x32.png"
-        COMMAND sips -z 64 64   "${CMAKE_SOURCE_DIR}/resources/icon_octorpus.png" --out "${ICONSET_DIR}/icon_32x32@2x.png"
-        COMMAND sips -z 128 128 "${CMAKE_SOURCE_DIR}/resources/icon_octorpus.png" --out "${ICONSET_DIR}/icon_128x128.png"
-        COMMAND sips -z 256 256 "${CMAKE_SOURCE_DIR}/resources/icon_octorpus.png" --out "${ICONSET_DIR}/icon_128x128@2x.png"
-        COMMAND sips -z 256 256 "${CMAKE_SOURCE_DIR}/resources/icon_octorpus.png" --out "${ICONSET_DIR}/icon_256x256.png"
-        COMMAND sips -z 512 512 "${CMAKE_SOURCE_DIR}/resources/icon_octorpus.png" --out "${ICONSET_DIR}/icon_256x256@2x.png"
-        COMMAND sips -z 512 512 "${CMAKE_SOURCE_DIR}/resources/icon_octorpus.png" --out "${ICONSET_DIR}/icon_512x512.png"
+        COMMAND sips -z 16 16   "${CMAKE_SOURCE_DIR}/resources/icon_auto.png" --out "${ICONSET_DIR}/icon_16x16.png"
+        COMMAND sips -z 32 32   "${CMAKE_SOURCE_DIR}/resources/icon_auto.png" --out "${ICONSET_DIR}/icon_16x16@2x.png"
+        COMMAND sips -z 32 32   "${CMAKE_SOURCE_DIR}/resources/icon_auto.png" --out "${ICONSET_DIR}/icon_32x32.png"
+        COMMAND sips -z 64 64   "${CMAKE_SOURCE_DIR}/resources/icon_auto.png" --out "${ICONSET_DIR}/icon_32x32@2x.png"
+        COMMAND sips -z 128 128 "${CMAKE_SOURCE_DIR}/resources/icon_auto.png" --out "${ICONSET_DIR}/icon_128x128.png"
+        COMMAND sips -z 256 256 "${CMAKE_SOURCE_DIR}/resources/icon_auto.png" --out "${ICONSET_DIR}/icon_128x128@2x.png"
+        COMMAND sips -z 256 256 "${CMAKE_SOURCE_DIR}/resources/icon_auto.png" --out "${ICONSET_DIR}/icon_256x256.png"
+        COMMAND sips -z 512 512 "${CMAKE_SOURCE_DIR}/resources/icon_auto.png" --out "${ICONSET_DIR}/icon_256x256@2x.png"
+        COMMAND sips -z 512 512 "${CMAKE_SOURCE_DIR}/resources/icon_auto.png" --out "${ICONSET_DIR}/icon_512x512.png"
         COMMAND iconutil -c icns "${ICONSET_DIR}" -o "${MACOSX_ICON_PATH}"
-        DEPENDS "${CMAKE_SOURCE_DIR}/resources/icon_octorpus.png"
-        COMMENT "Generating ${MACOSX_ICON_NAME} from resources/icon_octorpus.png"
+        DEPENDS "${CMAKE_SOURCE_DIR}/resources/icon_auto.png"
+        COMMENT "Generating ${MACOSX_ICON_NAME} from resources/icon_auto.png"
         VERBATIM
     )
     target_sources(Autopilot_Tools PRIVATE "${MACOSX_ICON_PATH}")
