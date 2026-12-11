@@ -3,36 +3,80 @@
 #include <QString>
 #include <QWidget>
 
-// Attitude panel: a 3D quadcopter model over an artificial horizon.
-//
-// The model is drawn straight with QPainter - the body-frame geometry is
-// rotated by the logged roll/pitch/yaw into NED, then perspective
-// projected from a camera fixed behind and above the origin. Because the
-// camera is fixed in the world frame, heading changes show up as the
-// model turning on the spot, the same way flight_review's Cesium view
-// reads.
-class ULogAttitudeWidget : public QWidget
+#include "ulog_replay_track.h"
+
+class QGridLayout;
+class QLabel;
+class QScrollArea;
+class QToolButton;
+class ULogReplayRcPanel;
+
+enum class FlightMapTool { Vehicle, Track, Measure, Coordinates };
+
+struct FlightOverlayGeometry
 {
-  Q_OBJECT
+  QRect hud;
+  QRect leftStick;
+  QRect rightStick;
+  QRect rcPanel;
+  QRect messages;
+};
+
+QString flightViewStyleSheet();
+QColor flightMessageColor(char level);
+QToolButton* makeFlightMapTool(QWidget* parent, FlightMapTool tool, const QString& text, const QString& hint);
+FlightOverlayGeometry flightOverlayGeometry(const ULogMapWidget* map, const QWidget* mapTools,
+                                              const ULogReplayRcPanel* rcPanel, bool showMessages);
+
+// Flight instruments over the replay map. The glass lets mouse events
+// through so it can sit over the map without blocking pan or zoom.
+class ULogReplayHud : public QWidget
+{
 public:
-  explicit ULogAttitudeWidget(QWidget* parent = nullptr);
-
-  void setAttitude(double rollDeg, double pitchDeg, double yawDeg, bool valid);
-  // Extra readouts drawn in the corners; pass NaN to leave one blank.
-  void setReadouts(double altMeters, double groundSpeed);
-
-  QSize sizeHint() const override { return QSize(240, 200); }
+  explicit ULogReplayHud(QWidget* parent = nullptr);
+  void setState(const ULogReplayState& state);
 
 protected:
   void paintEvent(QPaintEvent* event) override;
 
 private:
-  double _roll = 0.0;
-  double _pitch = 0.0;
-  double _yaw = 0.0;
-  bool _valid = false;
-  double _alt = 0.0;
-  double _speed = 0.0;
+  ULogReplayState _state;
+};
+
+class ULogReplayStatus : public QWidget
+{
+public:
+  explicit ULogReplayStatus(QWidget* parent = nullptr);
+  void setState(const ULogReplayState& state);
+
+protected:
+  void paintEvent(QPaintEvent* event) override;
+
+private:
+  ULogReplayState _state;
+};
+
+// Recorded RC inputs displayed as read-only indicators.
+class ULogReplayRcPanel : public QWidget
+{
+public:
+  explicit ULogReplayRcPanel(QWidget* parent = nullptr);
+  void setControls(const std::vector<ULogReplayRcControl>& controls);
+  void setValues(std::vector<ULogReplayRcValue> values);
+  int preferredHeight(int width) const;
+
+protected:
+  void resizeEvent(QResizeEvent* event) override;
+
+private:
+  void positionCards();
+
+  QScrollArea* _scroll;
+  QGridLayout* _grid;
+  std::vector<ULogReplayRcControl> _controls;
+  std::vector<ULogReplayRcValue> _values;
+  std::vector<QLabel*> _cards;
+  int _columns = 0;
 };
 
 // One RC stick: a square gate with a crosshair and the stick position.

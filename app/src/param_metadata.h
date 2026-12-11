@@ -2,6 +2,7 @@
 
 #include <QHash>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 // PX4 parameter metadata, loaded from the vendored PX4 parameter metadata
@@ -76,6 +77,7 @@ public:
 
   // Short description, or an empty string when unknown.
   static QString shortDescription(const QString& paramName);
+  static QStringList namesStartingWith(const QString& prefix);
 
   // --- the vehicle's own metadata ------------------------------------
   //

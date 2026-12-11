@@ -25,6 +25,25 @@ bool& ParamMetadata::loaded()
   return isLoaded;
 }
 
+QStringList ParamMetadata::namesStartingWith(const QString& prefix)
+{
+  ensureLoaded();
+  QStringList names;
+  for (const auto* source : { &infos(), &vehicleInfos() })
+  {
+    for (auto it = source->cbegin(); it != source->cend(); ++it)
+    {
+      if (it.key().startsWith(prefix))
+      {
+        names.append(it.key());
+      }
+    }
+  }
+  names.removeDuplicates();
+  names.sort();
+  return names;
+}
+
 void ParamMetadata::ensureLoaded()
 {
   if (loaded())

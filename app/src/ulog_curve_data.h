@@ -10,14 +10,15 @@
 
 struct ULogCurveLod;
 
-// One curve's sampled data, in plot coordinates (x = seconds since the log
-// started, y = the field value). Held by shared_ptr and copied out of the
+// One curve's sampled data in plot coordinates. For timeseries, x is
+// seconds since the log started; XY curves use two fields in sample order.
+// Held by shared_ptr and copied out of the
 // parser once when a curve is added, rather than pointing into the
 // ULogParser's storage - so loading a different file can't leave plots
 // holding dangling pointers.
 struct ULogCurveData
 {
-  std::vector<double> x;  // strictly non-decreasing (ULog timestamps are)
+  std::vector<double> x;  // Non-decreasing for timeseries, unsorted for XY.
   std::vector<double> y;
   double xMin = 0.0;
   double xMax = 0.0;

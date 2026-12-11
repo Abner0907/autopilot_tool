@@ -73,12 +73,14 @@ public:
   // on every new fix re-zooms the map out from under whoever is looking at
   // it, and undoes every zoom and pan as soon as the vehicle moves.
   void setTrack(const QVector<ULogGpsFix>& track, bool refit = true);
-  void clearTrack();
+  void clearTrack(bool resetView = false);
   bool hasTrack() const { return !_track.isEmpty(); }
 
   void setMapSource(MapSource source);
   MapSource mapSource() const { return _source; }
   static QString mapSourceName(MapSource source);
+  void setScaleBarVisible(bool visible);
+  void setEmptyMessage(const QString& text);
 
   // Frames the whole track (or does nothing if there isn't one).
   void zoomToTrack();
@@ -173,6 +175,8 @@ public:
 
 
 signals:
+  void tiltChanged(double degrees);
+
   // Emitted when the tool turns itself off (Esc), so a toolbar button
   // following it can come back up.
   void measureModeChanged(bool on);
@@ -450,6 +454,8 @@ private:
   int _zoom = 16;
   QPointF _centerTile;  // view centre, in tile coordinates at _zoom
   bool _hasCenter = false;
+  bool _showScaleBar = false;
+  QString _emptyMessage = QStringLiteral("No valid positions in this log.");
 
   ViewMode _viewMode = Flat2D;
   double _tiltDeg = 55.0;

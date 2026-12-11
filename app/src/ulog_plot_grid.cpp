@@ -6,6 +6,8 @@
 #include <QSplitter>
 #include <QVBoxLayout>
 #include <QJsonArray>
+#include <algorithm>
+#include <limits>
 
 ULogPlotGrid::ULogPlotGrid(QWidget* parent) : QWidget(parent)
 {
@@ -63,7 +65,7 @@ void ULogPlotGrid::setActivePlot(ULogPlotWidget* plot)
 
 void ULogPlotGrid::broadcastXRange(ULogPlotWidget* source, double xMin, double xMax)
 {
-  if (_syncing)
+  if (_syncing || source->isXYPlot())
   {
     return;
   }
@@ -337,15 +339,27 @@ void ULogPlotGrid::clearAllCurves()
 
 void ULogPlotGrid::zoomAllToFit()
 {
+  double start = std::numeric_limits<double>::infinity();
+  double end = -start;
   for (ULogPlotWidget* p : _plots)
   {
-    p->zoomToFit();
+    if (p->zoomToFit() && !p->isXYPlot())
+    {
+      start = std::min(start, p->viewXMin());
+      end = std::max(end, p->viewXMax());
+    }
   }
-  // Re-sync afterwards so every plot ends on the same window rather than
-  // each on its own curves' extent.
-  if (_activePlot)
+  // Use the full shared time range. An empty or shorter selected plot
+  // must not shrink the time window of the other plots that just fitted.
+  if (end > start)
   {
-    broadcastXRange(_activePlot, _activePlot->viewXMin(), _activePlot->viewXMax());
+    for (ULogPlotWidget* p : _plots)
+    {
+      if (!p->isXYPlot())
+      {
+        p->setViewXRange(start, end);
+      }
+    }
   }
 }
 

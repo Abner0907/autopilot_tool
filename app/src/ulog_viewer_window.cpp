@@ -55,6 +55,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numeric>
 
 namespace
 {
@@ -96,24 +97,6 @@ constexpr uint64_t kAbsoluteTimeThresholdUSecs = 946684800ULL * 1000000ULL;
 bool isAbsoluteTime(uint64_t timestampUSecs)
 {
   return timestampUSecs >= kAbsoluteTimeThresholdUSecs;
-}
-
-// ULog LOGGING level bytes are syslog levels (0=EMERG .. 7=DEBUG); see
-// ulog_message_logging_s::log_level in ulog_messages.h.
-QString logLevelName(char level)
-{
-  switch (level)
-  {
-    case '0': return "EMERGENCY";
-    case '1': return "ALERT";
-    case '2': return "CRITICAL";
-    case '3': return "ERROR";
-    case '4': return "WARNING";
-    case '5': return "NOTICE";
-    case '6': return "INFO";
-    case '7': return "DEBUG";
-    default: return QString("LEVEL %1").arg(static_cast<int>(level));
-  }
 }
 
 // Curves are identified by "<topic><field>", where the parser's field
@@ -370,6 +353,7 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   auto* splitVButton = new QPushButton("Split ⇡", rightPane);
   splitVButton->setToolTip("Split the selected plot vertically");
   auto* fitButton = new QPushButton("Zoom to Fit", rightPane);
+  fitButton->setToolTip("Fit all plots in this tab. Time plots share the full time range.");
   auto* clearButton = new QPushButton("Clear All Curves", rightPane);
   auto* normButton = new QPushButton(QString("Norm %1v%1").arg(QChar(ushort(0x2016))), rightPane);
   normButton->setToolTip("Select two or more timeseries on the left, then add their\n"
@@ -486,7 +470,7 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   // replay - an empty tab with no explanation is worse than the sentence
   // that explains it.
   _plotMovedLabel = new QLabel("The plots are shown under the replay.\n"
-                                "Untick \"Show plots\" in the Replay tab to bring them back here.",
+                                "Turn off \"Show plots\" in Replay Preferences to bring them back here.",
                                 plotTab);
   _plotMovedLabel->setAlignment(Qt::AlignCenter);
   _plotMovedLabel->setWordWrap(true);
@@ -901,6 +885,22 @@ void ULogViewerWindow::loadFile(const QString& path)
     }
   }
 
+  if (!haveStart)
+  {
+    uint64_t first = _parser->recordedStartUsec();
+    if (first == 0)
+    {
+      for (const auto& message : _parser->logs())
+      {
+        if (message.timestamp != 0 && (first == 0 || message.timestamp < first))
+        {
+          first = message.timestamp;
+        }
+      }
+    }
+    _logStartUsec = static_cast<double>(first);
+  }
+
   // Built before the tabs are populated: the Trajectory map draws the
   // fixes it collects, and the Replay tab plays them back.
   _replayTrack.build(*_parser, _logStartUsec);
@@ -1252,6 +1252,17 @@ std::shared_ptr<const ULogCurveData> ULogViewerWindow::curveData(const QString& 
 
   auto data = std::make_shared<ULogCurveData>();
   const size_t count = std::min(values->size(), ts.timestamps.size());
+  // Some log topics deliver samples out of date order. The time plot's
+  // range lookup and decimation both rely on ascending timestamps.
+  std::vector<size_t> order;
+  if (!std::is_sorted(ts.timestamps.begin(), ts.timestamps.begin() + count))
+  {
+    order.resize(count);
+    std::iota(order.begin(), order.end(), size_t{0});
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+      return ts.timestamps[a] < ts.timestamps[b];
+    });
+  }
   data->x.reserve(count);
   data->y.reserve(count);
 
@@ -1260,8 +1271,9 @@ std::shared_ptr<const ULogCurveData> ULogViewerWindow::curveData(const QString& 
 
   for (size_t i = 0; i < count; ++i)
   {
-    const double t = (static_cast<double>(ts.timestamps[i]) - _logStartUsec) / 1e6;
-    const double v = (*values)[i];
+    const size_t source = order.empty() ? i : order[i];
+    const double t = (static_cast<double>(ts.timestamps[source]) - _logStartUsec) / 1e6;
+    const double v = (*values)[source];
     data->x.push_back(t);
     data->y.push_back(v);
     if (std::isfinite(v))
@@ -1329,54 +1341,47 @@ std::shared_ptr<const ULogCurveData> ULogViewerWindow::buildXYCurve(const QStrin
   double yLo = std::numeric_limits<double>::max();
   double yHi = std::numeric_limits<double>::lowest();
 
-  // The two signals are logged at different rates, so walk the Y series
-  // and pick the X sample nearest in time (both share the log's clock).
+  // Fields of the same message belong together sample for sample, even
+  // when consecutive messages share a timestamp. For different timebases
+  // match each Y sample to the nearest X sample.
+  const bool sharedTimebase = xs->x == ys->x;
   for (size_t i = 0; i < ys->x.size(); ++i)
   {
-    const double t = ys->x[i];
-    auto it = std::lower_bound(xs->x.begin(), xs->x.end(), t);
-    size_t idx = static_cast<size_t>(it - xs->x.begin());
-    if (idx >= xs->x.size())
+    size_t idx = i;
+    if (!sharedTimebase)
     {
-      idx = xs->x.size() - 1;
-    }
-    else if (idx > 0 && (xs->x[idx] - t) > (t - xs->x[idx - 1]))
-    {
-      --idx;
+      const double t = ys->x[i];
+      const auto it = std::lower_bound(xs->x.begin(), xs->x.end(), t);
+      idx = static_cast<size_t>(it - xs->x.begin());
+      if (idx >= xs->x.size())
+      {
+        idx = xs->x.size() - 1;
+      }
+      else if (idx > 0 && (xs->x[idx] - t) > (t - xs->x[idx - 1]))
+      {
+        --idx;
+      }
     }
 
     const double xv = xs->y[idx];
     const double yv = ys->y[i];
     out->x.push_back(xv);
     out->y.push_back(yv);
-    if (std::isfinite(xv))
+    if (std::isfinite(xv) && std::isfinite(yv))
     {
       xLo = std::min(xLo, xv);
       xHi = std::max(xHi, xv);
-    }
-    if (std::isfinite(yv))
-    {
       yLo = std::min(yLo, yv);
       yHi = std::max(yHi, yv);
     }
   }
 
-  if (out->x.empty())
+  if (xLo > xHi)
   {
     return nullptr;
   }
-  if (xLo > xHi)
-  {
-    xLo = 0.0;
-    xHi = 1.0;
-  }
-  if (yLo > yHi)
-  {
-    yLo = 0.0;
-    yHi = 1.0;
-  }
-  // Unlike a time curve, X is not sorted here - the plot's decimation
-  // falls back to drawing every point, which is correct for a trajectory.
+  // Preserve the trajectory's sample order. The plot projects XY points
+  // directly and uses these bounds for fitting.
   out->xMin = xLo;
   out->xMax = xHi;
   out->yMin = yLo;
@@ -2384,7 +2389,7 @@ void ULogViewerWindow::populateLogs()
     }
     _logTable->setItem(row, kLogColumnTime, timeItem);
 
-    auto* levelItem = new QTableWidgetItem(logLevelName(log.level));
+    auto* levelItem = new QTableWidgetItem(LogSource::MessageLog::levelName(log.level));
     levelItem->setFlags(levelItem->flags() & ~Qt::ItemIsEditable);
     _logTable->setItem(row, kLogColumnLevel, levelItem);
 

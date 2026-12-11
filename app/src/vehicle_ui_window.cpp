@@ -1,16 +1,18 @@
 #include "vehicle_ui_window.h"
 
 #include "advanced_window.h"
-#include "attitude_indicator.h"
 #include "flight_modes.h"
 #include "mission_plan_panel.h"
+#include "param_metadata.h"
 #include "screen_scaling.h"
+#include "ulog_replay_overlays.h"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
-#include <QDoubleSpinBox>
+#include <QEvent>
 #include <QFormLayout>
+#include <QFrame>
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -19,10 +21,16 @@
 #include <QMessageBox>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSignalBlocker>
 #include <QSlider>
+#include <QSplitter>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <cmath>
 
 namespace
@@ -65,7 +73,8 @@ const ApmMode kApmModes[] = {
 // Telemetry is read on a timer rather than on every message: the vehicle
 // sends attitude at 50 Hz or more, and relabelling widgets that often is
 // pure cost.
-constexpr int kUiTickMs = 200;
+constexpr int kUiTickMs = 100;
+constexpr int kRcTelemetryTimeoutMs = 2000;
 
 // One MANUAL_CONTROL per joystick poll, i.e. 25 Hz - the rate QGC uses.
 constexpr int kTrailMinMetres = 2.0;
@@ -107,143 +116,186 @@ VehicleUiWindow::VehicleUiWindow(MavlinkReceiver* receiver, QWidget* parent)
   setWindowTitle("vehicle_ui");
   setWindowFlag(Qt::Window);
 
-  auto* outer = new QVBoxLayout(this);
+  auto* windowLayout = new QVBoxLayout(this);
+  windowLayout->setContentsMargins(0, 0, 0, 0);
+  auto* content = new QWidget(this);
+  content->setObjectName("replayContent");
+  content->setStyleSheet(flightViewStyleSheet());
+  windowLayout->addWidget(content);
+  auto* outer = new QVBoxLayout(content);
+  outer->setContentsMargins(0, 0, 0, 0);
+  outer->setSpacing(0);
 
-  // --- map, with its own small toolbar --------------------------------
-  auto* mapToolbar = new QHBoxLayout;
-  mapToolbar->addWidget(new QLabel("Map:", this));
-  _mapSourceCombo = new QComboBox(this);
+  auto* header = new QFrame(content);
+  header->setObjectName("replayHeader");
+  auto* headerLayout = new QHBoxLayout(header);
+  headerLayout->setContentsMargins(8, 4, 8, 4);
+  header->setFixedHeight(ScreenScaling::scaled(50));
+  auto* preferencesButton = new QPushButton("Preferences", header);
+  preferencesButton->setCheckable(true);
+  headerLayout->addWidget(preferencesButton);
+  _flightStatus = new ULogReplayStatus(header);
+  _flightStatus->setAccessibleName("Live flight telemetry");
+  headerLayout->addWidget(_flightStatus, 1);
+  auto* commandsButton = new QPushButton("Commands", header);
+  commandsButton->setCheckable(true);
+  headerLayout->addWidget(commandsButton);
+  auto* planButton = new QPushButton("Plan", header);
+  planButton->setCheckable(true);
+  headerLayout->addWidget(planButton);
+  _view3dCheck = new QPushButton("3D", header);
+  _view3dCheck->setCheckable(true);
+  _view3dCheck->setToolTip("Switch between the flat map and the tilted 3D view. Right-drag to orbit in 3D.");
+  headerLayout->addWidget(_view3dCheck);
+  outer->addWidget(header);
+
+  auto* middle = new QSplitter(Qt::Horizontal, content);
+  middle->setChildrenCollapsible(false);
+  _map = new ULogMapWidget(middle);
+  _map->setScaleBarVisible(true);
+  _map->setEmptyMessage("Waiting for vehicle position");
+  middle->addWidget(_map);
+
+  _hud = new ULogReplayHud(_map);
+  _leftStick = new ULogStickWidget("Throttle / Yaw", false, _map);
+  _rightStick = new ULogStickWidget("Pitch / Roll", true, _map);
+  _rcPanel = new ULogReplayRcPanel(_map);
+  _mapNotice = new QLabel(_map);
+  _mapNotice->setObjectName("replayMapNotice");
+  _mapNotice->setAttribute(Qt::WA_TransparentForMouseEvents);
+
+  _messagePanel = new QFrame(_map);
+  _messagePanel->setObjectName("replayMessagePanel");
+  auto* messageLayout = new QVBoxLayout(_messagePanel);
+  messageLayout->setContentsMargins(9, 6, 9, 6);
+  messageLayout->setSpacing(4);
+  auto* messageTitle = new QLabel("STATUSTEXT", _messagePanel);
+  messageTitle->setObjectName("replayMessageTitle");
+  messageLayout->addWidget(messageTitle);
+  _messageList = new QListWidget(_messagePanel);
+  _messageList->setObjectName("replayMessages");
+  _messageList->setAccessibleName("Live flight messages");
+  _messageList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  _messageList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+  _messageList->setWordWrap(true);
+  _messageList->setTextElideMode(Qt::ElideNone);
+  _messageList->setResizeMode(QListView::Adjust);
+  messageLayout->addWidget(_messageList, 1);
+
+  _mapTools = new QFrame(_map);
+  _mapTools->setObjectName("replayTools");
+  auto* tools = new QVBoxLayout(_mapTools);
+  tools->setContentsMargins(3, 3, 3, 3);
+  tools->setSpacing(2);
+  auto* centreButton = makeFlightMapTool(_mapTools, FlightMapTool::Vehicle, "Vehicle", "Centre the map on the vehicle.");
+  connect(centreButton, &QToolButton::clicked, _map, &ULogMapWidget::centreOnVehicle);
+  tools->addWidget(centreButton);
+  auto* trackButton = makeFlightMapTool(_mapTools, FlightMapTool::Track, "Track", "Fit the flown trail on the map.");
+  connect(trackButton, &QToolButton::clicked, _map, &ULogMapWidget::zoomToTrack);
+  tools->addWidget(trackButton);
+  _measureButton = makeFlightMapTool(_mapTools, FlightMapTool::Measure, "Measure",
+                                     "Click to measure a path or area. Double-click finishes, Esc clears.");
+  _measureButton->setCheckable(true);
+  tools->addWidget(_measureButton);
+  _coordButton = makeFlightMapTool(_mapTools, FlightMapTool::Coordinates, "Coords",
+                                   "Click for WGS-84 coordinates or a point on the trail. Double-click copies, Esc clears.");
+  _coordButton->setCheckable(true);
+  tools->addWidget(_coordButton);
+  _mapTools->adjustSize();
+
+  _preferences = new QScrollArea(_map);
+  _preferences->setObjectName("replayPreferences");
+  _preferences->setWidgetResizable(true);
+  _preferences->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  auto* fields = new QWidget;
+  fields->setObjectName("replayPreferenceFields");
+  auto* preferences = new QFormLayout(fields);
+  _mapSourceCombo = new QComboBox(fields);
   for (int i = ULogMapWidget::GoogleHybrid; i <= ULogMapWidget::AMapSatellite; ++i)
   {
     _mapSourceCombo->addItem(ULogMapWidget::mapSourceName(static_cast<ULogMapWidget::MapSource>(i)), i);
   }
   connect(_mapSourceCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
           &VehicleUiWindow::onMapSourceChanged);
-  mapToolbar->addWidget(_mapSourceCombo);
+  preferences->addRow("Map source", _mapSourceCombo);
 
-  _followCheck = new QCheckBox("Follow vehicle", this);
-  // Off to start with: the view stays where it is put, so panning or
-  // zooming to look at something is not undone by the next position
-  // report. "Centre on vehicle" is the way back.
-  _followCheck->setChecked(false);
-  mapToolbar->addWidget(_followCheck);
-
-  _centreButton = new QPushButton("Centre on vehicle", this);
-  mapToolbar->addWidget(_centreButton);
-
-  // Measuring a distance and reading a coordinate are as useful in front
-  // of a flying vehicle as they are over a log - how far the next leg is,
-  // what the coordinates of that corner of the field are - so the map's
-  // two tools are offered here exactly as the log viewer's Trajectory tab
-  // offers them.
-  _measureButton = new QPushButton("Measure", this);
-  _measureButton->setCheckable(true);
-  _measureButton->setToolTip("Click the map to lay out a path: each leg is labelled with its length,\n"
-                             "and from three points on, the enclosed area is measured too.\n"
-                             "Double-click finishes it; the next click starts a new one.\n"
-                             "Right-click or Backspace undoes a point, Esc clears it.\n"
-                             "Dragging still pans the map.");
-  mapToolbar->addWidget(_measureButton);
-
-  _coordButton = new QPushButton("Coordinates", this);
-  _coordButton->setCheckable(true);
-  _coordButton->setToolTip("Click the map to read out a position in WGS-84, the datum missions and\n"
-                           "the vehicle's own position use.\n"
-                           "Clicking on the flown trail reads that point of it, with its altitude\n"
-                           "and how long ago it was flown.\n"
-                           "Double-click copies the coordinates, right-click clears the pin, Esc leaves.");
-  mapToolbar->addWidget(_coordButton);
-
-  // The same tilted view the log viewer's replay uses: the tiles on a
-  // ground plane seen from a tilted camera, with the vehicle lifted to
-  // its altitude above its own shadow. Flying, that is what makes height
-  // readable at all - on a top-down map a climb looks like nothing.
-  _view3dCheck = new QCheckBox("3D", this);
-  _view3dCheck->setToolTip("Tilt the map and lift the vehicle to its altitude.\n"
-                           "Right-drag on the map changes the tilt and bearing;\n"
-                           "click the compass to face north again.");
-  mapToolbar->addWidget(_view3dCheck);
-
-  _tiltLabel = new QLabel("Tilt:", this);
-  mapToolbar->addWidget(_tiltLabel);
-  _tiltSlider = new QSlider(Qt::Horizontal, this);
+  _followCheck = new QCheckBox("Follow vehicle", fields);
+  connect(_followCheck, &QCheckBox::toggled, _map, &ULogMapWidget::setFollowVehicle);
+  preferences->addRow(_followCheck);
+  _tiltLabel = new QLabel("Tilt", fields);
+  _tiltSlider = new QSlider(Qt::Horizontal, fields);
   _tiltSlider->setRange(0, 70);
   _tiltSlider->setValue(55);
-  _tiltSlider->setFixedWidth(ScreenScaling::scaled(80));
-  mapToolbar->addWidget(_tiltSlider);
-
-  _altScaleLabel = new QLabel("Alt x2.0:", this);
-  mapToolbar->addWidget(_altScaleLabel);
-  _altScaleSlider = new QSlider(Qt::Horizontal, this);
-  // Tenths of a factor: a 30 m climb over a 100 m course is a barely
-  // visible bump at true scale.
+  preferences->addRow(_tiltLabel, _tiltSlider);
+  _altScaleLabel = new QLabel("Altitude ×2.0", fields);
+  _altScaleSlider = new QSlider(Qt::Horizontal, fields);
   _altScaleSlider->setRange(5, 100);
   _altScaleSlider->setValue(20);
-  _altScaleSlider->setFixedWidth(ScreenScaling::scaled(80));
-  mapToolbar->addWidget(_altScaleSlider);
-
-  _statusLabel = new QLabel("Waiting for a vehicle...", this);
-  mapToolbar->addWidget(_statusLabel, /*stretch=*/1);
-  outer->addLayout(mapToolbar);
-
-  auto* middle = new QHBoxLayout;
-
-  _map = new ULogMapWidget(this);
-  _map->setFollowVehicle(_followCheck->isChecked());
-  connect(_followCheck, &QCheckBox::toggled, _map, &ULogMapWidget::setFollowVehicle);
-  connect(_centreButton, &QPushButton::clicked, _map, &ULogMapWidget::centreOnVehicle);
-
-  connect(_view3dCheck, &QCheckBox::toggled, this, [this](bool on) {
-    _map->setViewMode(on ? ULogMapWidget::Tilted3D : ULogMapWidget::Flat2D);
-    // The tilt and exaggeration controls mean nothing flat, so they follow
-    // the checkbox rather than sitting there enabled and inert.
-    _tiltLabel->setEnabled(on);
-    _tiltSlider->setEnabled(on);
-    _altScaleLabel->setEnabled(on);
-    _altScaleSlider->setEnabled(on);
+  preferences->addRow(_altScaleLabel, _altScaleSlider);
+  const auto updateViewMode = [this](bool enabled) {
+    _map->setViewMode(enabled ? ULogMapWidget::Tilted3D : ULogMapWidget::Flat2D);
+    _tiltLabel->setEnabled(enabled);
+    _tiltSlider->setEnabled(enabled);
+    _altScaleLabel->setEnabled(enabled);
+    _altScaleSlider->setEnabled(enabled);
+  };
+  connect(_view3dCheck, &QPushButton::toggled, this, updateViewMode);
+  connect(_view3dCheck, &QPushButton::toggled, this, &VehicleUiWindow::layoutOverlays);
+  connect(_tiltSlider, &QSlider::valueChanged, _map, &ULogMapWidget::setTilt);
+  connect(_map, &ULogMapWidget::tiltChanged, _tiltSlider, [this](double tilt) {
+    const QSignalBlocker blocker(_tiltSlider);
+    _tiltSlider->setValue(qRound(tilt));
   });
-  connect(_tiltSlider, &QSlider::valueChanged, _map, [this](int value) { _map->setTilt(value); });
   connect(_altScaleSlider, &QSlider::valueChanged, this, [this](int value) {
     const double factor = value / 10.0;
     _map->setAltitudeScale(factor);
-    _altScaleLabel->setText(QString("Alt x%1:").arg(factor, 0, 'f', 1));
+    _altScaleLabel->setText(QString("Altitude ×%1").arg(factor, 0, 'f', 1));
   });
+  updateViewMode(false);
   _map->setTilt(_tiltSlider->value());
   _map->setAltitudeScale(_altScaleSlider->value() / 10.0);
-  // Starts flat, so the controls start disabled with it.
-  _tiltLabel->setEnabled(false);
-  _tiltSlider->setEnabled(false);
-  _altScaleLabel->setEnabled(false);
-  _altScaleSlider->setEnabled(false);
-  middle->addWidget(_map, /*stretch=*/1);
 
-  // --- right-hand column: attitude, telemetry, commands, joystick -----
-  auto* side = new QVBoxLayout;
+  _showMessagesCheck = new QCheckBox("Show STATUSTEXT", fields);
+  _showMessagesCheck->setChecked(true);
+  connect(_showMessagesCheck, &QCheckBox::toggled, this, &VehicleUiWindow::layoutOverlays);
+  preferences->addRow(_showMessagesCheck);
+  _positionLabel = new QLabel("—", fields);
+  _altitudeLabel = new QLabel("—", fields);
+  _attitudeLabel = new QLabel("—", fields);
+  _altitudeLabel->setWordWrap(true);
+  _attitudeLabel->setWordWrap(true);
+  preferences->addRow("Position", _positionLabel);
+  preferences->addRow("Altitude", _altitudeLabel);
+  preferences->addRow("Attitude", _attitudeLabel);
+  _preferences->setWidget(fields);
+  _preferences->hide();
 
-  _attitude = new AttitudeIndicator(_receiver, this);
-  auto* attitudeRow = new QHBoxLayout;
-  attitudeRow->addStretch();
-  attitudeRow->addWidget(_attitude);
-  attitudeRow->addStretch();
-  side->addLayout(attitudeRow);
+  _commandPane = new QScrollArea(_map);
+  _commandPane->setObjectName("replayPreferences");
+  _commandPane->setWidgetResizable(true);
+  _commandPane->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  _commandPane->hide();
+  connect(preferencesButton, &QPushButton::toggled, this, [this, commandsButton](bool visible) {
+    if (visible)
+    {
+      commandsButton->setChecked(false);
+      _preferences->raise();
+    }
+    _preferences->setVisible(visible);
+    layoutOverlays();
+  });
+  connect(commandsButton, &QPushButton::toggled, this, [this, preferencesButton](bool visible) {
+    if (visible)
+    {
+      preferencesButton->setChecked(false);
+      _commandPane->raise();
+    }
+    _commandPane->setVisible(visible);
+    layoutOverlays();
+  });
 
-  auto* telemetryBox = new QGroupBox("Telemetry", this);
-  auto* telemetryForm = new QFormLayout(telemetryBox);
-  _positionLabel = new QLabel("--", telemetryBox);
-  _altitudeLabel = new QLabel("--", telemetryBox);
-  _speedLabel = new QLabel("--", telemetryBox);
-  _attitudeLabel = new QLabel("--", telemetryBox);
-  _modeLabel = new QLabel("--", telemetryBox);
-  _armedLabel = new QLabel("--", telemetryBox);
-  telemetryForm->addRow("Position:", _positionLabel);
-  telemetryForm->addRow("Altitude:", _altitudeLabel);
-  telemetryForm->addRow("Speed:", _speedLabel);
-  telemetryForm->addRow("Attitude:", _attitudeLabel);
-  telemetryForm->addRow("Mode:", _modeLabel);
-  telemetryForm->addRow("Armed:", _armedLabel);
-  side->addWidget(telemetryBox);
-
-  auto* commandBox = new QGroupBox("Commands", this);
+  auto* commandBox = new QWidget;
+  commandBox->setObjectName("replayPreferenceFields");
   auto* commandLayout = new QVBoxLayout(commandBox);
   auto* modeRow = new QHBoxLayout;
   _modeCombo = new QComboBox(commandBox);
@@ -277,17 +329,29 @@ VehicleUiWindow::VehicleUiWindow(MavlinkReceiver* receiver, QWidget* parent)
                               "Opens as a window of its own.");
   connect(_advancedButton, &QPushButton::clicked, this, &VehicleUiWindow::onAdvancedClicked);
   commandLayout->addWidget(_advancedButton);
-  side->addWidget(commandBox);
 
   // --- mission --------------------------------------------------------
   // The plan itself lives in MissionPlanPanel, laid out after QGC's
   // PlanView: an editable item list, the commands a flight is built from,
   // .plan files, and the transfer to and from the vehicle.
-  auto* missionBox = new QGroupBox("Mission", this);
+  auto* missionBox = new QGroupBox("Mission", middle);
   auto* missionBoxLayout = new QVBoxLayout(missionBox);
   _missionPanel = new MissionPlanPanel(_receiver, missionBox);
   missionBoxLayout->addWidget(_missionPanel);
-  side->addWidget(missionBox, /*stretch=*/1);
+  missionBox->setObjectName("liveMission");
+  missionBox->setMinimumWidth(ScreenScaling::scaled(340));
+  middle->addWidget(missionBox);
+  middle->setStretchFactor(0, 1);
+  middle->setStretchFactor(1, 0);
+  missionBox->hide();
+  connect(planButton, &QPushButton::toggled, this, [this, missionBox](bool visible) {
+    missionBox->setVisible(visible);
+    if (!visible)
+    {
+      _missionAddButton->setChecked(false);
+      _areaButton->setChecked(false);
+    }
+  });
 
   auto* mapToolRow = new QHBoxLayout;
   _missionAddButton = new QPushButton("Add on map", missionBox);
@@ -309,7 +373,7 @@ VehicleUiWindow::VehicleUiWindow(MavlinkReceiver* receiver, QWidget* parent)
   missionBoxLayout->addLayout(mapToolRow);
 
   // --- joystick -------------------------------------------------------
-  auto* joystickBox = new QGroupBox("Joystick", this);
+  auto* joystickBox = new QGroupBox("Joystick", commandBox);
   auto* joystickLayout = new QVBoxLayout(joystickBox);
 
   // Which device, whether it is calibrated, and the switch that sends it.
@@ -353,11 +417,17 @@ VehicleUiWindow::VehicleUiWindow(MavlinkReceiver* receiver, QWidget* parent)
   }
   axisGrid->setColumnStretch(1, 1);
   joystickLayout->addLayout(axisGrid);
-  side->addWidget(joystickBox);
+  commandLayout->addWidget(joystickBox);
+  _commandPane->setWidget(commandBox);
+  outer->addWidget(middle, 1);
 
-  side->addStretch();
-  middle->addLayout(side);
-  outer->addLayout(middle, /*stretch=*/1);
+  auto* footer = new QFrame(content);
+  footer->setObjectName("replayTransport");
+  auto* footerLayout = new QHBoxLayout(footer);
+  footerLayout->setContentsMargins(8, 5, 8, 5);
+  _statusLabel = new QLabel("Waiting for a vehicle...", footer);
+  footerLayout->addWidget(_statusLabel, 1);
+  outer->addWidget(footer);
 
   connect(_joystick, &Joystick::activeJoystickChanged, this, &VehicleUiWindow::refreshJoystickPanel);
   connect(_joystick, &Joystick::settingsChanged, this, &VehicleUiWindow::refreshJoystickPanel);
@@ -387,16 +457,19 @@ VehicleUiWindow::VehicleUiWindow(MavlinkReceiver* receiver, QWidget* parent)
   connect(_receiver, &MavlinkReceiver::vehicleStateChanged, this, &VehicleUiWindow::onVehicleStateChanged);
   connect(_receiver, &MavlinkReceiver::vehicleDiscovered, this, &VehicleUiWindow::updateControlEnabled);
   connect(_receiver, &MavlinkReceiver::commandAckReceived, this, &VehicleUiWindow::onCommandAck);
+  connect(_receiver, &MavlinkReceiver::messageReceived, this, &VehicleUiWindow::onMavlinkMessage);
+  connect(_receiver, &MavlinkReceiver::statusTextReceived, this, &VehicleUiWindow::onLiveStatusText);
+  connect(_receiver, &MavlinkReceiver::paramValueReceived, this, &VehicleUiWindow::onRcParameter);
   // The altitudes shown for a mission depend on where home is, so the
   // list is rebuilt when the vehicle first reports it.
   connect(_receiver, &MavlinkReceiver::homePositionUpdated, this, &VehicleUiWindow::refreshMissionView);
 
-  connect(_measureButton, &QPushButton::toggled, _map, &ULogMapWidget::setMeasureMode);
+  connect(_measureButton, &QToolButton::toggled, _map, &ULogMapWidget::setMeasureMode);
   // The map turns a tool off itself - on Esc, or when another tool takes
   // the left click - so the buttons follow it rather than only driving it.
-  connect(_map, &ULogMapWidget::measureModeChanged, _measureButton, &QPushButton::setChecked);
-  connect(_coordButton, &QPushButton::toggled, _map, &ULogMapWidget::setPointInfoMode);
-  connect(_map, &ULogMapWidget::pointInfoModeChanged, _coordButton, &QPushButton::setChecked);
+  connect(_map, &ULogMapWidget::measureModeChanged, _measureButton, &QToolButton::setChecked);
+  connect(_coordButton, &QToolButton::toggled, _map, &ULogMapWidget::setPointInfoMode);
+  connect(_map, &ULogMapWidget::pointInfoModeChanged, _coordButton, &QToolButton::setChecked);
 
   connect(_missionAddButton, &QPushButton::toggled, _map, &ULogMapWidget::setMissionEditMode);
   connect(_map, &ULogMapWidget::missionEditModeChanged, _missionAddButton, &QPushButton::setChecked);
@@ -429,6 +502,10 @@ VehicleUiWindow::VehicleUiWindow(MavlinkReceiver* receiver, QWidget* parent)
   refreshMissionView();
   refreshJoystickPanel();
   updateControlEnabled();
+  onPositionUpdated();
+  updateTelemetry();
+  _map->installEventFilter(this);
+  layoutOverlays();
 
   // As the main window: content laid out at its natural size and scaled to
   // fit the window, instead of a fixed 1180x720 that overflowed a smaller
@@ -448,6 +525,7 @@ void VehicleUiWindow::onPositionUpdated()
 {
   if (!_receiver->hasGlobalPosition())
   {
+    _map->setVehicle(0.0, 0.0, 0.0, 0.0, false);
     return;
   }
 
@@ -491,8 +569,8 @@ void VehicleUiWindow::onPositionUpdated()
 
 void VehicleUiWindow::onAttitudeUpdated()
 {
-  // The attitude indicator repaints itself from the receiver; the map's
-  // marker only has to be turned when there is a position to turn it at.
+  // The instrument panel refreshes on its UI timer. Keep the marker
+  // pointed in the current direction between position reports.
   if (_receiver->hasGlobalPosition())
   {
     _map->setVehicle(_receiver->latitude(), _receiver->longitude(), _receiver->altitudeRelative(),
@@ -548,61 +626,368 @@ void VehicleUiWindow::populateModes()
 
 void VehicleUiWindow::onTick()
 {
+  syncTelemetryTarget();
   updateTelemetry();
+  requestRcParameters();
+}
+
+bool VehicleUiWindow::eventFilter(QObject* watched, QEvent* event)
+{
+  if (watched == _map && event->type() == QEvent::Resize)
+  {
+    layoutOverlays();
+  }
+  return QWidget::eventFilter(watched, event);
+}
+
+void VehicleUiWindow::layoutOverlays()
+{
+  constexpr int margin = 9;
+  _mapTools->move(margin, 42);
+  const bool showMessages = _showMessagesCheck->isChecked();
+  const auto geometry = flightOverlayGeometry(_map, _mapTools, _rcPanel, showMessages);
+  _hud->setGeometry(geometry.hud);
+  _rcPanel->setGeometry(geometry.rcPanel);
+  const bool showSticks = _haveStickDisplay && !geometry.leftStick.isEmpty();
+  _leftStick->setVisible(showSticks);
+  _rightStick->setVisible(showSticks);
+  if (showSticks)
+  {
+    _leftStick->setGeometry(geometry.leftStick);
+    _rightStick->setGeometry(geometry.rightStick);
+  }
+  _mapNotice->adjustSize();
+  _mapNotice->move((_map->width() - _mapNotice->width()) / 2, margin);
+  _mapNotice->setVisible(!_mapNotice->text().isEmpty());
+  _messagePanel->setVisible(showMessages);
+  if (showMessages)
+  {
+    const auto* scrollbar = _messageList->verticalScrollBar();
+    const bool follow = geometry.messages.size() != _messagePanel->size() && scrollbar->value() == scrollbar->maximum();
+    _messagePanel->setGeometry(geometry.messages);
+    if (follow)
+    {
+      QTimer::singleShot(0, _messageList, &QListView::scrollToBottom);
+    }
+  }
+  const int left = _mapTools->geometry().right() + margin;
+  const int bottom = _map->height() - 18 - margin;
+  for (auto* pane : { _preferences, _commandPane })
+  {
+    const QWidget* fields = pane->widget();
+    const int width = std::min(336, _map->width() - left - margin);
+    const int height = std::max(fields->sizeHint().height(), fields->heightForWidth(width - 2)) + 6;
+    pane->setGeometry(left, 42, width, std::min(height, std::max(1, bottom - 42)));
+  }
+}
+
+void VehicleUiWindow::syncTelemetryTarget()
+{
+  if (!_receiver->hasVehicle() ||
+      (_targetSystem == _receiver->targetSystem() && _targetComponent == _receiver->targetComponent()))
+  {
+    return;
+  }
+  if (_targetSystem >= 0)
+  {
+    _messageList->clear();
+  }
+  _targetSystem = _receiver->targetSystem();
+  _targetComponent = _receiver->targetComponent();
+  _batteryId = -1;
+  _batteryPercent = -1;
+  _systemBatteryPercent = -1;
+  _readyToArm = -1;
+  _rcRssi = -1;
+  _rcSampleAge.invalidate();
+  _fullRcSample = false;
+  _rcParameters.clear();
+  _rcRequests.clear();
+  _requestedRcParameters.clear();
+  _rcLayoutDirty = true;
+  if (_receiver->autopilotType() == MAV_AUTOPILOT_PX4)
+  {
+    _rcRequests = ParamMetadata::namesStartingWith("RC_MAP_");
+    for (const QString& name : ParamMetadata::namesStartingWith("RC_"))
+    {
+      if (name.endsWith("_TH"))
+      {
+        _rcRequests.append(name);
+      }
+    }
+  }
+}
+
+void VehicleUiWindow::onMavlinkMessage(const mavlink_message_t& message)
+{
+  if (!_receiver->hasVehicle() || message.sysid != _receiver->targetSystem())
+  {
+    return;
+  }
+  syncTelemetryTarget();
+  if (message.msgid == MAVLINK_MSG_ID_BATTERY_STATUS)
+  {
+    mavlink_battery_status_t battery{};
+    mavlink_msg_battery_status_decode(&message, &battery);
+    const bool valid = battery.battery_remaining >= 0 && battery.battery_remaining <= 100;
+    if (battery.id == _batteryId || (valid && (battery.id == 0 || _batteryId < 0)))
+    {
+      _batteryId = valid ? battery.id : -1;
+      _batteryPercent = valid ? battery.battery_remaining : -1;
+    }
+  }
+  else if (message.msgid == MAVLINK_MSG_ID_SYS_STATUS)
+  {
+    mavlink_sys_status_t status{};
+    mavlink_msg_sys_status_decode(&message, &status);
+    _systemBatteryPercent = status.battery_remaining >= 0 && status.battery_remaining <= 100
+                              ? status.battery_remaining : -1;
+    if (status.onboard_control_sensors_present & MAV_SYS_STATUS_PREARM_CHECK)
+    {
+      _readyToArm = (status.onboard_control_sensors_health & MAV_SYS_STATUS_PREARM_CHECK) != 0 ? 1 : 0;
+    }
+    else
+    {
+      _readyToArm = -1;
+    }
+  }
+  else if (message.msgid == MAVLINK_MSG_ID_RC_CHANNELS && message.compid == _targetComponent)
+  {
+    mavlink_rc_channels_t channels{};
+    mavlink_msg_rc_channels_decode(&message, &channels);
+    _rcPwm = { channels.chan1_raw, channels.chan2_raw, channels.chan3_raw, channels.chan4_raw,
+               channels.chan5_raw, channels.chan6_raw, channels.chan7_raw, channels.chan8_raw,
+               channels.chan9_raw, channels.chan10_raw, channels.chan11_raw, channels.chan12_raw,
+               channels.chan13_raw, channels.chan14_raw, channels.chan15_raw, channels.chan16_raw,
+               channels.chan17_raw, channels.chan18_raw };
+    const int count = std::min<int>(channels.chancount, _rcPwm.size());
+    std::fill(_rcPwm.begin() + count, _rcPwm.end(), 0);
+    _rcRssi = channels.rssi == UINT8_MAX ? -1 : channels.rssi;
+    _fullRcSample = true;
+    _rcSampleAge.restart();
+    refreshRcPanel();
+  }
+  else if (message.msgid == MAVLINK_MSG_ID_RC_CHANNELS_RAW && message.compid == _targetComponent &&
+           (!_fullRcSample || !_rcSampleAge.isValid() || _rcSampleAge.elapsed() >= kRcTelemetryTimeoutMs))
+  {
+    mavlink_rc_channels_raw_t channels{};
+    mavlink_msg_rc_channels_raw_decode(&message, &channels);
+    if (channels.port == 0)
+    {
+      _rcPwm = { channels.chan1_raw, channels.chan2_raw, channels.chan3_raw, channels.chan4_raw,
+                 channels.chan5_raw, channels.chan6_raw, channels.chan7_raw, channels.chan8_raw };
+      _rcRssi = channels.rssi == UINT8_MAX ? -1 : channels.rssi;
+      _fullRcSample = false;
+      _rcSampleAge.restart();
+      refreshRcPanel();
+    }
+  }
+}
+
+void VehicleUiWindow::onLiveStatusText(const QString& text, quint8 severity)
+{
+  const auto* scrollbar = _messageList->verticalScrollBar();
+  const bool follow = scrollbar->value() == scrollbar->maximum();
+  const char level = severity <= MAV_SEVERITY_DEBUG ? static_cast<char>('0' + severity) : '?';
+  auto* item = new QListWidgetItem(QString("%1  [%2]  %3").arg(QTime::currentTime().toString("HH:mm:ss"),
+                                                                LogSource::MessageLog::levelName(level), text));
+  item->setForeground(flightMessageColor(level));
+  _messageList->addItem(item);
+  if (_messageList->count() > 1000)
+  {
+    delete _messageList->takeItem(0);
+  }
+  if (follow)
+  {
+    _messageList->scrollToBottom();
+  }
+}
+
+void VehicleUiWindow::onRcParameter(const QString& name, double value)
+{
+  if (!name.startsWith("RC_MAP_") && !_requestedRcParameters.contains(name))
+  {
+    return;
+  }
+  syncTelemetryTarget();
+  const auto [it, inserted] = _rcParameters.try_emplace(name.toStdString(), value);
+  if (!inserted && it->second == value)
+  {
+    return;
+  }
+  it->second = value;
+  _rcLayoutDirty = true;
+  if (name.startsWith("RC_MAP_") && name != "RC_MAP_FLTM_BTN" &&
+      value >= 1 && value <= ULogRcInputLayout::ChannelCount && std::floor(value) == value)
+  {
+    const QString prefix = QString("RC%1_").arg(static_cast<int>(value));
+    for (const QString& suffix : { QString("MIN"), QString("TRIM"), QString("MAX"), QString("REV") })
+    {
+      const QString calibration = prefix + suffix;
+      if (!_requestedRcParameters.contains(calibration) && !_rcRequests.contains(calibration))
+      {
+        _rcRequests.append(calibration);
+      }
+    }
+  }
+}
+
+void VehicleUiWindow::requestRcParameters()
+{
+  if (!isVisible())
+  {
+    return;
+  }
+  while (!_rcRequests.isEmpty())
+  {
+    const QString name = _rcRequests.takeFirst();
+    if (!_requestedRcParameters.contains(name) &&
+        _rcParameters.find(name.toStdString()) == _rcParameters.end())
+    {
+      _requestedRcParameters.insert(name);
+      _receiver->requestParam(name);
+      return;
+    }
+  }
+}
+
+void VehicleUiWindow::refreshRcPanel()
+{
+  if (_rcLayoutDirty)
+  {
+    _rcLayoutDirty = false;
+    _rcLayout.configure(_rcParameters);
+    _rcPanel->setControls(_rcLayout.controls());
+    layoutOverlays();
+  }
+  const bool fresh = _rcSampleAge.isValid() && _rcSampleAge.elapsed() < kRcTelemetryTimeoutMs;
+  std::vector<ULogReplayRcValue> values;
+  values.reserve(_rcLayout.controls().size());
+  std::array<double, kStickCount> axes{};
+  std::array<bool, kStickCount> haveAxis{};
+  const QString axisParameters[kStickCount] = { "RC_MAP_ROLL", "RC_MAP_PITCH", "RC_MAP_YAW", "RC_MAP_THROTTLE" };
+  for (const auto& control : _rcLayout.controls())
+  {
+    const int pwm = _rcPwm[control.channel - 1];
+    const bool present = fresh && pwm > 0 && pwm < UINT16_MAX;
+    values.push_back(present ? _rcLayout.read(control, pwm) : ULogReplayRcValue{});
+    if (present)
+    {
+      for (int i = 0; i < kStickCount; ++i)
+      {
+        if (control.parameter == axisParameters[i])
+        {
+          axes[i] = _rcLayout.normalized(control.channel, pwm);
+          haveAxis[i] = true;
+        }
+      }
+    }
+  }
+  _rcPanel->setValues(std::move(values));
+
+  const bool haveLeft = haveAxis[Joystick::YawFunction] && haveAxis[Joystick::ThrottleFunction];
+  const bool haveRight = haveAxis[Joystick::PitchFunction] && haveAxis[Joystick::RollFunction];
+  const bool haveJoystick = _joystick->isOpen() && _joystick->calibrated();
+  _leftStick->setValues(haveLeft ? axes[Joystick::YawFunction] : _joystickAxes[Joystick::YawFunction],
+                        haveLeft ? axes[Joystick::ThrottleFunction] : _joystickAxes[Joystick::ThrottleFunction],
+                        haveLeft || haveJoystick);
+  _rightStick->setValues(haveRight ? axes[Joystick::RollFunction] : _joystickAxes[Joystick::RollFunction],
+                         haveRight ? axes[Joystick::PitchFunction] : _joystickAxes[Joystick::PitchFunction],
+                         haveRight || haveJoystick);
+  const bool showSticks = haveLeft || haveRight || haveJoystick;
+  if (showSticks != _haveStickDisplay)
+  {
+    _haveStickDisplay = showSticks;
+    layoutOverlays();
+  }
 }
 
 void VehicleUiWindow::updateTelemetry()
 {
+  ULogReplayState state;
   if (_receiver->hasGlobalPosition())
   {
-    _positionLabel->setText(
-        QString("%1, %2").arg(_receiver->latitude(), 0, 'f', 7).arg(_receiver->longitude(), 0, 'f', 7));
+    state.hasPosition = true;
+    state.lat = _receiver->latitude();
+    state.lon = _receiver->longitude();
+    state.altitudeFromHome = true;
+    state.relativeAltMeters = _receiver->altitudeRelative();
+    _positionLabel->setText(QString("%1, %2").arg(state.lat, 0, 'f', 7).arg(state.lon, 0, 'f', 7));
     QString altitudeText = QString("%1 m rel  |  %2 m AMSL")
-                               .arg(_receiver->altitudeRelative(), 0, 'f', 1)
+                               .arg(state.relativeAltMeters, 0, 'f', 1)
                                .arg(_receiver->altitudeAmsl(), 0, 'f', 1);
     if (_receiver->hasHomePosition())
     {
-      // The datum the "rel" figure and every relative waypoint share.
       altitudeText += QString("  (home %1 m)").arg(_receiver->homeAltitudeAmsl(), 0, 'f', 1);
+      setFlightDistance(state, _receiver->homeLatitude(), _receiver->homeLongitude(), true);
+    }
+    else if (!_trail.isEmpty())
+    {
+      setFlightDistance(state, _trail.front().lat, _trail.front().lon, false);
     }
     _altitudeLabel->setText(altitudeText);
   }
+  else
+  {
+    _positionLabel->setText("—");
+    _altitudeLabel->setText("—");
+  }
   if (_receiver->hasVfrHud())
   {
-    _speedLabel->setText(QString("%1 m/s  |  climb %2 m/s")
-                             .arg(_receiver->groundSpeed(), 0, 'f', 1)
-                             .arg(_receiver->climbRate(), 0, 'f', 1));
+    state.groundSpeed = _receiver->groundSpeed();
+    state.climbRate = _receiver->climbRate();
   }
   if (_receiver->hasAttitude())
   {
-    const double toDeg = 180.0 / M_PI;
-    double headingDeg = _receiver->yaw() * toDeg;
-    if (headingDeg < 0.0)
-    {
-      headingDeg += 360.0;
-    }
-    _attitudeLabel->setText(QString("roll %1%4  pitch %2%4  hdg %3%4")
-                                .arg(_receiver->roll() * toDeg, 0, 'f', 1)
-                                .arg(_receiver->pitch() * toDeg, 0, 'f', 1)
-                                .arg(headingDeg, 0, 'f', 0)
-                                .arg(QChar(ushort(0x00B0))));
+    constexpr double toDeg = 180.0 / M_PI;
+    state.hasAttitude = true;
+    state.rollDeg = _receiver->roll() * toDeg;
+    state.pitchDeg = _receiver->pitch() * toDeg;
+    state.yawDeg = _receiver->yaw() * toDeg;
+    const double headingDeg = state.yawDeg < 0.0 ? state.yawDeg + 360.0 : state.yawDeg;
+    _attitudeLabel->setText(QString("roll %1°  pitch %2°  hdg %3°")
+                             .arg(state.rollDeg, 0, 'f', 1)
+                             .arg(state.pitchDeg, 0, 'f', 1)
+                             .arg(headingDeg, 0, 'f', 0));
   }
   if (_receiver->hasVehicleState())
   {
-    const QString mode = mavlinkFlightModeName(_receiver->autopilotType(), _receiver->customMode(),
-                                               _receiver->baseMode());
-    _modeLabel->setText(mode);
-    // PX4 takes mode changes as a SET_MODE message, which it does not
-    // acknowledge - the heartbeat coming back in the requested mode is
-    // the only confirmation there is.
-    if (!_pendingModeName.isEmpty() && mode == _pendingModeName)
+    state.hasMode = true;
+    state.modeName = mavlinkFlightModeName(_receiver->autopilotType(), _receiver->customMode(), _receiver->baseMode());
+    state.armed = _receiver->armed() ? 1 : 0;
+    if (!_pendingModeName.isEmpty() && state.modeName == _pendingModeName)
     {
-      setStatus(QString("Mode is now %1.").arg(mode), "#2eb82e");
+      setStatus(QString("Mode is now %1.").arg(state.modeName), "#2eb82e");
       _pendingModeName.clear();
     }
-    const bool armed = _receiver->armed();
-    _armedLabel->setText(armed ? "ARMED" : "Disarmed");
-    _armedLabel->setStyleSheet(armed ? "color: #ff5252; font-weight: bold;" : "color: #2eb82e;");
+  }
+
+  const auto& primaryGps = _receiver->gpsInfo(MavlinkReceiver::GpsRight);
+  const auto& gps = primaryGps.received ? primaryGps : _receiver->gpsInfo(MavlinkReceiver::GpsLeft);
+  if (gps.received)
+  {
+    state.gpsFixType = gps.fixType;
+    state.satellites = gps.satellites == UINT8_MAX ? -1 : gps.satellites;
+  }
+  state.readyToArm = _readyToArm;
+  const int battery = _batteryPercent >= 0 ? _batteryPercent : _systemBatteryPercent;
+  if (battery >= 0)
+  {
+    state.batteryPercent = battery;
+  }
+  if (_rcSampleAge.isValid() && _rcSampleAge.elapsed() < kRcTelemetryTimeoutMs)
+  {
+    state.rcRssi = _rcRssi;
+  }
+  _hud->setState(state);
+  _flightStatus->setState(state);
+  refreshRcPanel();
+
+  const QString notice = state.gpsFixType >= 0 && state.gpsFixType < 3 ? "No 3D GPS fix" : QString();
+  if (_mapNotice->text() != notice)
+  {
+    _mapNotice->setText(notice);
+    layoutOverlays();
   }
 }
 
@@ -822,10 +1207,10 @@ void VehicleUiWindow::refreshJoystickPanel()
 
 void VehicleUiWindow::onJoystickAxisValues(float roll, float pitch, float yaw, float throttle)
 {
-  const float values[kStickCount] = { roll, pitch, yaw, throttle };
+  _joystickAxes = { roll, pitch, yaw, throttle };
   for (int i = 0; i < kStickCount; ++i)
   {
-    _axisBars[i]->setValue(static_cast<int>(std::lround(values[i] * 1000.0f)));
+    _axisBars[i]->setValue(static_cast<int>(std::lround(_joystickAxes[i] * 1000.0f)));
   }
 }
 

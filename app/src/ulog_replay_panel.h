@@ -4,27 +4,26 @@
 #include <QWidget>
 
 class QCheckBox;
+class QFrame;
 class QSplitter;
 class QComboBox;
 class QLabel;
+class QListView;
 class QPushButton;
+class QScrollArea;
 class QSlider;
 class QTimer;
 
-class ULogAttitudeWidget;
+class ULogReplayHud;
+class ULogReplayMessageModel;
+class ULogReplayRcPanel;
+class ULogReplayStatus;
 class ULogMapWidget;
 class ULogReplayTrack;
 class ULogStickWidget;
 
-// Replay tab: the flight played back over the map, with the vehicle's
-// attitude and RC sticks alongside it.
-//
-// Modeled on flight_review's 3D view (app/plot_app/templates/3d.html): the
-// track is drawn on the map with the model moving along it, the sticks sit
-// in the bottom-right corner, and a transport bar underneath scrubs time
-// and sets the playback speed (0.25x .. 10x). The rendering is plain
-// QPainter rather than Cesium in a web view, matching the way the rest of
-// this app draws its map and plots.
+// Replay tab: flight instruments and logged telemetry over the moving map,
+// with playback controls and optional synchronized plots underneath.
 class ULogReplayPanel : public QWidget
 {
   Q_OBJECT
@@ -64,31 +63,34 @@ private:
   void setPlaying(bool playing);
   void setTime(double seconds);
   void refreshState();
+  void refreshMessages();
   void layoutOverlays();
   void updateSummary();
 
   const ULogReplayTrack* _track = nullptr;
 
   ULogMapWidget* _map;
-  ULogAttitudeWidget* _attitude;
+  ULogReplayHud* _hud;
+  ULogReplayStatus* _status;
   ULogStickWidget* _leftStick;   // throttle / yaw
   ULogStickWidget* _rightStick;  // pitch / roll
-  QLabel* _modeLabel;            // flight mode in force, under the sticks
+  ULogReplayRcPanel* _rcPanel;
+  QLabel* _mapNotice;
+  QFrame* _mapTools;
+  QScrollArea* _preferences;
+  QCheckBox* _showSticksCheck;
+  QCheckBox* _showMessagesCheck;
+  QFrame* _messagePanel;
+  QLabel* _messagePlaceholder;
+  QListView* _messageView;
+  ULogReplayMessageModel* _messageModel;
 
   QSplitter* _splitter;
   QWidget* _plotArea = nullptr;
   QCheckBox* _showPlotsCheck;
 
   QComboBox* _mapSourceCombo;
-  QCheckBox* _followCheck;
-  QCheckBox* _view3dCheck;
-  QPushButton* _measureButton;
-  QPushButton* _coordButton;
-  QLabel* _tiltLabel;
-  QSlider* _tiltSlider;
-  QLabel* _altScaleLabel;
-  QSlider* _altScaleSlider;
-  QSlider* _modelSizeSlider;
+  QPushButton* _view3dButton;
   QLabel* _summaryLabel;
 
   QPushButton* _playButton;

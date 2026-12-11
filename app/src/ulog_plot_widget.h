@@ -112,7 +112,8 @@ public:
   int curveCount() const { return _curves.size(); }
   QStringList curveNames() const;
 
-  // Full data extent across every curve on this plot.
+  // Full extent of visible curves, or of the hidden curves if all are hidden.
+  // Returns an empty rectangle if there are no samples.
   QRectF dataBounds() const;
 
   // X range currently displayed. Setting it is how the owning grid keeps
@@ -121,7 +122,7 @@ public:
   double viewXMax() const { return _xMax; }
   void setViewXRange(double xMin, double xMax);
 
-  void zoomToFit();
+  bool zoomToFit();
 
   // Vertical time cursor, shared across plots by the owning grid.
   void setTrackerTime(double t, bool visible);
@@ -202,6 +203,7 @@ private:
     // without this the (O(samples)) decimation pass would rerun constantly
     // for data that hasn't changed.
     QPolygonF cachedPoly;
+    QVector<int> segmentStarts;  // XY only, one entry per run of finite coordinate pairs.
     bool cacheValid = false;
     bool cacheDecimated = false;
   };
@@ -258,6 +260,7 @@ private:
   // denser than the canvas), which the painter uses to decide whether
   // antialiasing is worth its cost.
   bool decimate(const ULogCurveData& data, const QRectF& canvas, QPolygonF& out) const;
+  void projectXYCurve(Curve& curve, const QRectF& canvas) const;
   // Asks for a colour and applies it - from the context menu, or from a
   // click on the curve's legend row.
   void pickCurveColor(const QString& name);

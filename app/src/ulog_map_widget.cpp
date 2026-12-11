@@ -59,6 +59,8 @@ constexpr int kRepaintCoalesceMs = 33;
 constexpr int kRepaintBusyMs = 125;
 
 constexpr double kPi = 3.14159265358979323846;
+
+double groundDistanceMetres(double lat1, double lon1, double lat2, double lon2);
 }  // namespace
 
 ULogMapWidget::ULogMapWidget(QWidget* parent) : QWidget(parent)
@@ -332,7 +334,7 @@ void ULogMapWidget::setTrack(const QVector<ULogGpsFix>& track, bool refit)
   update();
 }
 
-void ULogMapWidget::clearTrack()
+void ULogMapWidget::clearTrack(bool resetView)
 {
   _track.clear();
   _projected.clear();
@@ -341,6 +343,10 @@ void ULogMapWidget::clearTrack()
   ++_trackGeneration;
   invalidateCaches();
   _vehicleVisible = false;
+  if (resetView)
+  {
+    _hasCenter = false;
+  }
   update();
 }
 
@@ -381,7 +387,7 @@ void ULogMapWidget::setMapSource(MapSource source)
   {
     return;
   }
-  const bool datumChanged = sourceUsesGcj02();
+  const bool wasGcj02 = sourceUsesGcj02();
   _source = source;
   // Cached tiles belong to the previous provider. In-flight replies do
   // too, but their keys carry the old source, so they simply land in a
@@ -391,9 +397,25 @@ void ULogMapWidget::setMapSource(MapSource source)
   _wanted.clear();
   _wantedKeys.clear();
   // Switching between WGS-84 and GCJ-02 providers moves every point.
-  if (datumChanged != sourceUsesGcj02())
+  if (wasGcj02 != sourceUsesGcj02())
   {
     _projectedValid = false;
+    if (_hasCenter)
+    {
+      const double lat = tileYToLat(_centerTile.y(), _zoom);
+      const double lon = tileXToLon(_centerTile.x(), _zoom);
+      double centreLat = lat;
+      double centreLon = lon;
+      if (wasGcj02)
+      {
+        gcj02ToWgs84(lat, lon, centreLat, centreLon);
+      }
+      else
+      {
+        wgs84ToGcj02(lat, lon, centreLat, centreLon);
+      }
+      _centerTile = QPointF(lonToTileX(centreLon, _zoom), latToTileY(centreLat, _zoom));
+    }
   }
   update();
 }
@@ -729,6 +751,18 @@ void ULogMapWidget::resizeEvent(QResizeEvent* event)
   update();
 }
 
+void ULogMapWidget::setScaleBarVisible(bool visible)
+{
+  _showScaleBar = visible;
+  update();
+}
+
+void ULogMapWidget::setEmptyMessage(const QString& text)
+{
+  _emptyMessage = text;
+  update();
+}
+
 void ULogMapWidget::paintEvent(QPaintEvent*)
 {
   QPainter painter(this);
@@ -737,9 +771,7 @@ void ULogMapWidget::paintEvent(QPaintEvent*)
   {
     painter.fillRect(rect(), QColor(0x20, 0x20, 0x20));
     painter.setPen(palette().color(QPalette::PlaceholderText));
-    painter.drawText(rect(), Qt::AlignCenter,
-                      _track.isEmpty() ? "No GPS track in this log (needs vehicle_gps_position with fix_type >= 3)."
-                                        : "Loading map...");
+    painter.drawText(rect(), Qt::AlignCenter, _track.isEmpty() ? _emptyMessage : QStringLiteral("Loading map..."));
     return;
   }
 
@@ -757,6 +789,35 @@ void ULogMapWidget::paintEvent(QPaintEvent*)
   paintMission(painter);
   paintMeasure(painter);
   paintPickedPoint(painter);
+
+  if (_showScaleBar)
+  {
+    const QPointF start(12, 29);
+    constexpr double maxWidth = 108.0;
+    double lat1, lon1, lat2, lon2;
+    if (screenToMap(start, &lat1, &lon1) && screenToMap(start + QPointF(maxWidth, 0), &lat2, &lon2))
+    {
+      const double maxMetres = groundDistanceMetres(lat1, lon1, lat2, lon2);
+      if (std::isfinite(maxMetres) && maxMetres > 0.0)
+      {
+        const double decade = std::pow(10.0, std::floor(std::log10(maxMetres)));
+        const double multiple = maxMetres / decade;
+        const double metres = (multiple >= 5.0 ? 5.0 : (multiple >= 2.0 ? 2.0 : 1.0)) * decade;
+        const double endX = start.x() + maxWidth * metres / maxMetres;
+        const QString label = metres >= 1000.0 ? QString("%1 km").arg(metres / 1000.0)
+                                               : QString("%1 m").arg(metres);
+        painter.save();
+        painter.fillRect(QRectF(7, 7, std::max(endX, 16.0 + painter.fontMetrics().horizontalAdvance(label)), 28),
+                         QColor(13, 23, 27, 215));
+        painter.setPen(QPen(Qt::white, 1.5));
+        painter.drawText(QPointF(start.x(), 21), label);
+        painter.drawLine(start, QPointF(endX, start.y()));
+        painter.drawLine(start, start - QPointF(0, 5));
+        painter.drawLine(QPointF(endX, start.y()), QPointF(endX, start.y() - 5));
+        painter.restore();
+      }
+    }
+  }
 
   // Scale/attribution strip.
   painter.setRenderHint(QPainter::Antialiasing, false);
@@ -1783,7 +1844,13 @@ void ULogMapWidget::setTilt(double degrees)
 {
   // Past ~70 degrees the ground fills the view with horizon-distance
   // tiles and the track flattens into the terrain, so it is capped.
-  _tiltDeg = std::max(0.0, std::min(70.0, degrees));
+  const double tilt = std::clamp(degrees, 0.0, 70.0);
+  if (tilt == _tiltDeg)
+  {
+    return;
+  }
+  _tiltDeg = tilt;
+  emit tiltChanged(_tiltDeg);
   update();
 }
 

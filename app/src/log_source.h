@@ -28,6 +28,25 @@ public:
     char level = 'I';
     uint64_t timestamp = 0;  // microseconds
     std::string message;
+
+    static const char* levelName(char level)
+    {
+      switch (level)
+      {
+        case '0': return "EMERGENCY";
+        case '1': return "ALERT";
+        case '2': return "CRITICAL";
+        case '3':
+        case 'E': return "ERROR";
+        case '4':
+        case 'W': return "WARNING";
+        case '5': return "NOTICE";
+        case '6':
+        case 'I': return "INFO";
+        case '7': return "DEBUG";
+        default: return "UNKNOWN";
+      }
+    }
   };
 
   // One timeseries per logged topic instance (multi-instance topics get a

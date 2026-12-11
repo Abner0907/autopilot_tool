@@ -240,37 +240,37 @@ void ULogPlotWidget::setUnresolvedCurves(const QJsonArray& curves, bool wasXY)
 
 QRectF ULogPlotWidget::dataBounds() const
 {
-  if (_curves.isEmpty())
-  {
-    return QRectF(0.0, 0.0, 1.0, 1.0);
-  }
-
   double xMin = std::numeric_limits<double>::max();
   double xMax = std::numeric_limits<double>::lowest();
   double yMin = std::numeric_limits<double>::max();
   double yMax = std::numeric_limits<double>::lowest();
-  for (const Curve& c : _curves)
-  {
-    if (c.hidden)
+  const auto includeCurve = [&](const Curve& c) {
+    if (c.data->x.empty())
     {
-      continue;  // fitting to a curve that is not drawn would look wrong
+      return;
     }
     xMin = std::min(xMin, c.data->xMin);
     xMax = std::max(xMax, c.data->xMax);
     yMin = std::min(yMin, c.data->yMin);
     yMax = std::max(yMax, c.data->yMax);
-  }
-  if (xMax <= xMin && yMax <= yMin)
+  };
+  for (const Curve& c : _curves)
   {
-    // Every curve hidden: fall back to their full extent rather than the
-    // 0..1 placeholder, so unhiding one does not jump the view.
+    if (!c.hidden)
+    {
+      includeCurve(c);
+    }
+  }
+  if (xMax < xMin)
+  {
     for (const Curve& c : _curves)
     {
-      xMin = std::min(xMin, c.data->xMin);
-      xMax = std::max(xMax, c.data->xMax);
-      yMin = std::min(yMin, c.data->yMin);
-      yMax = std::max(yMax, c.data->yMax);
+      includeCurve(c);
     }
+  }
+  if (xMax < xMin)
+  {
+    return {};
   }
   if (xMax <= xMin)
   {
@@ -284,14 +284,19 @@ QRectF ULogPlotWidget::dataBounds() const
   return QRectF(QPointF(xMin, yMin), QPointF(xMax, yMax));
 }
 
-void ULogPlotWidget::zoomToFit()
+bool ULogPlotWidget::zoomToFit()
 {
-  const QRectF bounds = dataBounds();
+  const QRectF data = dataBounds();
+  const bool hasSamples = data.isValid();
+  const QRectF bounds = hasSamples ? data : QRectF(0.0, 0.0, 1.0, 1.0);
   _xMin = bounds.left();
   _xMax = bounds.right();
+  _yMin = bounds.top();
+  _yMax = bounds.bottom();
   _autoY = true;
   recomputeYRange();
   update();
+  return hasSamples;
 }
 
 void ULogPlotWidget::setViewXRange(double xMin, double xMax)
@@ -339,7 +344,50 @@ void ULogPlotWidget::recomputeYRange()
     double lo = 0.0;
     double hi = 0.0;
     bool found = false;
-    ulogCurveYRange(*c.data, _xMin, _xMax, lo, hi, found);
+    if (_isXY)
+    {
+      // XY samples are in flight order, so there is no sorted X interval
+      // to look up. Include where a line enters or leaves the visible span.
+      const auto& data = *c.data;
+      const auto includeY = [&](double y) {
+        lo = found ? std::min(lo, y) : y;
+        hi = found ? std::max(hi, y) : y;
+        found = true;
+      };
+      const bool connects = _style != Dots && _style != Sticks;
+      for (size_t i = 0; i < data.x.size(); ++i)
+      {
+        const double x = data.x[i];
+        const double y = data.y[i];
+        if (!std::isfinite(x) || !std::isfinite(y))
+        {
+          continue;
+        }
+        if (x >= _xMin && x <= _xMax)
+        {
+          includeY(y);
+        }
+        if (!connects || i == 0 || !std::isfinite(data.x[i - 1]) || !std::isfinite(data.y[i - 1]))
+        {
+          continue;
+        }
+        const double lastX = data.x[i - 1];
+        const double lastY = data.y[i - 1];
+        const double left = std::min(lastX, x);
+        const double right = std::max(lastX, x);
+        for (double edge : { _xMin, _xMax })
+        {
+          if (left < edge && edge < right)
+          {
+            includeY(_style == Steps ? lastY : lastY + (edge - lastX) / (x - lastX) * (y - lastY));
+          }
+        }
+      }
+    }
+    else
+    {
+      ulogCurveYRange(*c.data, _xMin, _xMax, lo, hi, found);
+    }
     if (found)
     {
       yMin = std::min(yMin, lo);
@@ -382,7 +430,10 @@ void ULogPlotWidget::setReplayMarker(double t, bool visible)
   }
   _replayTime = t;
   _replayVisible = visible;
-  scheduleUpdate();
+  if (!_isXY)
+  {
+    scheduleUpdate();
+  }
 }
 
 void ULogPlotWidget::setTrackerTime(double t, bool visible)
@@ -517,6 +568,7 @@ void ULogPlotWidget::addXYCurve(const QString& label, const QStringList& sourceN
   {
     _curves.clear();
     _isXY = true;
+    _trackerVisible = false;
   }
 
   Curve curve;
@@ -564,6 +616,7 @@ void ULogPlotWidget::setCurveStyle(CurveStyle style)
   }
   _style = style;
   // Steps changes the polyline's geometry, so its cached form is stale.
+  _yDirty = _yDirty || _isXY;
   invalidateCurveCache();
   update();
 }
@@ -641,6 +694,36 @@ bool ULogPlotWidget::decimate(const ULogCurveData& d, const QRectF& canvas, QPol
   return ulogDecimateCurve(
       d, _xMin, _xMax, static_cast<int>(canvas.width()), _style == Steps,
       [&](double x) { return xToPixel(x, canvas); }, [&](double y) { return yToPixel(y, canvas); }, poly);
+}
+
+void ULogPlotWidget::projectXYCurve(Curve& curve, const QRectF& canvas) const
+{
+  const auto& data = *curve.data;
+  QPolygonF& poly = curve.cachedPoly;
+  poly.clear();
+  curve.segmentStarts.clear();
+  poly.reserve(static_cast<int>(data.x.size()));
+  bool startOfSegment = true;
+  for (size_t i = 0; i < data.x.size(); ++i)
+  {
+    if (!std::isfinite(data.x[i]) || !std::isfinite(data.y[i]))
+    {
+      startOfSegment = true;
+      continue;
+    }
+    const QPointF point(xToPixel(data.x[i], canvas), yToPixel(data.y[i], canvas));
+    if (startOfSegment)
+    {
+      curve.segmentStarts.append(poly.size());
+      startOfSegment = false;
+    }
+    else if (_style == Steps)
+    {
+      poly.append(QPointF(point.x(), poly.last().y()));
+    }
+    poly.append(point);
+  }
+  curve.cacheDecimated = false;
 }
 
 void ULogPlotWidget::niceTicks(double lo, double hi, int maxTicks, QVector<double>& ticks)
@@ -960,7 +1043,14 @@ void ULogPlotWidget::paintStaticLayer(QPainter& p, const QRectF& canvas, QVector
     }
     if (!c.cacheValid)
     {
-      c.cacheDecimated = decimate(*c.data, canvas, c.cachedPoly);
+      if (_isXY)
+      {
+        projectXYCurve(c, canvas);
+      }
+      else
+      {
+        c.cacheDecimated = decimate(*c.data, canvas, c.cachedPoly);
+      }
       c.cacheValid = true;
     }
     const QPolygonF& poly = c.cachedPoly;
@@ -1001,6 +1091,24 @@ void ULogPlotWidget::paintStaticLayer(QPainter& p, const QRectF& canvas, QVector
         sticks.append(QLineF(pt.x(), baseline, pt.x(), pt.y()));
       }
       p.drawLines(sticks);
+    }
+    else if (_isXY)
+    {
+      for (int i = 0; i < c.segmentStarts.size(); ++i)
+      {
+        const int start = c.segmentStarts[i];
+        const int end = i + 1 < c.segmentStarts.size() ? c.segmentStarts[i + 1] : poly.size();
+        if (end - start > 1)
+        {
+          p.setPen(QPen(c.color, lineWidth));
+          p.drawPolyline(poly.constData() + start, end - start);
+        }
+        else
+        {
+          p.setPen(QPen(c.color, 3.0));
+          p.drawPoint(poly[start]);
+        }
+      }
     }
     else if (poly.size() >= 2)
     {
@@ -1077,7 +1185,7 @@ void ULogPlotWidget::paintEvent(QPaintEvent*)
 
   // Replay position: thick and red, so that during playback it reads as
   // the flight's current time rather than as another cursor line.
-  if (_replayVisible && _replayTime >= _xMin && _replayTime <= _xMax)
+  if (!_isXY && _replayVisible && _replayTime >= _xMin && _replayTime <= _xMax)
   {
     const double px = xToPixel(_replayTime, canvas);
     // An opaque casing under a dark red line: the default curve palette
@@ -1117,7 +1225,7 @@ void ULogPlotWidget::paintEvent(QPaintEvent*)
   }
 
   // Time tracker + per-curve value readout at that time.
-  if (_trackerVisible && _trackerTime >= _xMin && _trackerTime <= _xMax)
+  if (!_isXY && _trackerVisible && _trackerTime >= _xMin && _trackerTime <= _xMax)
   {
     const double px = xToPixel(_trackerTime, canvas);
     p.setPen(QPen(QColor(0x40, 0x40, 0x40), 1, Qt::DashLine));
@@ -1177,7 +1285,7 @@ void ULogPlotWidget::paintEvent(QPaintEvent*)
     p.drawLine(static_cast<int>(canvas.left()), swatch, static_cast<int>(canvas.left()) + 14, swatch);
 
     QString label = c.name;
-    if (_trackerVisible)
+    if (!_isXY && _trackerVisible)
     {
       const ULogCurveData& d = *c.data;
       auto it = std::lower_bound(d.x.begin(), d.x.end(), _trackerTime);
@@ -1243,6 +1351,32 @@ void ULogPlotWidget::drawValueTooltip(QPainter& p, const QRectF& canvas) const
     const ULogCurveData& d = *c.data;
     if (d.x.empty())
     {
+      continue;
+    }
+    if (_isXY)
+    {
+      double best = std::numeric_limits<double>::infinity();
+      size_t nearest = d.x.size();
+      for (size_t i = 0; i < d.x.size(); ++i)
+      {
+        if (!std::isfinite(d.x[i]) || !std::isfinite(d.y[i]))
+        {
+          continue;
+        }
+        const double dx = xToPixel(d.x[i], canvas) - _hoverPos.x();
+        const double dy = yToPixel(d.y[i], canvas) - _hoverPos.y();
+        const double distance = dx * dx + dy * dy;
+        if (distance < best)
+        {
+          best = distance;
+          nearest = i;
+        }
+      }
+      if (nearest != d.x.size())
+      {
+        rows.append({ c.color, QString("%1  (%2, %3)").arg(c.name, plotFormatValue(d.x[nearest]),
+                                                            plotFormatValue(d.y[nearest])) });
+      }
       continue;
     }
     auto it = std::lower_bound(d.x.begin(), d.x.end(), t);
@@ -1701,8 +1835,14 @@ int ULogPlotWidget::curveLineAt(const QPoint& pos) const
       continue;
     }
 
+    int nextSegment = 1;
     for (int k = 0; k + 1 < c.cachedPoly.size(); ++k)
     {
+      if (_isXY && nextSegment < c.segmentStarts.size() && k + 1 == c.segmentStarts[nextSegment])
+      {
+        ++nextSegment;
+        continue;
+      }
       const QPointF a = c.cachedPoly[k];
       const QPointF b = c.cachedPoly[k + 1];
       const QPointF ab = b - a;

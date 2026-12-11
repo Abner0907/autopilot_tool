@@ -73,8 +73,23 @@ void finalize(ULogCurveData& d)
     lo = 0.0;
     hi = 1.0;
   }
-  d.xMin = d.x.front();
-  d.xMax = d.x.back();
+  // In an XY plot the samples follow the trajectory, so the first and
+  // last X values may both be well inside its bounds.
+  d.xMin = std::numeric_limits<double>::infinity();
+  d.xMax = -d.xMin;
+  for (double x : d.x)
+  {
+    if (std::isfinite(x))
+    {
+      d.xMin = std::min(d.xMin, x);
+      d.xMax = std::max(d.xMax, x);
+    }
+  }
+  if (d.xMin > d.xMax)
+  {
+    d.xMin = 0.0;
+    d.xMax = 1.0;
+  }
   d.yMin = lo;
   d.yMax = hi;
 }

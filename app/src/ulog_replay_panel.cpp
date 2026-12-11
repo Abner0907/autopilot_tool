@@ -1,19 +1,28 @@
 #include "ulog_replay_panel.h"
 #include "screen_scaling.h"
 
+#include <QAbstractListModel>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QEvent>
+#include <QFormLayout>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QListView>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include <QSplitter>
 
@@ -57,17 +66,78 @@ bool replayDebugEnabled()
   return on;
 }
 
-QString formatTime(double seconds)
+QString formatTime(double seconds, int precision = 1)
 {
   if (seconds < 0.0 || std::isnan(seconds))
   {
     seconds = 0.0;
   }
-  const int minutes = static_cast<int>(seconds) / 60;
+  const double precisionScale = precision == 3 ? 1000.0 : 10.0;
+  seconds = std::round(seconds * precisionScale) / precisionScale;
+  const auto minutes = static_cast<qint64>(seconds / 60.0);
   const double rest = seconds - minutes * 60;
-  return QString("%1:%2").arg(minutes).arg(rest, 4, 'f', 1, QChar('0'));
+  return QString("%1:%2").arg(minutes).arg(rest, precision + 3, 'f', precision, QChar('0'));
 }
 }  // namespace
+
+class ULogReplayMessageModel final : public QAbstractListModel
+{
+public:
+  using QAbstractListModel::QAbstractListModel;
+
+  void setTrack(const ULogReplayTrack* track)
+  {
+    beginResetModel();
+    _track = track;
+    _count = 0;
+    endResetModel();
+  }
+
+  void setTime(double time)
+  {
+    const int count = _track ? _track->messageCountAt(time) : 0;
+    if (count > _count)
+    {
+      beginInsertRows({}, _count, count - 1);
+      _count = count;
+      endInsertRows();
+    }
+    else if (count < _count)
+    {
+      beginRemoveRows({}, count, _count - 1);
+      _count = count;
+      endRemoveRows();
+    }
+  }
+
+  int rowCount(const QModelIndex& parent = {}) const override
+  {
+    return parent.isValid() ? 0 : _count;
+  }
+
+  QVariant data(const QModelIndex& index, int role) const override
+  {
+    if (!index.isValid() || index.row() >= _count)
+    {
+      return {};
+    }
+    const ULogReplayMessage& message = _track->messages()[index.row()];
+    if (role == Qt::DisplayRole)
+    {
+      return QString("%1  [%2]  %3").arg(formatTime(message.timeSec, 3),
+                                         LogSource::MessageLog::levelName(message.level), message.text);
+    }
+    if (role == Qt::ForegroundRole)
+    {
+      return flightMessageColor(message.level);
+    }
+    return {};
+  }
+
+private:
+  const ULogReplayTrack* _track = nullptr;
+  int _count = 0;
+};
 
 ULogReplayPanel::ULogReplayPanel(QWidget* parent) : QWidget(parent)
 {
@@ -81,183 +151,225 @@ ULogReplayPanel::ULogReplayPanel(QWidget* parent) : QWidget(parent)
 
   auto* content = new QWidget(_splitter);
   _splitter->addWidget(content);
-  auto* layout = new QVBoxLayout(content);
+  content->setObjectName("replayContent");
+  content->setStyleSheet(flightViewStyleSheet());
 
-  // --- top toolbar ---------------------------------------------------
-  auto* toolbar = new QHBoxLayout;
-  toolbar->addWidget(new QLabel("Map:", this));
-  _mapSourceCombo = new QComboBox(this);
+  auto* layout = new QVBoxLayout(content);
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(0);
+
+  auto* header = new QFrame(content);
+  header->setObjectName("replayHeader");
+  auto* headerLayout = new QHBoxLayout(header);
+  headerLayout->setContentsMargins(8, 4, 8, 4);
+  header->setFixedHeight(ScreenScaling::scaled(50));
+  auto* preferencesButton = new QPushButton("Preferences", header);
+  preferencesButton->setCheckable(true);
+  headerLayout->addWidget(preferencesButton);
+  _status = new ULogReplayStatus(header);
+  headerLayout->addWidget(_status, 1);
+  _view3dButton = new QPushButton("3D", header);
+  _view3dButton->setCheckable(true);
+  _view3dButton->setToolTip("Switch between the flat map and the tilted 3D view. Right-drag to orbit in 3D.");
+  headerLayout->addWidget(_view3dButton);
+  layout->addWidget(header);
+
+  _map = new ULogMapWidget(content);
+  _map->setScaleBarVisible(true);
+  _map->installEventFilter(this);
+  layout->addWidget(_map, 1);
+
+  _hud = new ULogReplayHud(_map);
+  _leftStick = new ULogStickWidget("Throttle / Yaw", false, _map);
+  _rightStick = new ULogStickWidget("Pitch / Roll", true, _map);
+  _rcPanel = new ULogReplayRcPanel(_map);
+
+  _mapNotice = new QLabel(_map);
+  _mapNotice->setObjectName("replayMapNotice");
+  _mapNotice->setAttribute(Qt::WA_TransparentForMouseEvents);
+  _mapNotice->setAlignment(Qt::AlignCenter);
+
+  _messagePanel = new QFrame(_map);
+  _messagePanel->setObjectName("replayMessagePanel");
+  auto* messages = new QVBoxLayout(_messagePanel);
+  messages->setContentsMargins(9, 6, 9, 6);
+  messages->setSpacing(4);
+  auto* messageTitle = new QLabel("STATUSTEXT", _messagePanel);
+  messageTitle->setObjectName("replayMessageTitle");
+  messages->addWidget(messageTitle);
+  _messagePlaceholder = new QLabel("Waiting for recorded messages", _messagePanel);
+  _messagePlaceholder->setObjectName("replayMessagePlaceholder");
+  _messagePlaceholder->setWordWrap(true);
+  messages->addWidget(_messagePlaceholder, 1, Qt::AlignTop);
+  _messageView = new QListView(_messagePanel);
+  _messageView->setObjectName("replayMessages");
+  _messageView->setAccessibleName("Recorded flight messages");
+  _messageView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  _messageView->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+  _messageView->setWordWrap(true);
+  _messageView->setTextElideMode(Qt::ElideNone);
+  _messageView->setResizeMode(QListView::Adjust);
+  _messageModel = new ULogReplayMessageModel(_messageView);
+  _messageView->setModel(_messageModel);
+  messages->addWidget(_messageView, 1);
+
+  _mapTools = new QFrame(_map);
+  _mapTools->setObjectName("replayTools");
+  auto* tools = new QVBoxLayout(_mapTools);
+  tools->setContentsMargins(3, 3, 3, 3);
+  tools->setSpacing(2);
+  auto* findButton = makeFlightMapTool(_mapTools, FlightMapTool::Vehicle, "Vehicle", "Centre the map on the current replay position.");
+  connect(findButton, &QToolButton::clicked, _map, &ULogMapWidget::centreOnVehicle);
+  tools->addWidget(findButton);
+  auto* fitButton = makeFlightMapTool(_mapTools, FlightMapTool::Track, "Track", "Fit the whole flight path on the map.");
+  connect(fitButton, &QToolButton::clicked, _map, &ULogMapWidget::zoomToTrack);
+  tools->addWidget(fitButton);
+  auto* measureButton = makeFlightMapTool(_mapTools, FlightMapTool::Measure, "Measure",
+                                    "Click to measure a path or area. Double-click finishes, Esc clears.");
+  measureButton->setCheckable(true);
+  connect(measureButton, &QToolButton::toggled, _map, &ULogMapWidget::setMeasureMode);
+  connect(_map, &ULogMapWidget::measureModeChanged, measureButton, &QToolButton::setChecked);
+  tools->addWidget(measureButton);
+  auto* coordButton = makeFlightMapTool(_mapTools, FlightMapTool::Coordinates, "Coords",
+                                  "Click for WGS-84 coordinates or the nearest logged fix. Double-click copies, Esc clears.");
+  coordButton->setCheckable(true);
+  connect(coordButton, &QToolButton::toggled, _map, &ULogMapWidget::setPointInfoMode);
+  connect(_map, &ULogMapWidget::pointInfoModeChanged, coordButton, &QToolButton::setChecked);
+  tools->addWidget(coordButton);
+  _mapTools->adjustSize();
+
+  _preferences = new QScrollArea(_map);
+  _preferences->setObjectName("replayPreferences");
+  _preferences->setWidgetResizable(true);
+  _preferences->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  auto* preferenceFields = new QWidget;
+  preferenceFields->setObjectName("replayPreferenceFields");
+  auto* preferences = new QFormLayout(preferenceFields);
+  preferences->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+  _preferences->hide();
+  _mapSourceCombo = new QComboBox(preferenceFields);
+  _mapSourceCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  _mapSourceCombo->setMinimumContentsLength(12);
   for (int i = ULogMapWidget::GoogleHybrid; i <= ULogMapWidget::AMapSatellite; ++i)
   {
     _mapSourceCombo->addItem(ULogMapWidget::mapSourceName(static_cast<ULogMapWidget::MapSource>(i)), i);
   }
+  preferences->addRow("Map source", _mapSourceCombo);
   connect(_mapSourceCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
           &ULogReplayPanel::onMapSourceChanged);
-  toolbar->addWidget(_mapSourceCombo);
 
-  _followCheck = new QCheckBox("Camera tracks vehicle", this);
-  toolbar->addWidget(_followCheck);
+  auto* followCheck = new QCheckBox("Follow vehicle", preferenceFields);
+  preferences->addRow(followCheck);
+  connect(followCheck, &QCheckBox::toggled, _map, &ULogMapWidget::setFollowVehicle);
 
-  _showPlotsCheck = new QCheckBox("Show plots", this);
-  _showPlotsCheck->setToolTip("Show the Plot tab's curves under the replay, with the playback marker on them.");
-  connect(_showPlotsCheck, &QCheckBox::toggled, this, &ULogReplayPanel::plotAreaRequested);
-  toolbar->addWidget(_showPlotsCheck);
-
-  // Zooming and panning can leave the flight off screen - especially in
-  // 3D, where there is no obvious "back" - so both ways home are one
-  // click away, and the marker itself is signposted while it is off view.
-  auto* fitButton = new QPushButton("Fit track", this);
-  fitButton->setToolTip("Frame the whole flight path.");
-  connect(fitButton, &QPushButton::clicked, this, [this]() { _map->zoomToTrack(); });
-  toolbar->addWidget(fitButton);
-
-  // Measure tool: distances and areas read straight off the map, for
-  // sizing a survey area or checking how far a landing missed by.
-  _measureButton = new QPushButton("Measure", this);
-  _measureButton->setCheckable(true);
-  _measureButton->setToolTip("Click the map to lay out a path: each leg is labelled with its length,\n"
-                             "and from three points on, the enclosed area is measured too.\n"
-                             "Double-click finishes it; the next click starts a new one.\n"
-                             "Right-click or Backspace undoes a point, Esc clears it.\n"
-                             "Dragging still pans the map.");
-  toolbar->addWidget(_measureButton);
-
-  _coordButton = new QPushButton("Coordinates", this);
-  _coordButton->setCheckable(true);
-  _coordButton->setToolTip("Click the map to read out a position in WGS-84, the datum the log records.\n"
-                           "Clicking on the flight path reads that logged fix, with its time and altitude.\n"
-                           "Double-click copies the coordinates, right-click clears the pin, Esc leaves.");
-  toolbar->addWidget(_coordButton);
-
-  auto* findButton = new QPushButton("Find vehicle", this);
-  findButton->setToolTip("Re-centre on the replay marker, keeping the current zoom.");
-  connect(findButton, &QPushButton::clicked, this, [this]() { _map->centreOnVehicle(); });
-  toolbar->addWidget(findButton);
-
-  // 3D view: the same tiles on a tilted ground plane, with the track
-  // lifted to its logged altitude. Right-drag on the map orbits.
-  _view3dCheck = new QCheckBox("3D", this);
-  _view3dCheck->setToolTip("Tilt the map and draw the track at its logged altitude.\n"
-                           "Right-drag on the map to change the tilt and bearing;\n"
-                           "click the compass to face north again.");
-  toolbar->addWidget(_view3dCheck);
-
-  _tiltLabel = new QLabel("Tilt:", this);
-  toolbar->addWidget(_tiltLabel);
-  _tiltSlider = new QSlider(Qt::Horizontal, this);
-  _tiltSlider->setRange(0, 70);
-  _tiltSlider->setValue(55);
-  _tiltSlider->setFixedWidth(ScreenScaling::scaled(80));
-  toolbar->addWidget(_tiltSlider);
-
-  _altScaleLabel = new QLabel("Alt x2.0:", this);
-  toolbar->addWidget(_altScaleLabel);
-  _altScaleSlider = new QSlider(Qt::Horizontal, this);
-  // Tenths of a factor: a 30 m climb over a 100 m course is a barely
-  // visible bump at true scale.
-  _altScaleSlider->setRange(5, 100);
-  _altScaleSlider->setValue(20);
-  _altScaleSlider->setFixedWidth(ScreenScaling::scaled(80));
-  toolbar->addWidget(_altScaleSlider);
-
-  toolbar->addWidget(new QLabel("Model size:", this));
-  _modelSizeSlider = new QSlider(Qt::Horizontal, this);
-  _modelSizeSlider->setRange(14, 90);
-  _modelSizeSlider->setValue(44);
-  _modelSizeSlider->setFixedWidth(ScreenScaling::scaled(90));
-  toolbar->addWidget(_modelSizeSlider);
-
-  _summaryLabel = new QLabel("No log loaded.", this);
-  toolbar->addWidget(_summaryLabel, /*stretch=*/1);
-  layout->addLayout(toolbar);
-
-  // --- map, with the overlays floating on top of it ------------------
-  _map = new ULogMapWidget(this);
-  _map->installEventFilter(this);
-  layout->addWidget(_map, /*stretch=*/1);
-
-  _attitude = new ULogAttitudeWidget(_map);
-  _leftStick = new ULogStickWidget("Throttle / Yaw", /*verticalSelfCentring=*/false, _map);
-  _rightStick = new ULogStickWidget("Pitch / Roll", /*verticalSelfCentring=*/true, _map);
-
-  _modeLabel = new QLabel(_map);
-  _modeLabel->setAlignment(Qt::AlignCenter);
-  _modeLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
-  // Same slab as the painted overlays next to it.
-  _modeLabel->setStyleSheet("background-color: rgba(28, 31, 38, 205);"
-                            "border: 1px solid rgba(255, 255, 255, 40);"
-                            "border-radius: 8px; color: #e6e9ef; font-weight: bold;");
-
-  connect(_measureButton, &QPushButton::toggled, _map, &ULogMapWidget::setMeasureMode);
-  // Esc on the map turns the tool off, and turning one tool on turns the
-  // other off; the buttons have to follow both.
-  connect(_map, &ULogMapWidget::measureModeChanged, _measureButton, &QPushButton::setChecked);
-  connect(_coordButton, &QPushButton::toggled, _map, &ULogMapWidget::setPointInfoMode);
-  connect(_map, &ULogMapWidget::pointInfoModeChanged, _coordButton, &QPushButton::setChecked);
-
-  connect(_followCheck, &QCheckBox::toggled, this, [this](bool on) { _map->setFollowVehicle(on); });
-  connect(_modelSizeSlider, &QSlider::valueChanged, this, [this](int value) { _map->setVehicleIconSize(value); });
-  _map->setVehicleIconSize(_modelSizeSlider->value());
-
-  connect(_view3dCheck, &QCheckBox::toggled, this, [this](bool on) {
-    _map->setViewMode(on ? ULogMapWidget::Tilted3D : ULogMapWidget::Flat2D);
-    _tiltLabel->setEnabled(on);
-    _tiltSlider->setEnabled(on);
-    _altScaleLabel->setEnabled(on);
-    _altScaleSlider->setEnabled(on);
+  auto* tiltLabel = new QLabel("Tilt", preferenceFields);
+  auto* tiltSlider = new QSlider(Qt::Horizontal, preferenceFields);
+  tiltSlider->setRange(0, 70);
+  tiltSlider->setValue(55);
+  preferences->addRow(tiltLabel, tiltSlider);
+  connect(tiltSlider, &QSlider::valueChanged, _map, &ULogMapWidget::setTilt);
+  connect(_map, &ULogMapWidget::tiltChanged, tiltSlider, [tiltSlider](double degrees) {
+    const QSignalBlocker blocker(tiltSlider);
+    tiltSlider->setValue(qRound(degrees));
   });
-  connect(_tiltSlider, &QSlider::valueChanged, this, [this](int value) { _map->setTilt(value); });
-  connect(_altScaleSlider, &QSlider::valueChanged, this, [this](int value) {
+  _map->setTilt(tiltSlider->value());
+
+  auto* altScaleLabel = new QLabel("Altitude ×2.0", preferenceFields);
+  auto* altScaleSlider = new QSlider(Qt::Horizontal, preferenceFields);
+  altScaleSlider->setRange(5, 100);
+  altScaleSlider->setValue(20);
+  preferences->addRow(altScaleLabel, altScaleSlider);
+  connect(altScaleSlider, &QSlider::valueChanged, this, [this, altScaleLabel](int value) {
     const double factor = value / 10.0;
     _map->setAltitudeScale(factor);
-    _altScaleLabel->setText(QString("Alt x%1:").arg(factor, 0, 'f', 1));
+    altScaleLabel->setText(QString("Altitude ×%1").arg(factor, 0, 'f', 1));
   });
-  _map->setTilt(_tiltSlider->value());
-  _map->setAltitudeScale(_altScaleSlider->value() / 10.0);
-  // The 3D controls only mean anything once the view is tilted.
-  _tiltLabel->setEnabled(false);
-  _tiltSlider->setEnabled(false);
-  _altScaleLabel->setEnabled(false);
-  _altScaleSlider->setEnabled(false);
+  _map->setAltitudeScale(altScaleSlider->value() / 10.0);
 
-  // --- transport bar -------------------------------------------------
-  auto* transport = new QHBoxLayout;
-  _playButton = new QPushButton("Play", this);
-  _playButton->setFixedWidth(ScreenScaling::scaled(80));
+  const auto updateViewMode = [this, tiltLabel, tiltSlider, altScaleLabel, altScaleSlider](bool enabled) {
+    _map->setViewMode(enabled ? ULogMapWidget::Tilted3D : ULogMapWidget::Flat2D);
+    tiltLabel->setEnabled(enabled);
+    tiltSlider->setEnabled(enabled);
+    altScaleLabel->setEnabled(enabled);
+    altScaleSlider->setEnabled(enabled);
+  };
+  connect(_view3dButton, &QPushButton::toggled, this, updateViewMode);
+  connect(_view3dButton, &QPushButton::toggled, this, &ULogReplayPanel::layoutOverlays);
+  updateViewMode(false);
+
+  auto* modelSizeSlider = new QSlider(Qt::Horizontal, preferenceFields);
+  modelSizeSlider->setRange(14, 90);
+  modelSizeSlider->setValue(44);
+  preferences->addRow("Vehicle size", modelSizeSlider);
+  connect(modelSizeSlider, &QSlider::valueChanged, _map, &ULogMapWidget::setVehicleIconSize);
+  _map->setVehicleIconSize(modelSizeSlider->value());
+
+  _showSticksCheck = new QCheckBox("Show RC sticks", preferenceFields);
+  _showSticksCheck->setChecked(true);
+  preferences->addRow(_showSticksCheck);
+  connect(_showSticksCheck, &QCheckBox::toggled, this, &ULogReplayPanel::layoutOverlays);
+  _showMessagesCheck = new QCheckBox("Show STATUSTEXT", preferenceFields);
+  _showMessagesCheck->setChecked(true);
+  preferences->addRow(_showMessagesCheck);
+  connect(_showMessagesCheck, &QCheckBox::toggled, this, &ULogReplayPanel::layoutOverlays);
+  _showPlotsCheck = new QCheckBox("Show plots", preferenceFields);
+  preferences->addRow(_showPlotsCheck);
+  connect(_showPlotsCheck, &QCheckBox::toggled, this, &ULogReplayPanel::plotAreaRequested);
+
+  _summaryLabel = new QLabel(preferenceFields);
+  _summaryLabel->setWordWrap(true);
+  preferences->addRow(_summaryLabel);
+  _preferences->setWidget(preferenceFields);
+  connect(preferencesButton, &QPushButton::toggled, this, [this](bool visible) {
+    _preferences->setVisible(visible);
+    if (visible)
+    {
+      _preferences->raise();
+      layoutOverlays();
+    }
+  });
+
+  auto* transportFrame = new QFrame(content);
+  transportFrame->setObjectName("replayTransport");
+  auto* transport = new QHBoxLayout(transportFrame);
+  transport->setContentsMargins(8, 5, 8, 5);
+  _playButton = new QPushButton("Play", transportFrame);
+  _playButton->setObjectName("replayPlay");
+  _playButton->setFixedWidth(ScreenScaling::scaled(70));
   connect(_playButton, &QPushButton::clicked, this, &ULogReplayPanel::onPlayPause);
   transport->addWidget(_playButton);
 
-  _restartButton = new QPushButton("Restart", this);
+  _restartButton = new QPushButton("Restart", transportFrame);
   connect(_restartButton, &QPushButton::clicked, this, [this]() { setTime(0.0); });
   transport->addWidget(_restartButton);
 
-  _timeSlider = new QSlider(Qt::Horizontal, this);
+  _timeSlider = new QSlider(Qt::Horizontal, transportFrame);
+  _timeSlider->setAccessibleName("Replay position");
   _timeSlider->setRange(0, 0);
   connect(_timeSlider, &QSlider::sliderMoved, this, &ULogReplayPanel::onSliderMoved);
-  // valueChanged also fires for clicks on the groove, which is how most
-  // people scrub; sliderMoved alone would miss those.
+  // valueChanged also handles clicks on the groove and keyboard input.
   connect(_timeSlider, &QSlider::valueChanged, this, [this](int value) {
     if (!_timeSlider->isSliderDown())
     {
       onSliderMoved(value);
     }
   });
-  transport->addWidget(_timeSlider, /*stretch=*/1);
+  transport->addWidget(_timeSlider, 1);
 
-  _timeLabel = new QLabel("0:00.0 / 0:00.0", this);
+  _timeLabel = new QLabel("0:00.0 / 0:00.0", transportFrame);
   transport->addWidget(_timeLabel);
-
-  transport->addWidget(new QLabel("Speed:", this));
-  _speedCombo = new QComboBox(this);
+  _speedCombo = new QComboBox(transportFrame);
+  _speedCombo->setAccessibleName("Playback speed");
+  _speedCombo->setToolTip("Playback speed");
   for (double speed : kSpeeds)
   {
-    _speedCombo->addItem(QString("%1x").arg(speed), speed);
+    _speedCombo->addItem(QString("%1×").arg(speed), speed);
   }
   _speedCombo->setCurrentIndex(kDefaultSpeedIndex);
   _speed = kSpeeds[kDefaultSpeedIndex];
   connect(_speedCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &ULogReplayPanel::onSpeedChanged);
   transport->addWidget(_speedCombo);
-  layout->addLayout(transport);
+  layout->addWidget(transportFrame);
 
   _timer = new QTimer(this);
   // One shot, re-armed per frame (see onTick/eventFilter), and precise:
@@ -306,18 +418,24 @@ void ULogReplayPanel::setTrack(const ULogReplayTrack* track)
 {
   setPlaying(false);
   _track = (track && !track->isEmpty()) ? track : nullptr;
+  _messageModel->setTrack(_track);
+  _rcPanel->setControls(_track ? _track->rcControls() : std::vector<ULogReplayRcControl>{});
 
-  _map->clearTrack();
+  _map->clearTrack(/*resetView=*/true);
   if (_track)
   {
     _map->setTrack(_track->fixes());
   }
 
   const double duration = _track ? _track->duration() : 0.0;
-  _timeSlider->setRange(0, static_cast<int>(duration * 1000.0));
-  _timeSlider->setEnabled(_track != nullptr);
-  _playButton->setEnabled(_track != nullptr);
-  _restartButton->setEnabled(_track != nullptr);
+  {
+    const QSignalBlocker blocker(_timeSlider);
+    _timeSlider->setRange(0, static_cast<int>(std::min(std::ceil(duration * 1000.0),
+                                                     static_cast<double>(std::numeric_limits<int>::max()))));
+  }
+  _timeSlider->setEnabled(duration > 0.0);
+  _playButton->setEnabled(duration > 0.0);
+  _restartButton->setEnabled(duration > 0.0);
 
   updateSummary();
   setTime(0.0);
@@ -338,17 +456,16 @@ void ULogReplayPanel::updateSummary()
   const QString attitude = _track->hasAttitude() ? _track->attitudeTopic() : QString("-");
   const QString sticks = _track->hasSticks() ? _track->sticksTopic() : QString("-");
   const QString mode = _track->hasMode() ? _track->modeTopic() : QString("-");
-  _summaryLabel->setText(QString("position: %1  |  attitude: %2  |  sticks: %3  |  mode: %4  |  %5 s")
+  _summaryLabel->setText(QString("Position  %1\nAttitude  %2\nSticks  %3\nFlight mode  %4")
                               .arg(position)
                               .arg(attitude)
                               .arg(sticks)
-                              .arg(mode)
-                              .arg(_track->duration(), 0, 'f', 1));
+                              .arg(mode));
 }
 
 void ULogReplayPanel::onPlayPause()
 {
-  if (!_track)
+  if (!_track || _track->duration() <= 0.0)
   {
     return;
   }
@@ -431,7 +548,7 @@ void ULogReplayPanel::onTick()
 
 void ULogReplayPanel::onSliderMoved(int valueMs)
 {
-  const double seconds = valueMs / 1000.0;
+  const double seconds = _track && valueMs == _timeSlider->maximum() ? _track->duration() : valueMs / 1000.0;
   if (std::abs(seconds - _time) > 1e-6)
   {
     setTime(seconds);
@@ -458,40 +575,58 @@ void ULogReplayPanel::setTime(double seconds)
   _time = std::max(0.0, std::min(duration, seconds));
 
   const QSignalBlocker blocker(_timeSlider);
-  _timeSlider->setValue(static_cast<int>(_time * 1000.0));
+  const int maxMs = _timeSlider->maximum();
+  _timeSlider->setValue(_time == duration ? maxMs : static_cast<int>(std::min(_time * 1000.0, double(maxMs))));
   _timeLabel->setText(formatTime(_time) + " / " + formatTime(duration));
 
   refreshState();
+  refreshMessages();
   emit timeChanged(_time);
+}
+
+void ULogReplayPanel::refreshMessages()
+{
+  const int previousCount = _messageModel->rowCount();
+  const auto* scrollbar = _messageView->verticalScrollBar();
+  const bool atBottom = scrollbar->value() == scrollbar->maximum();
+  _messageModel->setTime(_time);
+  const int count = _messageModel->rowCount();
+  _messagePlaceholder->setVisible(count == 0);
+  _messageView->setVisible(count > 0);
+  if (count < previousCount || (count > previousCount && atBottom))
+  {
+    _messageView->scrollToBottom();
+  }
 }
 
 void ULogReplayPanel::refreshState()
 {
-  if (!_track)
-  {
-    _map->setVehicle(0.0, 0.0, 0.0, 0.0, false);
-    _attitude->setAttitude(0.0, 0.0, 0.0, false);
-    _attitude->setReadouts(std::nan(""), std::nan(""));
-    _leftStick->setValues(0.0, 0.0, false);
-    _rightStick->setValues(0.0, 0.0, false);
-    _modeLabel->setText(QString());
-    return;
-  }
-
-  const ULogReplayState state = _track->stateAt(_time);
-
-  // Without attitude the marker still moves, just without a heading.
+  const ULogReplayState state = _track ? _track->stateAt(_time) : ULogReplayState{};
   _map->setVehicle(state.lat, state.lon, state.altMeters, state.hasAttitude ? state.yawDeg : 0.0,
                    state.hasPosition);
-  _attitude->setAttitude(state.rollDeg, state.pitchDeg, state.yawDeg, state.hasAttitude);
-  _attitude->setReadouts(state.hasPosition ? state.altMeters : std::nan(""), std::nan(""));
-
-  // Throttle rests at the bottom of its gate, so it is passed through the
-  // same -1..1 axis as the self-centring sticks.
+  _hud->setState(state);
+  _status->setState(state);
   _leftStick->setValues(state.stickYaw, state.stickThrottle * 2.0 - 1.0, state.hasSticks);
   _rightStick->setValues(state.stickRoll, state.stickPitch, state.hasSticks);
+  if (_track)
+  {
+    _rcPanel->setValues(_track->rcValuesAt(_time));
+  }
 
-  _modeLabel->setText(state.hasMode ? state.modeName : QString("No flight mode logged"));
+  QString notice;
+  if (_track && state.gpsFixType >= 0 && state.gpsFixType < 3)
+  {
+    notice = "No 3D GPS fix";
+  }
+  else if (_track && _track->hasPosition() && !state.hasPosition)
+  {
+    notice = "Waiting for recorded position";
+  }
+  if (_mapNotice->text() != notice)
+  {
+    _mapNotice->setText(notice);
+    layoutOverlays();
+  }
 }
 
 bool ULogReplayPanel::eventFilter(QObject* watched, QEvent* event)
@@ -519,28 +654,48 @@ bool ULogReplayPanel::eventFilter(QObject* watched, QEvent* event)
 
 void ULogReplayPanel::layoutOverlays()
 {
-  // One bottom-right stack, as in flight_review's 3D view: model on top,
-  // the two sticks under it, the flight mode along the bottom.
-  const int margin = 10;
-  const int gap = 8;
-  const int stripHeight = 18;  // the map's own attribution strip
-  const int modeHeight = 26;
+  const int margin = 9;
+  const int width = _map->width();
+  const int bottom = _map->height() - 18 - margin;
+  _mapTools->move(margin, 42);
+  const bool showRcInputs = _track && !_track->rcControls().empty();
+  const bool showMessages = _showMessagesCheck->isChecked() && _track && !_track->messages().empty();
+  const auto geometry = flightOverlayGeometry(_map, _mapTools, showRcInputs ? _rcPanel : nullptr, showMessages);
+  _hud->setGeometry(geometry.hud);
+  const bool sticksVisible = _showSticksCheck->isChecked() && _track && _track->hasSticks() && !geometry.leftStick.isEmpty();
+  _leftStick->setVisible(sticksVisible);
+  _rightStick->setVisible(sticksVisible);
+  if (sticksVisible)
+  {
+    _leftStick->setGeometry(geometry.leftStick);
+    _rightStick->setGeometry(geometry.rightStick);
+  }
+  _rcPanel->setVisible(showRcInputs);
+  if (showRcInputs)
+  {
+    _rcPanel->setGeometry(geometry.rcPanel);
+  }
 
-  const int stickWidth = std::max(96, std::min(150, static_cast<int>(_map->width() * 0.16)));
-  const int stickHeight = stickWidth + 18;
-  const int blockWidth = 2 * stickWidth + gap;
-  const int left = _map->width() - margin - blockWidth;
+  _mapNotice->adjustSize();
+  _mapNotice->move((width - _mapNotice->width()) / 2, margin);
+  _mapNotice->setVisible(!_mapNotice->text().isEmpty());
 
-  const int modeTop = _map->height() - stripHeight - margin - modeHeight;
-  _modeLabel->setGeometry(left, modeTop, blockWidth, modeHeight);
-
-  const int stickTop = modeTop - gap - stickHeight;
-  _leftStick->setGeometry(left, stickTop, stickWidth, stickHeight);
-  _rightStick->setGeometry(left + stickWidth + gap, stickTop, stickWidth, stickHeight);
-
-  // The model takes whatever height is left above the sticks, within
-  // reason, so it stays usable on a short window.
-  const int attitudeHeight =
-      std::max(120, std::min(static_cast<int>(blockWidth * 0.72), stickTop - gap - margin));
-  _attitude->setGeometry(left, stickTop - gap - attitudeHeight, blockWidth, attitudeHeight);
+  _messagePanel->setVisible(showMessages);
+  if (showMessages)
+  {
+    const auto* scrollbar = _messageView->verticalScrollBar();
+    const bool keepLatestVisible = geometry.messages.size() != _messagePanel->size() &&
+                                   scrollbar->value() == scrollbar->maximum();
+    _messagePanel->setGeometry(geometry.messages);
+    if (keepLatestVisible)
+    {
+      QTimer::singleShot(0, _messageView, &QListView::scrollToBottom);
+    }
+  }
+  const int preferencesLeft = _mapTools->geometry().right() + margin;
+  const int preferencesWidth = std::min(283, width - preferencesLeft - margin);
+  const QWidget* fields = _preferences->widget();
+  const int preferencesHeight = std::max(fields->sizeHint().height(), fields->heightForWidth(preferencesWidth - 2)) + 6;
+  _preferences->setGeometry(preferencesLeft, 42, preferencesWidth,
+                            std::min(preferencesHeight, std::max(1, bottom - 42)));
 }

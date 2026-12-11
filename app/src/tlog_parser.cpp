@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <set>
 #include <stdexcept>
 
@@ -163,6 +164,24 @@ TlogParser::TlogParser(const char* data, size_t size)
     Timeseries series;
   };
   std::map<uint64_t, Source> sources;  // key: msgid << 16 | sysid << 8 | compid
+  struct PendingStatusText
+  {
+    uint16_t id = 0;
+    MessageLog entry;
+    std::vector<std::optional<std::string>> chunks;
+  };
+  std::map<uint16_t, PendingStatusText> pendingTexts;
+  const auto saveStatusText = [this](PendingStatusText& text, bool complete) {
+    for (const auto& chunk : text.chunks)
+    {
+      text.entry.message += chunk ? *chunk : " ... ";
+    }
+    if (!complete)
+    {
+      text.entry.message += " ...";
+    }
+    _logs.push_back(std::move(text.entry));
+  };
   int vehicleSysid = -1;
   std::set<uint8_t> systems;
   std::set<uint32_t> unknownIds;
@@ -247,11 +266,39 @@ TlogParser::TlogParser(const char* data, size_t size)
       mavlink_msg_statustext_decode(&message, &text);
       char buffer[sizeof(text.text) + 1] = {};
       std::memcpy(buffer, text.text, sizeof(text.text));
-      MessageLog entry;
-      entry.timestamp = timestamp;
-      entry.level = (text.severity <= MAV_SEVERITY_ERROR) ? 'E' : (text.severity <= MAV_SEVERITY_WARNING ? 'W' : 'I');
-      entry.message = buffer;
-      _logs.push_back(entry);
+      const char level = text.severity <= MAV_SEVERITY_DEBUG ? static_cast<char>('0' + text.severity) : '?';
+      const uint16_t sender = (static_cast<uint16_t>(message.sysid) << 8) | message.compid;
+      const auto pending = pendingTexts.find(sender);
+      if (pending != pendingTexts.end() && pending->second.id != text.id)
+      {
+        saveStatusText(pending->second, false);
+        pendingTexts.erase(pending);
+      }
+      if (text.id == 0)
+      {
+        _logs.push_back({ level, timestamp, buffer });
+      }
+      else
+      {
+        auto& entry = pendingTexts[sender];
+        if (entry.chunks.empty())
+        {
+          entry.id = text.id;
+          entry.entry.level = level;
+        }
+        entry.entry.timestamp = timestamp;
+        const size_t index = text.chunk_seq;
+        if (entry.chunks.size() <= index)
+        {
+          entry.chunks.resize(index + 1);
+        }
+        entry.chunks[index] = buffer;
+        if (entry.chunks[index]->size() < sizeof(text.text))
+        {
+          saveStatusText(entry, true);
+          pendingTexts.erase(sender);
+        }
+      }
     }
 
     if (message.msgid == MAVLINK_MSG_ID_HEARTBEAT && vehicleSysid < 0)
@@ -324,6 +371,15 @@ TlogParser::TlogParser(const char* data, size_t size)
   if (messageCount == 0)
   {
     throw std::runtime_error("No MAVLink messages found in the telemetry log");
+  }
+  for (auto& pending : pendingTexts)
+  {
+    saveStatusText(pending.second, false);
+  }
+  const auto byTimestamp = [](const MessageLog& a, const MessageLog& b) { return a.timestamp < b.timestamp; };
+  if (!std::is_sorted(_logs.begin(), _logs.end(), byTimestamp))
+  {
+    std::stable_sort(_logs.begin(), _logs.end(), byTimestamp);
   }
 
   // Name the topics now that the vehicle is known: its own get the plain

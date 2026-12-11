@@ -1,13 +1,19 @@
 #include "ulog_replay_track.h"
 
 #include "flight_modes.h"
+#include "math_constants.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <initializer_list>
+#include <map>
+#include <string_view>
 
 namespace
 {
+constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+
 // Where each format keeps the GPS fix, and how its columns have to be
 // scaled: PX4 logs raw int32 (1e-7 deg, mm), while DataflashParser has
 // already applied the dataflash format-char multipliers, so GPS.Lat/Lng
@@ -28,6 +34,8 @@ struct GpsLayout
 
 const GpsLayout kGpsLayouts[] = {
   { "vehicle_gps_position", "/lat", "/lon", "/alt", "/fix_type", 1e-7, 1e-3 },
+  { "vehicle_gps_position", "/latitude_deg", "/longitude_deg", "/altitude_msl_m", "/fix_type", 1.0, 1.0 },
+  { "vehicle_gps_position", "/latitude", "/longitude", "/altitude_msl", "/fix_type", 1.0, 1.0 },
   { "GPS[0]", "/Lat", "/Lng", "/Alt", "/Status", 1.0, 1.0 },
   { "GPS", "/Lat", "/Lng", "/Alt", "/Status", 1.0, 1.0 },
   // MAVLink telemetry: the estimator's position first, the raw receiver
@@ -103,6 +111,16 @@ double clampUnit(double v)
 {
   return std::max(-1.0, std::min(1.0, v));
 }
+
+double distanceMeters(double lat1, double lon1, double lat2, double lon2)
+{
+  constexpr double radians = PI / 180.0;
+  constexpr double earthRadius = 6371008.8;
+  const double latHalf = std::sin((lat2 - lat1) * radians / 2.0);
+  const double lonHalf = std::sin((lon2 - lon1) * radians / 2.0);
+  const double a = latHalf * latHalf + std::cos(lat1 * radians) * std::cos(lat2 * radians) * lonHalf * lonHalf;
+  return 2.0 * earthRadius * std::asin(std::sqrt(std::clamp(a, 0.0, 1.0)));
+}
 }  // namespace
 
 std::array<double, 4> ULogReplayTrack::Series::at(double time, int angleIdx) const
@@ -122,6 +140,10 @@ std::array<double, 4> ULogReplayTrack::Series::at(double time, int angleIdx) con
 
   const auto upper = std::lower_bound(t.begin(), t.end(), time);
   const size_t hi = static_cast<size_t>(upper - t.begin());
+  if (*upper == time)
+  {
+    return v[hi];
+  }
   const size_t lo = hi - 1;
   const double span = t[hi] - t[lo];
   const double f = span > 0.0 ? (time - t[lo]) / span : 0.0;
@@ -146,6 +168,23 @@ std::array<double, 4> ULogReplayTrack::Series::at(double time, int angleIdx) con
   return out;
 }
 
+double ULogReplayTrack::Telemetry::at(double time, bool interpolate) const
+{
+  const auto after = std::upper_bound(samples.begin(), samples.end(), time,
+                                      [](double t, const auto& sample) { return t < sample.first; });
+  if (after == samples.begin())
+  {
+    return kNaN;
+  }
+  const auto& [t, value] = *(after - 1);
+  if (!interpolate || after == samples.end() || t == time)
+  {
+    return value;
+  }
+  const double fraction = (time - t) / (after->first - t);
+  return value + fraction * (after->second - value);
+}
+
 void ULogReplayTrack::build(const LogSource& log, double logStartUsec)
 {
   clear();
@@ -154,6 +193,9 @@ void ULogReplayTrack::build(const LogSource& log, double logStartUsec)
   buildAttitude(log, logStartUsec);
   buildSticks(log, logStartUsec);
   buildModes(log, logStartUsec);
+  buildHome(log, logStartUsec);
+  buildTelemetry(log, logStartUsec);
+  buildRcControls(log, logStartUsec);
 
   // The replay runs over whatever the log actually contains: a log with
   // attitude but no GPS still replays, and vice versa.
@@ -164,6 +206,320 @@ void ULogReplayTrack::build(const LogSource& log, double logStartUsec)
       _duration = std::max(_duration, series->t.back());
     }
   }
+  if (!_modeTimes.empty())
+  {
+    _duration = std::max(_duration, _modeTimes.back());
+  }
+  for (const Telemetry* channel :
+       { &_gpsFix, &_satellites, &_groundSpeed, &_climbRate, &_battery, &_rcSignal, &_armed, &_readyToArm })
+  {
+    if (!channel->samples.empty())
+    {
+      _duration = std::max(_duration, channel->samples.back().first);
+    }
+  }
+  _messages.reserve(log.logs().size());
+  for (const auto& message : log.logs())
+  {
+    const double time = (static_cast<double>(message.timestamp) - logStartUsec) / 1e6;
+    QString text = QString::fromStdString(message.message).trimmed();
+    if (!text.isEmpty())
+    {
+      _messages.push_back({ std::max(0.0, time), message.level, std::move(text) });
+    }
+  }
+  std::stable_sort(_messages.begin(), _messages.end(), [](const auto& a, const auto& b) {
+    return a.timeSec < b.timeSec;
+  });
+  if (!_messages.empty())
+  {
+    _duration = std::max(_duration, _messages.back().timeSec);
+  }
+}
+
+int ULogReplayTrack::messageCountAt(double time) const
+{
+  const auto after = std::upper_bound(_messages.begin(), _messages.end(), time,
+                                      [](double t, const ULogReplayMessage& message) { return t < message.timeSec; });
+  return static_cast<int>(after - _messages.begin());
+}
+
+double ULogRcInputLayout::ChannelCalibration::normalized(double pwmValue) const
+{
+  const double span = pwmValue >= trim ? maximum - trim : trim - minimum;
+  const double value = std::clamp((pwmValue - trim) / span, -1.0, 1.0);
+  return reversed ? -value : value;
+}
+
+double ULogRcInputLayout::ChannelCalibration::pwm(double normalizedValue) const
+{
+  const double value = reversed ? -normalizedValue : normalizedValue;
+  return trim + value * (value >= 0.0 ? maximum - trim : trim - minimum);
+}
+
+void ULogRcInputLayout::configure(const std::map<std::string, double>& parameters)
+{
+  using Kind = ULogReplayRcControl::Kind;
+  _controls.clear();
+  _calibration = {};
+  const auto parameterValue = [&](const std::string& name, double fallback) {
+    const auto it = parameters.find(name);
+    return it != parameters.end() && std::isfinite(it->second) ? it->second : fallback;
+  };
+
+  for (const auto& [parameter, value] : parameters)
+  {
+    constexpr std::string_view prefix = "RC_MAP_";
+    // FLTM_BTN is a channel bitmask, as opposed to the scalar channel mappings.
+    if (parameter.substr(0, prefix.size()) != prefix || parameter == "RC_MAP_FLTM_BTN" ||
+        !(value >= 1 && value <= ChannelCount && std::floor(value) == value))
+    {
+      continue;
+    }
+    const auto function = parameter.substr(prefix.size());
+    const QString key = QString::fromLatin1(parameter.data(), static_cast<int>(parameter.size()));
+    QString name = QString::fromLatin1(function.data(), static_cast<int>(function.size()));
+    const bool isSwitch = name.endsWith("_SW");
+    if (isSwitch)
+    {
+      name.chop(3);
+    }
+    QString thresholdName = "RC_" + name + "_TH";
+    Kind kind = isSwitch ? Kind::Switch : Kind::Pulse;
+    double defaultThreshold = 0.75;
+    if (function == "FLTMODE")
+    {
+      name = "FLIGHT MODE";
+      kind = Kind::FlightMode;
+    }
+    else if (function == "MODE_SW")
+    {
+      kind = Kind::ThreePosition;
+      thresholdName = "RC_AUTO_TH";
+    }
+    else if (function == "ACT_HOLD" || function == "ACT_PIC" || function == "ACT_VIDEO")
+    {
+      name = function == "ACT_HOLD" ? "HOLD" : (function == "ACT_PIC" ? "PHOTO" : "VIDEO");
+      kind = Kind::Switch;
+      defaultThreshold = function == "ACT_HOLD" ? 0.75 : 0.5;
+    }
+    else if (function == "ARM_SW" || function == "KILL_SW")
+    {
+      thresholdName = "RC_" + name + "SWITCH_TH";
+    }
+    else if (function == "GB_PITCH")
+    {
+      thresholdName = "RC_GBP_TH";
+      kind = Kind::Switch;
+    }
+    else if (function == "STAB_SW")
+    {
+      defaultThreshold = 0.5;
+    }
+    name.replace('_', ' ');
+    const double threshold = std::clamp(parameterValue(thresholdName.toStdString(), defaultThreshold), -1.0, 1.0);
+    const double middleThreshold = std::clamp(parameterValue("RC_ASSIST_TH", 0.25), -1.0, 1.0);
+    _controls.push_back({ name, key, static_cast<int>(value), kind, threshold, middleThreshold });
+  }
+
+  _controls.push_back({ "Fn1", {}, 15, Kind::Function });
+  _controls.push_back({ "Fn2", {}, 14, Kind::Function });
+  _controls.push_back({ "Fn3", {}, 16, Kind::Function });
+  const auto order = [](Kind kind) {
+    if (kind == Kind::Pulse)
+    {
+      return 2;
+    }
+    return kind == Kind::Function ? 0 : 1;
+  };
+  std::stable_sort(_controls.begin(), _controls.end(), [&](const auto& a, const auto& b) {
+    const int group = order(a.kind);
+    const int otherGroup = order(b.kind);
+    if (group != otherGroup)
+    {
+      return group < otherGroup;
+    }
+    return group != 0 && a.channel < b.channel;
+  });
+
+  for (const auto& control : _controls)
+  {
+    auto& channel = _calibration[control.channel - 1];
+    const std::string prefix = "RC" + std::to_string(control.channel) + "_";
+    const double minimum = parameterValue(prefix + "MIN", 1000.0);
+    const double maximum = parameterValue(prefix + "MAX", 2000.0);
+    if (minimum > 0.0 && maximum < 65535.0 && minimum < maximum)
+    {
+      channel.minimum = minimum;
+      channel.maximum = maximum;
+    }
+    const double center = (channel.minimum + channel.maximum) / 2.0;
+    const double trim = parameterValue(prefix + "TRIM", center);
+    channel.trim = trim > channel.minimum && trim < channel.maximum ? trim : center;
+    channel.reversed = parameterValue(prefix + "REV", 1.0) < 0.0;
+  }
+
+}
+
+double ULogRcInputLayout::normalized(int channel, double pwm) const
+{
+  return _calibration[channel - 1].normalized(pwm);
+}
+
+void ULogReplayTrack::buildRcControls(const LogSource& log, double logStartUsec)
+{
+  std::map<std::string, double> parameters;
+  for (const auto& parameter : log.parameters())
+  {
+    if (parameter.name.rfind("RC", 0) == 0)
+    {
+      parameters[parameter.name] = parameter.value;
+    }
+  }
+  _rcLayout.configure(parameters);
+  constexpr int kRcChannelCount = ULogRcInputLayout::ChannelCount;
+  std::array<bool, kRcChannelCount> used{};
+  for (const auto& control : _rcLayout.controls())
+  {
+    used[control.channel - 1] = true;
+  }
+
+  struct RcLayout
+  {
+    const char* topic;
+    const char* field;
+    const char* channelCount;
+    const char* lost;
+    const char* failsafe;
+    bool array;
+    bool normalized;
+  };
+  const RcLayout layouts[] = {
+    { "input_rc", "/values.%1", "/channel_count", "/rc_lost", "/rc_failsafe", true, false },
+    { "RCIN", "/C%1", nullptr, nullptr, nullptr, false, false },
+    { "RC_CHANNELS", "/chan%1_raw", "/chancount", nullptr, nullptr, false, false },
+    { "RC_CHANNELS_RAW", "/chan%1_raw", nullptr, nullptr, nullptr, false, false },
+    { "rc_channels", "/channels.%1", "/channel_count", "/signal_lost", nullptr, true, true },
+  };
+  for (const auto& layout : layouts)
+  {
+    const auto found = findTopic(log, layout.topic);
+    if (!found.ts)
+    {
+      continue;
+    }
+    const auto& ts = *found.ts;
+    const auto* channelCount = layout.channelCount ? findColumn(ts, layout.channelCount) : nullptr;
+    const auto* lost = layout.lost ? findColumn(ts, layout.lost) : nullptr;
+    const auto* failsafe = layout.failsafe ? findColumn(ts, layout.failsafe) : nullptr;
+    const auto flagClear = [](const std::vector<double>* column, size_t i) {
+      return !column || (i < column->size() && (*column)[i] == 0.0);
+    };
+    for (int index = 0; index < kRcChannelCount; ++index)
+    {
+      auto& channel = _rcChannels[index];
+      if (!used[index] || !channel.signal.samples.empty())
+      {
+        continue;
+      }
+      const int number = index + 1;
+      const auto field = QString(layout.field).arg(layout.array ? index : number, layout.array ? 2 : 0, 10, QChar('0'));
+      const auto* values = findColumn(ts, field.toStdString());
+      if (!values)
+      {
+        continue;
+      }
+      const size_t count = std::min(ts.timestamps.size(), values->size());
+      bool hasReading = false;
+      auto& samples = channel.signal.samples;
+      for (size_t i = 0; i < count; ++i)
+      {
+        const double raw = (*values)[i];
+        const bool inRange = layout.normalized ? raw >= -1.0 && raw <= 1.0 : raw > 0.0 && raw < 65535.0;
+        const bool channelPresent = !channelCount || (i < channelCount->size() && (*channelCount)[i] >= number);
+        const bool valid = inRange && channelPresent && flagClear(lost, i) && flagClear(failsafe, i);
+        hasReading |= valid;
+        const double reading = valid ? raw : kNaN;
+        const double time = (static_cast<double>(ts.timestamps[i]) - logStartUsec) / 1e6;
+        if (samples.empty() || (reading != samples.back().second &&
+                                (std::isfinite(reading) || std::isfinite(samples.back().second))))
+        {
+          samples.emplace_back(time, reading);
+        }
+      }
+      if (hasReading)
+      {
+        channel.normalizedInput = layout.normalized;
+        _hasRcInputs = true;
+        _duration = std::max(_duration, (static_cast<double>(ts.timestamps[count - 1]) - logStartUsec) / 1e6);
+      }
+      else
+      {
+        samples.clear();
+      }
+    }
+  }
+}
+
+ULogReplayRcValue ULogRcInputLayout::read(const ULogReplayRcControl& control, double sample, bool normalizedInput) const
+{
+  using Kind = ULogReplayRcControl::Kind;
+  const auto& channel = _calibration[control.channel - 1];
+  ULogReplayRcValue value;
+  if (std::isfinite(sample))
+  {
+    const double pwm = normalizedInput ? channel.pwm(sample) : sample;
+    const double normalizedValue = normalizedInput ? sample : channel.normalized(sample);
+    const double fraction = (normalizedValue + 1.0) / 2.0;
+    value.pwm = qRound(pwm);
+    value.estimatedPwm = normalizedInput;
+    switch (control.kind)
+    {
+      case Kind::Pulse:
+        break;
+      case Kind::Function:
+        value.position = pwm > 1500.0 ? 1 : 0;
+        value.pwm = value.position == 1 ? 2000 : 1000;
+        value.estimatedPwm = false;
+        break;
+      case Kind::Switch:
+        value.position = control.threshold < 0.0 ? fraction < -control.threshold : fraction > control.threshold;
+        break;
+      case Kind::FlightMode:
+        {
+          // PX4 gives the outer slots extra range around the calibrated endpoints.
+          constexpr int slotCount = 6;
+          constexpr double halfWidth = 1.0 / slotCount;
+          const double slot = ((normalizedValue + 1.05) * slotCount + halfWidth) / 2.10 + halfWidth + 1.0;
+          value.position = std::clamp(static_cast<int>(slot), 1, slotCount);
+        }
+        break;
+      case Kind::ThreePosition:
+        if (control.threshold < 0.0 ? fraction < -control.middleThreshold : fraction > control.threshold)
+        {
+          value.position = 2;
+        }
+        else
+        {
+          value.position = control.middleThreshold < 0.0 ? fraction < -control.threshold
+                                                         : fraction > control.middleThreshold;
+        }
+        break;
+    }
+  }
+  return value;
+}
+
+std::vector<ULogReplayRcValue> ULogReplayTrack::rcValuesAt(double time) const
+{
+  std::vector<ULogReplayRcValue> values;
+  values.reserve(_rcLayout.controls().size());
+  for (const auto& control : _rcLayout.controls())
+  {
+    const auto& channel = _rcChannels[control.channel - 1];
+    values.push_back(_rcLayout.read(control, channel.signal.at(time), channel.normalizedInput));
+  }
+  return values;
 }
 
 void ULogReplayTrack::clear()
@@ -172,6 +528,20 @@ void ULogReplayTrack::clear()
   _positions = Series();
   _attitude = Series();
   _sticks = Series();
+  _home = Series();
+  _gpsFix.samples.clear();
+  _satellites.samples.clear();
+  _groundSpeed.samples.clear();
+  _climbRate.samples.clear();
+  _battery.samples.clear();
+  _rcSignal.samples.clear();
+  _rcIsPercent = false;
+  _armed.samples.clear();
+  _readyToArm.samples.clear();
+  _messages.clear();
+  _rcChannels = {};
+  _rcLayout = {};
+  _hasRcInputs = false;
   _modeTimes.clear();
   _modeNames.clear();
   _rejectedFixes = 0;
@@ -185,11 +555,21 @@ void ULogReplayTrack::clear()
 bool ULogReplayTrack::buildPosition(const LogSource& log, double logStartUsec)
 {
   const GpsLayout* layout = nullptr;
+  const std::vector<double>* lat = nullptr;
+  const std::vector<double>* lon = nullptr;
+  const std::vector<double>* fix = nullptr;
   FoundTopic found;
   for (const GpsLayout& candidate : kGpsLayouts)
   {
     found = findTopic(log, candidate.topic);
-    if (found.ts)
+    if (!found.ts)
+    {
+      continue;
+    }
+    lat = findColumn(*found.ts, candidate.lat);
+    lon = findColumn(*found.ts, candidate.lon);
+    fix = candidate.fix ? findColumn(*found.ts, candidate.fix) : nullptr;
+    if (lat && lon && (!candidate.fix || fix))
     {
       layout = &candidate;
       break;
@@ -201,14 +581,7 @@ bool ULogReplayTrack::buildPosition(const LogSource& log, double logStartUsec)
   }
 
   const LogSource::Timeseries& ts = *found.ts;
-  const std::vector<double>* lat = findColumn(ts, layout->lat);
-  const std::vector<double>* lon = findColumn(ts, layout->lon);
   const std::vector<double>* alt = findColumn(ts, layout->alt);
-  const std::vector<double>* fix = layout->fix ? findColumn(ts, layout->fix) : nullptr;
-  if (!lat || !lon || (layout->fix && !fix))
-  {
-    return false;
-  }
   _positionTopic = QString::fromStdString(found.name);
 
   const size_t count =
@@ -221,7 +594,7 @@ bool ULogReplayTrack::buildPosition(const LogSource& log, double logStartUsec)
   {
     // >= 3 is a 3D fix in both PX4's fix_type and ArduPilot's GPS.Status;
     // 0-2 (no fix / dead reckoning / 2D) have no trustworthy position.
-    if (fix && (*fix)[i] < 3.0)
+    if (fix && (!std::isfinite((*fix)[i]) || (*fix)[i] < 3.0))
     {
       ++_rejectedFixes;
       continue;
@@ -235,15 +608,18 @@ bool ULogReplayTrack::buildPosition(const LogSource& log, double logStartUsec)
 
     // A "valid" fix at exactly 0/0 is the null island artefact of an
     // uninitialised receiver, not a real position.
-    if (std::abs(f.lat) < 1e-9 && std::abs(f.lon) < 1e-9)
+    if (!std::isfinite(f.lat) || !std::isfinite(f.lon) || std::abs(f.lat) > 90.0 || std::abs(f.lon) > 180.0 ||
+        (std::abs(f.lat) < 1e-9 && std::abs(f.lon) < 1e-9))
     {
       ++_rejectedFixes;
       continue;
     }
 
+    const bool hasAltitude = alt && i < alt->size() && std::isfinite(f.altMeters);
+    f.altMeters = hasAltitude ? f.altMeters : 0.0;
     _fixes.append(f);
     _positions.t.push_back(f.timeSec);
-    _positions.v.push_back({ f.lat, f.lon, f.altMeters, 0.0 });
+    _positions.v.push_back({ f.lat, f.lon, f.altMeters, hasAltitude ? f.altMeters : kNaN });
   }
   return !_fixes.isEmpty();
 }
@@ -276,10 +652,17 @@ bool ULogReplayTrack::buildAttitude(const LogSource& log, double logStartUsec)
     _attitude.v.reserve(count);
     for (size_t i = 0; i < count; ++i)
     {
+      if (!std::isfinite((*roll)[i]) || !std::isfinite((*pitch)[i]) || !std::isfinite((*yaw)[i]))
+      {
+        continue;
+      }
       _attitude.t.push_back((static_cast<double>(ts.timestamps[i]) - logStartUsec) / 1e6);
       _attitude.v.push_back({ (*roll)[i] * layout.scale, (*pitch)[i] * layout.scale, (*yaw)[i] * layout.scale, 0.0 });
     }
-    return true;
+    if (!_attitude.t.empty())
+    {
+      return true;
+    }
   }
   return false;
 }
@@ -539,20 +922,258 @@ bool ULogReplayTrack::buildModes(const LogSource& log, double logStartUsec)
   return false;
 }
 
+void ULogReplayTrack::buildHome(const LogSource& log, double logStartUsec)
+{
+  auto found = findTopic(log, "home_position");
+  const bool mavlink = !found.ts;
+  if (mavlink)
+  {
+    found = findTopic(log, "HOME_POSITION");
+  }
+  if (!found.ts)
+  {
+    return;
+  }
+  const auto& ts = *found.ts;
+  const auto* lat = findColumn(ts, mavlink ? "/latitude" : "/lat");
+  const auto* lon = findColumn(ts, mavlink ? "/longitude" : "/lon");
+  const auto* alt = findColumn(ts, mavlink ? "/altitude" : "/alt");
+  const auto* validPosition = findColumn(ts, "/valid_hpos");
+  const auto* validAltitude = findColumn(ts, "/valid_alt");
+  const auto sample = [](const auto* column, size_t i) { return column && i < column->size() ? (*column)[i] : kNaN; };
+  for (size_t i = 0; i < ts.timestamps.size(); ++i)
+  {
+    const double latDeg = sample(lat, i) * (mavlink ? 1e-7 : 1.0);
+    const double lonDeg = sample(lon, i) * (mavlink ? 1e-7 : 1.0);
+    const bool hasPosition = (mavlink || sample(validPosition, i) == 1.0) &&
+                             std::abs(latDeg) <= 90.0 && std::abs(lonDeg) <= 180.0 &&
+                             (latDeg != 0.0 || lonDeg != 0.0);
+    const double altitude = sample(alt, i) * (mavlink ? 1e-3 : 1.0);
+    const bool hasAltitude = (mavlink ? hasPosition : sample(validAltitude, i) == 1.0) && std::isfinite(altitude);
+    _home.t.push_back((static_cast<double>(ts.timestamps[i]) - logStartUsec) / 1e6);
+    _home.v.push_back({ hasPosition ? latDeg : kNaN, hasPosition ? lonDeg : kNaN, hasAltitude ? altitude : kNaN, 0.0 });
+  }
+}
+
+void ULogReplayTrack::buildTelemetry(const LogSource& log, double logStartUsec)
+{
+  constexpr double maxValue = std::numeric_limits<double>::max();
+  struct Field
+  {
+    const char* topic;
+    const char* column;
+    double minimum;
+    double maximum;
+    double scale = 1.0;
+    const char* secondAxis = nullptr;  // Optional east velocity for horizontal speed.
+    const char* validColumn = nullptr;
+    double (*convert)(double) = nullptr;
+  };
+
+  const auto load = [&](Telemetry& channel, std::initializer_list<Field> fields) {
+    for (const Field& field : fields)
+    {
+      const FoundTopic found = findTopic(log, field.topic);
+      if (!found.ts)
+      {
+        continue;
+      }
+      const auto& ts = *found.ts;
+      const auto* values = findColumn(ts, field.column);
+      const auto* east = field.secondAxis ? findColumn(ts, field.secondAxis) : nullptr;
+      const auto* valid = field.validColumn ? findColumn(ts, field.validColumn) : nullptr;
+      if (!values || (field.secondAxis && !east))
+      {
+        continue;
+      }
+      const size_t count = std::min(ts.timestamps.size(), values->size());
+      bool hasData = false;
+      channel.samples.reserve(count);
+      for (size_t i = 0; i < count; ++i)
+      {
+        double value = (*values)[i];
+        if (east)
+        {
+          value = i < east->size() ? std::hypot(value, (*east)[i]) : kNaN;
+        }
+        if (!(value >= field.minimum && value <= field.maximum) ||
+            (valid && (i >= valid->size() || (*valid)[i] != 1.0)))
+        {
+          value = kNaN;
+        }
+        else
+        {
+          hasData = true;
+        }
+        if (field.convert && std::isfinite(value))
+        {
+          value = field.convert(value);
+        }
+        channel.samples.emplace_back((static_cast<double>(ts.timestamps[i]) - logStartUsec) / 1e6, value * field.scale);
+      }
+      if (hasData)
+      {
+        return;
+      }
+      channel.samples.clear();
+    }
+  };
+
+  const std::string positionTopic = _positionTopic.toStdString();
+  if (positionTopic.rfind("GPS[", 0) == 0 || positionTopic == "GPS")
+  {
+    load(_gpsFix, { { positionTopic.c_str(), "/Status", 0, 8 } });
+    load(_satellites, { { positionTopic.c_str(), "/NSats", 0, 254 } });
+  }
+  else
+  {
+    load(_gpsFix, { { "vehicle_gps_position", "/fix_type", 0, 8 }, { "GPS_RAW_INT", "/fix_type", 0, 8 } });
+    load(_satellites, { { "vehicle_gps_position", "/satellites_used", 0, 254 },
+                        { "GPS_RAW_INT", "/satellites_visible", 0, 254 } });
+  }
+  load(_groundSpeed, { { "vehicle_local_position", "/vx", 0, maxValue, 1, "/vy", "/v_xy_valid" },
+                        { "vehicle_gps_position", "/vel_m_s", 0, maxValue, 1, nullptr, "/vel_ned_valid" },
+                        { "GPS[0]", "/Spd", 0, maxValue }, { "GPS", "/Spd", 0, maxValue },
+                        { "GLOBAL_POSITION_INT", "/vx", 0, maxValue, 0.01, "/vy" },
+                        { "VFR_HUD", "/groundspeed", 0, maxValue }, { "GPS_RAW_INT", "/vel", 0, 65534, 0.01 } });
+  load(_climbRate, { { "vehicle_local_position", "/vz", -maxValue, maxValue, -1, nullptr, "/v_z_valid" },
+                      { "vehicle_gps_position", "/vel_d_m_s", -maxValue, maxValue, -1, nullptr, "/vel_ned_valid" },
+                      { "vehicle_gps_position", "/vel_down", -maxValue, maxValue, -1, nullptr, "/vel_ned_valid" },
+                      { "GPS[0]", "/VZ", -maxValue, maxValue, -1 }, { "GPS", "/VZ", -maxValue, maxValue, -1 },
+                      { "GLOBAL_POSITION_INT", "/vz", -32768, 32767, -0.01 }, { "VFR_HUD", "/climb", -maxValue, maxValue } });
+  load(_battery, { { "battery_status", "/remaining", 0, 1, 100, nullptr, "/connected" },
+                   { "BATTERY_STATUS", "/battery_remaining", 0, 100 }, { "SYS_STATUS", "/battery_remaining", 0, 100 },
+                   { "BAT[0]", "/RemPct", 0, 100 }, { "BAT", "/RemPct", 0, 100 } });
+  load(_rcSignal, { { "input_rc", "/rssi", 0, 100 } });
+  _rcIsPercent = !_rcSignal.samples.empty();
+  if (!_rcIsPercent)
+  {
+    load(_rcSignal, { { "RC_CHANNELS", "/rssi", 0, 254 }, { "RC_CHANNELS_RAW", "/rssi", 0, 254 } });
+  }
+  const auto px4Armed = [](double value) { return value == 2.0 ? 1.0 : 0.0; };
+  const auto mavlinkArmed = [](double value) { return (static_cast<unsigned>(value) & 128U) != 0 ? 1.0 : 0.0; };
+  load(_armed, { { "actuator_armed", "/armed", 0, 1 },
+                  { "vehicle_status", "/arming_state", 0, 6, 1, nullptr, nullptr, px4Armed },
+                  { "ARM", "/ArmState", 0, 1 } });
+  load(_readyToArm, { { "actuator_armed", "/ready_to_arm", 0, 1 } });
+  const std::string modeTopic = _modeTopic.toStdString();
+  if (_armed.samples.empty() && modeTopic.rfind("HEARTBEAT", 0) == 0)
+  {
+    load(_armed, { { modeTopic.c_str(), "/base_mode", 0, 255, 1, nullptr, nullptr, mavlinkArmed } });
+  }
+}
+
+void setFlightDistance(ULogReplayState& state, double refLat, double refLon, bool home)
+{
+  state.distanceFromHome = home;
+  state.distanceMeters = distanceMeters(state.lat, state.lon, refLat, refLon);
+  if (home && state.distanceMeters > 1.0)
+  {
+    constexpr double radians = PI / 180.0;
+    const double lat = state.lat * radians;
+    const double homeLat = refLat * radians;
+    const double dLon = (refLon - state.lon) * radians;
+    state.bearingToHomeDeg = std::atan2(std::sin(dLon) * std::cos(homeLat),
+                                        std::cos(lat) * std::sin(homeLat) -
+                                            std::sin(lat) * std::cos(homeLat) * std::cos(dLon)) / radians;
+  }
+}
+
+void ULogReplayTrack::updateMotion(ULogReplayState& state, double gpsAltitude) const
+{
+  const double time = state.timeSec;
+  state.groundSpeed = _groundSpeed.at(time, true);
+  state.climbRate = _climbRate.at(time, true);
+  if (!state.hasPosition)
+  {
+    return;
+  }
+
+  const auto& origin = _fixes.front();
+  state.relativeAltMeters = gpsAltitude - _positions.v.front()[3];
+  const auto afterHome = std::upper_bound(_home.t.begin(), _home.t.end(), time);
+  if (afterHome != _home.t.begin())
+  {
+    const auto& home = _home.v[afterHome - _home.t.begin() - 1];
+    if (std::isfinite(home[2]))
+    {
+      state.altitudeFromHome = true;
+      state.relativeAltMeters = gpsAltitude - home[2];
+    }
+    if (std::isfinite(home[0]))
+    {
+      setFlightDistance(state, home[0], home[1], true);
+    }
+  }
+  if (!state.distanceFromHome)
+  {
+    setFlightDistance(state, origin.lat, origin.lon, false);
+  }
+
+  // Fall back to the local GPS segment for logs without velocity. Large
+  // gaps are left blank, since the log does not describe motion in them.
+  if (_fixes.size() < 2 || time > _positions.t.back() ||
+      (std::isfinite(state.groundSpeed) && std::isfinite(state.climbRate)))
+  {
+    return;
+  }
+  const auto after = std::upper_bound(_positions.t.begin(), _positions.t.end(), time);
+  const auto hi = std::clamp(after - _positions.t.begin(), std::ptrdiff_t(1),
+                             static_cast<std::ptrdiff_t>(_positions.t.size() - 1));
+  const auto lo = hi - 1;
+  const double dt = _positions.t[hi] - _positions.t[lo];
+  if (dt <= 0.0 || dt > 5.0)
+  {
+    return;
+  }
+  const auto& a = _positions.v[lo];
+  const auto& b = _positions.v[hi];
+  if (!std::isfinite(state.groundSpeed))
+  {
+    state.groundSpeed = distanceMeters(a[0], a[1], b[0], b[1]) / dt;
+  }
+  if (!std::isfinite(state.climbRate))
+  {
+    state.climbRate = (b[3] - a[3]) / dt;
+  }
+}
+
 ULogReplayState ULogReplayTrack::stateAt(double t) const
 {
   ULogReplayState state;
   state.timeSec = t;
 
-  if (!_positions.t.empty())
+  const auto status = [t](const Telemetry& channel) {
+    const double value = channel.at(t);
+    return std::isfinite(value) ? static_cast<int>(value) : -1;
+  };
+  state.gpsFixType = status(_gpsFix);
+  state.satellites = status(_satellites);
+  state.armed = status(_armed);
+  state.readyToArm = status(_readyToArm);
+  state.batteryPercent = _battery.at(t, true);
+  if (_rcIsPercent)
+  {
+    state.rcPercent = _rcSignal.at(t);
+  }
+  else
+  {
+    state.rcRssi = status(_rcSignal);
+  }
+
+  double gpsAltitude = kNaN;
+  const bool usesEstimator = _positionTopic == "GLOBAL_POSITION_INT" || _positionTopic.startsWith("GLOBAL_POSITION_INT.");
+  if (!_positions.t.empty() && t >= _positions.t.front() && (state.gpsFixType < 0 || state.gpsFixType >= 3 || usesEstimator))
   {
     const std::array<double, 4> p = _positions.at(t, -1);
     state.hasPosition = true;
     state.lat = p[0];
     state.lon = p[1];
     state.altMeters = p[2];
+    gpsAltitude = p[3];
   }
-  if (!_attitude.t.empty())
+  updateMotion(state, gpsAltitude);
+  if (!_attitude.t.empty() && t >= _attitude.t.front())
   {
     const std::array<double, 4> a = _attitude.at(t, /*angleIdx=*/2);
     state.hasAttitude = true;
@@ -560,7 +1181,7 @@ ULogReplayState ULogReplayTrack::stateAt(double t) const
     state.pitchDeg = a[1];
     state.yawDeg = a[2];
   }
-  if (!_sticks.t.empty())
+  if (!_sticks.t.empty() && t >= _sticks.t.front())
   {
     const std::array<double, 4> s = _sticks.at(t, -1);
     state.hasSticks = true;
@@ -569,11 +1190,11 @@ ULogReplayState ULogReplayTrack::stateAt(double t) const
     state.stickYaw = s[2];
     state.stickThrottle = s[3];
   }
-  if (!_modeTimes.empty())
+  if (!_modeTimes.empty() && t >= _modeTimes.front())
   {
     // Step signal: the entry in force is the last one at or before `t`.
     const auto after = std::upper_bound(_modeTimes.begin(), _modeTimes.end(), t);
-    const size_t index = (after == _modeTimes.begin()) ? 0 : static_cast<size_t>(after - _modeTimes.begin() - 1);
+    const size_t index = static_cast<size_t>(after - _modeTimes.begin() - 1);
     state.hasMode = true;
     state.modeName = _modeNames[index];
   }

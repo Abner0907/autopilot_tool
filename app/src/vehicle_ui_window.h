@@ -2,24 +2,32 @@
 
 #include <QVector>
 #include <QWidget>
+#include <QSet>
 
 #include "joystick.h"
 #include "mission_manager.h"
 #include "mission_plan_panel.h"
 #include "mavlink_receiver.h"
 #include "ulog_map_widget.h"
+#include "ulog_replay_track.h"
 
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
 class QListWidget;
+class QFrame;
 class QProgressBar;
 class QPushButton;
+class QScrollArea;
 class QSlider;
 class QTimer;
-class AttitudeIndicator;
+class QToolButton;
 class AdvancedWindow;
+class ULogReplayHud;
+class ULogReplayRcPanel;
+class ULogReplayStatus;
+class ULogStickWidget;
 
 // Live flight view: where the vehicle is, what attitude it is in, and the
 // controls to fly it - the parts of QGroundControl's fly view this app has
@@ -44,6 +52,9 @@ class VehicleUiWindow : public QWidget
 public:
   explicit VehicleUiWindow(MavlinkReceiver* receiver, QWidget* parent = nullptr);
 
+protected:
+  bool eventFilter(QObject* watched, QEvent* event) override;
+
 private slots:
   void onPositionUpdated();
   void onAttitudeUpdated();
@@ -66,6 +77,13 @@ private slots:
 
 private:
   void updateTelemetry();
+  void layoutOverlays();
+  void onMavlinkMessage(const mavlink_message_t& message);
+  void onLiveStatusText(const QString& text, quint8 severity);
+  void onRcParameter(const QString& name, double value);
+  void syncTelemetryTarget();
+  void requestRcParameters();
+  void refreshRcPanel();
   // Fills the mode list for whichever autopilot answered, since the mode
   // numbers mean different things on PX4 and ArduPilot.
   void populateModes();
@@ -80,20 +98,30 @@ private:
   Joystick* _joystick;
 
   ULogMapWidget* _map;
-  AttitudeIndicator* _attitude;
+  ULogReplayHud* _hud;
+  ULogReplayStatus* _flightStatus;
+  ULogReplayRcPanel* _rcPanel;
+  ULogStickWidget* _leftStick;
+  ULogStickWidget* _rightStick;
+  QFrame* _mapTools;
+  QFrame* _messagePanel;
+  QListWidget* _messageList;
+  QLabel* _mapNotice;
+  QScrollArea* _preferences;
+  QScrollArea* _commandPane;
+  QCheckBox* _showMessagesCheck;
 
   QComboBox* _mapSourceCombo;
   QCheckBox* _followCheck;
-  QPushButton* _centreButton;
   // The map's two read-only tools, as the log viewer's Trajectory tab
   // offers them: measuring a distance or an area on the ground, and
   // reading a coordinate off it. Both are checkable and follow the map,
   // which turns them off on Esc and when another tool takes the click.
-  QPushButton* _measureButton;
-  QPushButton* _coordButton;
+  QToolButton* _measureButton;
+  QToolButton* _coordButton;
   // Tilted view: the same one the log viewer's replay offers, which is
   // where altitude becomes visible at all.
-  QCheckBox* _view3dCheck;
+  QPushButton* _view3dCheck;
   QLabel* _tiltLabel;
   QSlider* _tiltSlider;
   QLabel* _altScaleLabel;
@@ -101,10 +129,7 @@ private:
 
   QLabel* _positionLabel;
   QLabel* _altitudeLabel;
-  QLabel* _speedLabel;
   QLabel* _attitudeLabel;
-  QLabel* _modeLabel;
-  QLabel* _armedLabel;
   QLabel* _statusLabel;
 
   QComboBox* _modeCombo;
@@ -130,6 +155,7 @@ private:
   // yaw, throttle), on the wire's -1000..1000 scale.
   static constexpr int kStickCount = Joystick::ThrottleFunction + 1;
   QProgressBar* _axisBars[kStickCount];
+  std::array<float, kStickCount> _joystickAxes{};
   // Calibration, buttons and settings - QGC's joystick setup page. Created
   // on first use.
   JoystickConfigWindow* _joystickWindow = nullptr;
@@ -146,4 +172,21 @@ private:
   int _modeListAutopilot = -1;
   // Wall clock of the first fix, so the trail's times start at zero.
   qint64 _trailStartMs = 0;
+
+  ULogRcInputLayout _rcLayout;
+  std::map<std::string, double> _rcParameters;
+  QStringList _rcRequests;
+  QSet<QString> _requestedRcParameters;
+  std::array<int, ULogRcInputLayout::ChannelCount> _rcPwm{};
+  QElapsedTimer _rcSampleAge;
+  bool _fullRcSample = false;
+  bool _rcLayoutDirty = true;
+  bool _haveStickDisplay = false;
+  int _targetSystem = -1;
+  int _targetComponent = -1;
+  int _batteryId = -1;
+  int _batteryPercent = -1;
+  int _systemBatteryPercent = -1;
+  int _rcRssi = -1;
+  int _readyToArm = -1;
 };
