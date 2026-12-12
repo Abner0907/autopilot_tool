@@ -12,7 +12,6 @@
 #include <QMainWindow>
 #include <QMenu>
 #include <QPainter>
-#include <QProxyStyle>
 #include <QRect>
 #include <QScreen>
 #include <QScrollArea>
@@ -76,29 +75,17 @@ QSize contentNaturalSize(QWidget* content, const QSize& designSize)
   return natural.expandedTo(designSize).expandedTo(QSize(kMinContentEdge, kMinContentEdge));
 }
 
-// Enables built-in menu scrolling on every QMenu (and submenu) in the app.
-// On Linux/Windows Fusion and Windows styles SH_Menu_Scrollable defaults to
-// false, so a tall context menu or curve submenu on a smaller screen either
-// clips options off-screen or overflows horizontally into extra columns.
-class ScrollableMenuStyle : public QProxyStyle
-{
-public:
-  using QProxyStyle::QProxyStyle;
-
-  int styleHint(StyleHint hint, const QStyleOption* option = nullptr, const QWidget* widget = nullptr,
-                QStyleHintReturn* returnData = nullptr) const override
-  {
-    if (hint == QStyle::SH_Menu_Scrollable)
-    {
-      return 1;
-    }
-    return QProxyStyle::styleHint(hint, option, widget, returnData);
-  }
-};
-
 // Keeps dialogs, windows, popups (context menus, combo box dropdowns) and
-// tooltips out of the QGraphicsScene, and keeps combo popups / menus fully
-// visible on screen.
+// tooltips out of the QGraphicsScene, enables per-menu scrolling, and keeps
+// combo popups / menus fully visible on screen.
+//
+// Why per-menu stylesheet instead of an app-wide QProxyStyle:
+// Wrapping QApplication::style() in a QProxyStyle on Windows breaks
+// QStyleSheetStyle background-color rendering on QPushButton (e.g. the
+// green Quick Command buttons fall back to unstyled native gray). Setting
+// `QMenu { menu-scrollable: 1; }` on individual QMenu instances during
+// Polish leaves QApplication::style() untouched while still giving every
+// context menu and submenu built-in scrolling on small screens.
 //
 // Why popups must bypass the proxy too:
 // 1. A popup embedded in QGraphicsProxyWidget is hard-clipped to the
@@ -168,18 +155,33 @@ protected:
         }
       }
     }
+    else if (event->type() == QEvent::Polish && watched->isWidgetType())
+    {
+      if (auto* menu = qobject_cast<QMenu*>(watched))
+      {
+        if (!menu->styleSheet().contains("menu-scrollable"))
+        {
+          const QString existing = menu->styleSheet();
+          menu->setStyleSheet(existing.isEmpty() ? QStringLiteral("QMenu { menu-scrollable: 1; }")
+                                                 : existing + QStringLiteral("\nQMenu { menu-scrollable: 1; }"));
+        }
+      }
+    }
     else if (event->type() == QEvent::Show && watched->isWidgetType())
     {
       auto* widget = static_cast<QWidget*>(watched);
       if (widget->windowType() == Qt::Popup && !widget->graphicsProxyWidget())
       {
-        if (auto* combo = qobject_cast<QComboBox*>(widget->parentWidget()))
-        {
-          fitComboPopup(widget, combo);
-        }
-        else if (auto* menu = qobject_cast<QMenu*>(widget))
+        if (auto* menu = qobject_cast<QMenu*>(widget))
         {
           clampMenuToScreen(menu);
+        }
+        else if (auto* combo = qobject_cast<QComboBox*>(widget->parentWidget()))
+        {
+          if (combo->view() && widget == combo->view()->window())
+          {
+            fitComboPopup(widget, combo);
+          }
         }
       }
     }
@@ -298,6 +300,16 @@ private:
     {
       height = qMax(1, spaceBelow);
       y = comboBottomRight.y() + 1;
+    }
+
+    height = qMin(height, avail.height());
+    if (y + height - 1 > avail.bottom())
+    {
+      y = avail.bottom() - height + 1;
+    }
+    if (y < avail.top())
+    {
+      y = avail.top();
     }
 
     int x = comboTopLeft.x();
@@ -722,11 +734,9 @@ bool ScreenScaling::preferVerticalStacking()
 
 void ScreenScaling::applyApplicationScaling(QApplication& app)
 {
-  // Applied on every screen (not just compact ones): ensures context menus
-  // scroll instead of clipping when taller than the screen, and keeps all
-  // combo box dropdowns and menus native and clamped to screen bounds.
-  const QString baseStyleName = app.style() ? app.style()->objectName() : QString();
-  app.setStyle(new ScrollableMenuStyle(baseStyleName));
+  // Applied on every screen (not just compact ones): keeps all context menus
+  // scrollable and native, and clamps combo box dropdowns / menus to the
+  // screen without replacing QApplication::style().
   WindowPopupGuard::install();
 
   if (!isCompact())

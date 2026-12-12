@@ -109,7 +109,8 @@ QPushButton* ConsolePanel::addQuickCommandButton(QGridLayout* grid, int row, int
   // Matches mavftp_gui.py's quick-command buttons: a green background with
   // bold text to visually set them apart from the plain "Send" button.
   button->setStyleSheet(
-      "QPushButton { background-color: #1e7d32; color: white; font-weight: bold; padding: 6px 10px; }"
+      "QPushButton { background-color: #1e7d32; color: white; font-weight: bold; "
+      "border: none; border-radius: 3px; padding: 6px 10px; }"
       "QPushButton:disabled { background-color: #7a7a7a; color: #d0d0d0; }"
       "QPushButton:hover:!disabled { background-color: #26963f; }");
   grid->addWidget(button, row, column);

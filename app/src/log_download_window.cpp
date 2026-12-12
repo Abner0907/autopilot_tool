@@ -66,10 +66,12 @@ LogDownloadWindow::LogDownloadWindow(MavlinkReceiver* receiver, QWidget* parent)
   // control here that asks before acting.
   _eraseButton = new QPushButton("Erase All Logs", this);
   _eraseButton->setEnabled(_receiver->hasVehicle());
-  _eraseButton->setStyleSheet("QPushButton { background-color: #c62828; color: #ffffff; font-weight: bold; }"
-                              "QPushButton:hover { background-color: #d63b3b; }"
-                              "QPushButton:pressed { background-color: #a32020; }"
-                              "QPushButton:disabled { background-color: #6b4141; color: #c8bcbc; }");
+  _eraseButton->setStyleSheet(
+      "QPushButton { background-color: #c62828; color: #ffffff; font-weight: bold; "
+      "border: none; border-radius: 3px; padding: 5px 10px; }"
+      "QPushButton:hover { background-color: #d63b3b; }"
+      "QPushButton:pressed { background-color: #a32020; }"
+      "QPushButton:disabled { background-color: #6b4141; color: #c8bcbc; }");
   _eraseButton->setToolTip("Delete every log on the vehicle's SD card. This cannot be undone -\n"
                            "download anything you want to keep first.");
   connect(_eraseButton, &QPushButton::clicked, this, &LogDownloadWindow::onEraseAllClicked);
