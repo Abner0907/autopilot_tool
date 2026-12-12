@@ -501,7 +501,7 @@ Result exportFolderPdf(const QStringList& logPaths, const QString& pdfPath, cons
   writer.setMargins({ 12, 12, 12, 12 });
 #endif
   writer.setTitle("Flight Log Plots");
-  writer.setCreator("Autopilot Tools");
+  writer.setCreator("Athena");
 
   QPainter painter(&writer);
   if (!painter.isActive())

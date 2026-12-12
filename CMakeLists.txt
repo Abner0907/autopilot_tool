@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.16)
 # treats as a malformed bundle.
 # C is enabled for the vendored XZ Embedded decoder (third_party/xz_embedded),
 # which is C99 - everything the app itself is written in stays C++.
-project(autopilot_tools VERSION 1.0.0 LANGUAGES CXX C)
+project(athena VERSION 1.0.0 LANGUAGES CXX C)
 
 # Must be set before the first target is defined to take effect. Also
 # becomes LSMinimumSystemVersion in the bundle's Info.plist. 11.0 is the
@@ -16,35 +16,35 @@ endif()
 
 # The version shown in the window title. Resolved from the git tag so a
 # tagged build identifies itself without anyone editing a version string by
-# hand. CI passes -DAUTOPILOT_TOOLS_VERSION explicitly (a tag push there is
+# hand. CI passes -DATHENA_VERSION explicitly (a tag push there is
 # the authoritative version); locally we fall back to `git describe`, and to
 # PROJECT_VERSION when there is no tag or no git at all (e.g. a source
 # tarball).
-if(NOT AUTOPILOT_TOOLS_VERSION)
+if(NOT ATHENA_VERSION)
     find_package(Git QUIET)
     if(GIT_FOUND)
         execute_process(
             COMMAND "${GIT_EXECUTABLE}" describe --tags --always
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-            OUTPUT_VARIABLE AUTOPILOT_TOOLS_VERSION
+            OUTPUT_VARIABLE ATHENA_VERSION
             OUTPUT_STRIP_TRAILING_WHITESPACE
             ERROR_QUIET
         )
     endif()
 endif()
-if(NOT AUTOPILOT_TOOLS_VERSION)
-    set(AUTOPILOT_TOOLS_VERSION "v${PROJECT_VERSION}")
+if(NOT ATHENA_VERSION)
+    set(ATHENA_VERSION "v${PROJECT_VERSION}")
 endif()
-message(STATUS "Autopilot Tools version: ${AUTOPILOT_TOOLS_VERSION}")
+message(STATUS "Athena version: ${ATHENA_VERSION}")
 
 # Handed to the code as a generated header rather than a -D definition: a
 # quoted string in target_compile_definitions() has to survive the
 # generator's escaping, and the Visual Studio generator mangles it (the
 # Windows builds showed "v1" instead of the full tag). See version.h.in.
-set(AUTOPILOT_TOOLS_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(ATHENA_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 configure_file(
-    "${CMAKE_CURRENT_SOURCE_DIR}/app/src/autopilot_tools_version.h.in"
-    "${AUTOPILOT_TOOLS_GENERATED_DIR}/autopilot_tools_version.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/src/athena_version.h.in"
+    "${ATHENA_GENERATED_DIR}/athena_version.h"
     @ONLY
 )
 
@@ -84,7 +84,7 @@ endif()
 find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Widgets Network SerialPort)
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Widgets Network SerialPort)
 
-set(AUTOPILOT_TOOLS_SOURCES
+set(ATHENA_SOURCES
     app/src/main.cpp
     app/src/mainwindow.cpp
     app/src/mainwindow.h
@@ -181,7 +181,7 @@ set(AUTOPILOT_TOOLS_SOURCES
     app/src/screen_scaling.cpp
     app/src/screen_scaling.h
     app/src/msvc_stdext_compat.h
-    app/src/autopilot_tools_version.h.in
+    app/src/athena_version.h.in
     app/src/mavftp_uploader.cpp
     app/src/mavftp_uploader.h
     app/src/esc_file_transfer_panel.cpp
@@ -227,22 +227,22 @@ set(AUTOPILOT_TOOLS_SOURCES
 # metadata needed to produce an APK. Qt 5 does not provide that helper, so
 # retain add_executable() for the existing Qt 5 desktop builds.
 if(QT_VERSION_MAJOR GREATER_EQUAL 6)
-    qt_add_executable(Autopilot_Tools ${AUTOPILOT_TOOLS_SOURCES})
+    qt_add_executable(Athena ${ATHENA_SOURCES})
 else()
-    add_executable(Autopilot_Tools ${AUTOPILOT_TOOLS_SOURCES})
+    add_executable(Athena ${ATHENA_SOURCES})
 endif()
 
 if(ANDROID)
     # These properties are supported by Qt 6.6 and are consumed by
     # androiddeployqt when it produces the APK.
-    set_target_properties(Autopilot_Tools PROPERTIES
+    set_target_properties(Athena PROPERTIES
         QT_ANDROID_VERSION_CODE 1
         QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
     )
 endif()
 
 if(WIN32)
-    target_sources(Autopilot_Tools PRIVATE resources/win_icon.rc)
+    target_sources(Athena PRIVATE resources/win_icon.rc)
 
     # Without this the linker builds a /SUBSYSTEM:CONSOLE binary, so double
     # clicking the .exe pops up a console window behind the GUI. WIN32_EXECUTABLE
@@ -251,20 +251,20 @@ if(WIN32)
     # our main(). Qt 6's qt_add_executable() already defaults this to TRUE - it is
     # the Qt 5 add_executable() path that needs it, and setting it for both keeps
     # the two builds identical.
-    set_target_properties(Autopilot_Tools PROPERTIES WIN32_EXECUTABLE TRUE)
+    set_target_properties(Athena PROPERTIES WIN32_EXECUTABLE TRUE)
 endif()
 
 if(APPLE)
     # The .icns is generated from resources/icon_auto.png at configure time
     # (see below) and must be listed as a source with MACOSX_PACKAGE_LOCATION
     # so CMake copies it into Contents/Resources/ inside the bundle.
-    set(MACOSX_ICON_NAME "Autopilot_Tools.icns")
+    set(MACOSX_ICON_NAME "Athena.icns")
     set(MACOSX_ICON_PATH "${CMAKE_CURRENT_BINARY_DIR}/${MACOSX_ICON_NAME}")
 
     # sips/iconutil ship with macOS, so this needs no extra dependency.
     # An .iconset directory with the conventional size/scale filenames is
     # what iconutil consumes.
-    set(ICONSET_DIR "${CMAKE_CURRENT_BINARY_DIR}/Autopilot_Tools.iconset")
+    set(ICONSET_DIR "${CMAKE_CURRENT_BINARY_DIR}/Athena.iconset")
     file(MAKE_DIRECTORY "${ICONSET_DIR}")
     add_custom_command(
         OUTPUT "${MACOSX_ICON_PATH}"
@@ -282,7 +282,7 @@ if(APPLE)
         COMMENT "Generating ${MACOSX_ICON_NAME} from resources/icon_auto.png"
         VERBATIM
     )
-    target_sources(Autopilot_Tools PRIVATE "${MACOSX_ICON_PATH}")
+    target_sources(Athena PRIVATE "${MACOSX_ICON_PATH}")
     set_source_files_properties("${MACOSX_ICON_PATH}" PROPERTIES
         MACOSX_PACKAGE_LOCATION "Resources"
         GENERATED TRUE
@@ -297,12 +297,12 @@ if(APPLE)
     # the previously shipped builds contained - an empty CFBundleIdentifier
     # breaks Launch Services registration and codesign validation, and is a
     # known cause of "the application is damaged and can't be opened".
-    set_target_properties(Autopilot_Tools PROPERTIES
+    set_target_properties(Athena PROPERTIES
         MACOSX_BUNDLE TRUE
         MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/resources/MacOSXBundleInfo.plist.in"
-        MACOSX_BUNDLE_BUNDLE_NAME "Autopilot_Tools"
-        MACOSX_BUNDLE_EXECUTABLE_NAME "Autopilot_Tools"
-        MACOSX_BUNDLE_GUI_IDENTIFIER "com.octorpus.autopilot_tools"
+        MACOSX_BUNDLE_BUNDLE_NAME "Athena"
+        MACOSX_BUNDLE_EXECUTABLE_NAME "Athena"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "com.octorpus.athena"
         MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
         MACOSX_BUNDLE_ICON_FILE "${MACOSX_ICON_NAME}"
@@ -325,17 +325,17 @@ target_include_directories(xz_embedded PUBLIC ${CMAKE_SOURCE_DIR}/third_party/xz
 # this is set, and app/src/xz_decompress.cpp calls it.
 target_compile_definitions(xz_embedded PUBLIC XZ_USE_CRC64)
 set_target_properties(xz_embedded PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
-target_link_libraries(Autopilot_Tools PRIVATE xz_embedded)
+target_link_libraries(Athena PRIVATE xz_embedded)
 
-target_include_directories(Autopilot_Tools PRIVATE
+target_include_directories(Athena PRIVATE
     ${CMAKE_SOURCE_DIR}/app/include
     ${CMAKE_SOURCE_DIR}/third_party/mavlink
     ${CMAKE_SOURCE_DIR}/third_party/mavlink/common
     ${CMAKE_SOURCE_DIR}/app/src
-    ${AUTOPILOT_TOOLS_GENERATED_DIR}
+    ${ATHENA_GENERATED_DIR}
 )
 
-target_compile_definitions(Autopilot_Tools PRIVATE MAVLINK_USE_MESSAGE_INFO)
+target_compile_definitions(Athena PRIVATE MAVLINK_USE_MESSAGE_INFO)
 
 if(MSVC AND QT_VERSION_MAJOR EQUAL 5)
     # Qt 5.15's container headers call stdext::make_checked_array_iterator,
@@ -344,10 +344,10 @@ if(MSVC AND QT_VERSION_MAJOR EQUAL 5)
     # do themselves. Named without a path so the option carries no directory
     # separators or spaces for the Visual Studio generator to mangle;
     # app/src is already on the include path above.
-    target_compile_options(Autopilot_Tools PRIVATE /FImsvc_stdext_compat.h)
+    target_compile_options(Athena PRIVATE /FImsvc_stdext_compat.h)
 endif()
 
-target_link_libraries(Autopilot_Tools PRIVATE
+target_link_libraries(Athena PRIVATE
     Qt${QT_VERSION_MAJOR}::Widgets
     Qt${QT_VERSION_MAJOR}::Network
     Qt${QT_VERSION_MAJOR}::SerialPort
@@ -363,7 +363,7 @@ target_link_libraries(Autopilot_Tools PRIVATE
 # have no SDL, find_package quietly failed, and the feature compiled out
 # of the released binary while local Linux builds worked.
 #
-# -DAUTOPILOT_TOOLS_FETCH_SDL=OFF for a build that must not reach the
+# -DATHENA_FETCH_SDL=OFF for a build that must not reach the
 # network; the app still builds and says why the joystick panel is empty.
 #
 # Android is left out on purpose. SDL's Android backend is not a plain
@@ -375,9 +375,9 @@ target_link_libraries(Autopilot_Tools PRIVATE
 # activity this app does not have and does not want. A phone running this
 # app has no USB joystick plugged into it either, so there is nothing to
 # gain from carrying that.
-option(AUTOPILOT_TOOLS_FETCH_SDL "Download and build SDL2 when the system has none" ON)
+option(ATHENA_FETCH_SDL "Download and build SDL2 when the system has none" ON)
 
-set(AUTOPILOT_TOOLS_SDL_TARGET "")
+set(ATHENA_SDL_TARGET "")
 
 if(ANDROID)
     message(STATUS "SDL2: skipped on Android (see the note in CMakeLists.txt)")
@@ -389,13 +389,13 @@ if(SDL2_FOUND)
     # SDL2's own config exports either a target or the old-style variables,
     # depending on how the platform packages it.
     if(TARGET SDL2::SDL2)
-        set(AUTOPILOT_TOOLS_SDL_TARGET SDL2::SDL2)
+        set(ATHENA_SDL_TARGET SDL2::SDL2)
     else()
-        target_include_directories(Autopilot_Tools PRIVATE ${SDL2_INCLUDE_DIRS})
-        target_link_libraries(Autopilot_Tools PRIVATE ${SDL2_LIBRARIES})
-        set(AUTOPILOT_TOOLS_SDL_TARGET "system-variables")
+        target_include_directories(Athena PRIVATE ${SDL2_INCLUDE_DIRS})
+        target_link_libraries(Athena PRIVATE ${SDL2_LIBRARIES})
+        set(ATHENA_SDL_TARGET "system-variables")
     endif()
-elseif(AUTOPILOT_TOOLS_FETCH_SDL)
+elseif(ATHENA_FETCH_SDL)
     message(STATUS "SDL2: not installed, building it from source")
     include(FetchContent)
     # Only what a joystick needs is built - no audio, video, or renderer -
@@ -422,15 +422,15 @@ elseif(AUTOPILOT_TOOLS_FETCH_SDL)
     )
     FetchContent_MakeAvailable(SDL2)
     if(TARGET SDL2-static)
-        set(AUTOPILOT_TOOLS_SDL_TARGET SDL2-static)
+        set(ATHENA_SDL_TARGET SDL2-static)
     endif()
 endif()
 endif()  # NOT ANDROID
 
-if(AUTOPILOT_TOOLS_SDL_TARGET)
-    target_compile_definitions(Autopilot_Tools PRIVATE AUTOPILOT_TOOLS_HAS_SDL)
-    if(NOT AUTOPILOT_TOOLS_SDL_TARGET STREQUAL "system-variables")
-        target_link_libraries(Autopilot_Tools PRIVATE ${AUTOPILOT_TOOLS_SDL_TARGET})
+if(ATHENA_SDL_TARGET)
+    target_compile_definitions(Athena PRIVATE ATHENA_HAS_SDL)
+    if(NOT ATHENA_SDL_TARGET STREQUAL "system-variables")
+        target_link_libraries(Athena PRIVATE ${ATHENA_SDL_TARGET})
     endif()
     message(STATUS "Joystick support: enabled")
 elseif(ANDROID)
@@ -439,4 +439,4 @@ else()
     message(STATUS "Joystick support: DISABLED - no SDL2 and fetching is off")
 endif()
 
-install(TARGETS Autopilot_Tools DESTINATION bin)
+install(TARGETS Athena DESTINATION bin)

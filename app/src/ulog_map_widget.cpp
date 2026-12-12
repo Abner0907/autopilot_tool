@@ -603,7 +603,7 @@ void ULogMapWidget::sendTileRequest(const QString& key, const QString& url)
 {
   QNetworkRequest request{ QUrl(url) };
   // Tile servers reject requests without a browser-like User-Agent.
-  request.setHeader(QNetworkRequest::UserAgentHeader, "Mozilla/5.0 Autopilot_Tools");
+  request.setHeader(QNetworkRequest::UserAgentHeader, "Mozilla/5.0 Athena");
   request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
   request.setAttribute(QNetworkRequest::User, key);
   // Imagery for a given tile does not change from one session to the

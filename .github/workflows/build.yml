@@ -48,12 +48,12 @@ jobs:
           sudo apt-get install -y qtbase5-dev qtbase5-dev-tools libqt5serialport5-dev libsdl2-dev
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DAUTOPILOT_TOOLS_VERSION=${{ needs.version.outputs.version }}
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DATHENA_VERSION=${{ needs.version.outputs.version }}
 
       - name: Build
         run: cmake --build build --config Release -j$(nproc)
 
-      # Without this, build/Autopilot_Tools only runs on machines that
+      # Without this, build/Athena only runs on machines that
       # already have the same Qt5 libraries installed - it's dynamically
       # linked against system libQt5*.so, which a plain end-user machine
       # won't have. linuxdeployqt bundles those libraries (and Qt plugins)
@@ -68,8 +68,8 @@ jobs:
           # its own placeholder .desktop file if it can't find one - and
           # that placeholder is missing the Categories= key appimagetool
           # requires, which fails the build. Supplying our own avoids that.
-          cp resources/Autopilot_Tools.desktop build/Autopilot_Tools.desktop
-          cp resources/icon_auto.png build/Autopilot_Tools.png
+          cp resources/Athena.desktop build/Athena.desktop
+          cp resources/icon_auto.png build/Athena.png
 
           # --appimage-extract-and-run: sidesteps needing FUSE on the runner
           # (not reliably available in CI containers) to execute the tool
@@ -79,11 +79,11 @@ jobs:
           # documented workaround rather than a real compatibility risk for
           # our own build.
           VERSION="${{ needs.version.outputs.version }}" ./linuxdeployqt-continuous-x86_64.AppImage --appimage-extract-and-run \
-            build/Autopilot_Tools -appimage -unsupported-allow-new-glibc
+            build/Athena -appimage -unsupported-allow-new-glibc
 
-          appimage=$(ls Autopilot_Tools-*.AppImage | head -n 1)
+          appimage=$(ls Athena-*.AppImage | head -n 1)
           test -n "$appimage"
-          target="Autopilot_Tools-${{ needs.version.outputs.version }}-ubuntu-x86_64.AppImage"
+          target="Athena-${{ needs.version.outputs.version }}-ubuntu-x86_64.AppImage"
           if [ "$appimage" != "$target" ]; then
             mv "$appimage" "$target"
           fi
@@ -91,8 +91,8 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Autopilot_Tools-ubuntu_${{ needs.version.outputs.version }}
-          path: Autopilot_Tools-${{ needs.version.outputs.version }}-ubuntu-x86_64.AppImage
+          name: Athena-ubuntu_${{ needs.version.outputs.version }}
+          path: Athena-${{ needs.version.outputs.version }}-ubuntu-x86_64.AppImage
 
   macos:
     needs: version
@@ -104,7 +104,7 @@ jobs:
         run: brew install qt@5
 
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt@5)" -DAUTOPILOT_TOOLS_VERSION=${{ needs.version.outputs.version }}
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt@5)" -DATHENA_VERSION=${{ needs.version.outputs.version }}
 
       - name: Build
         run: cmake --build build --config Release -j$(sysctl -n hw.ncpu)
@@ -114,7 +114,7 @@ jobs:
       # Without this the .app only runs on a machine that already has this
       # exact Homebrew Qt installed.
       - name: Bundle Qt frameworks with macdeployqt
-        run: $(brew --prefix qt@5)/bin/macdeployqt build/Autopilot_Tools.app -verbose=1
+        run: $(brew --prefix qt@5)/bin/macdeployqt build/Athena.app -verbose=1
 
       # Ad-hoc signature (`-s -`), no Apple account required - mirroring the
       # mavftp reference build's codesign_identity=None, which likewise
@@ -132,7 +132,7 @@ jobs:
       - name: Ad-hoc codesign bundle
         run: |
           set -euo pipefail
-          APP="build/Autopilot_Tools.app"
+          APP="build/Athena.app"
 
           # Nested Mach-O first: plugins (.dylib) and frameworks.
           find "$APP/Contents/PlugIns" -name "*.dylib" -type f 2>/dev/null | while read -r f; do
@@ -153,13 +153,13 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$APP"
 
       - name: Zip app bundle for distribution
-        run: ditto -c -k --keepParent build/Autopilot_Tools.app "Autopilot_Tools-${{ needs.version.outputs.version }}-macos.zip"
+        run: ditto -c -k --keepParent build/Athena.app "Athena-${{ needs.version.outputs.version }}-macos.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Autopilot_Tools-macos_${{ needs.version.outputs.version }}
-          path: Autopilot_Tools-${{ needs.version.outputs.version }}-macos.zip
+          name: Athena-macos_${{ needs.version.outputs.version }}
+          path: Athena-${{ needs.version.outputs.version }}-macos.zip
 
       # Built with hdiutil rather than create-dmg: create-dmg drives Finder
       # over AppleScript to lay the window out, which is unreliable on a
@@ -172,12 +172,12 @@ jobs:
           set -euo pipefail
           STAGING="dmg-staging"
           mkdir -p "$STAGING"
-          cp -R build/Autopilot_Tools.app "$STAGING/"
+          cp -R build/Athena.app "$STAGING/"
           ln -s /Applications "$STAGING/Applications"
 
-          DMG_NAME="Autopilot_Tools-${{ needs.version.outputs.version }}-macos.dmg"
+          DMG_NAME="Athena-${{ needs.version.outputs.version }}-macos.dmg"
           hdiutil create \
-            -volname "Autopilot Tools" \
+            -volname "Athena" \
             -srcfolder "$STAGING" \
             -ov -format UDZO \
             "$DMG_NAME"
@@ -189,8 +189,8 @@ jobs:
       - name: Upload DMG
         uses: actions/upload-artifact@v4
         with:
-          name: Autopilot_Tools-macos-dmg_${{ needs.version.outputs.version }}
-          path: Autopilot_Tools-${{ needs.version.outputs.version }}-macos.dmg
+          name: Athena-macos-dmg_${{ needs.version.outputs.version }}
+          path: Athena-${{ needs.version.outputs.version }}-macos.dmg
 
   windows:
     needs: version
@@ -229,7 +229,7 @@ jobs:
       # The version is quoted: this step runs under PowerShell, which splits an
       # unquoted argument on its own rules before cmake ever sees it.
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DAUTOPILOT_TOOLS_VERSION=${{ needs.version.outputs.version }}"
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DATHENA_VERSION=${{ needs.version.outputs.version }}"
 
       - name: Build
         run: cmake --build build --config Release
@@ -240,19 +240,19 @@ jobs:
       # fails to launch on a machine without the Visual C++ Redistributable
       # installed (which most end-user machines won't have).
       - name: Deploy Qt runtime
-        run: windeployqt --release --compiler-runtime build\Release\Autopilot_Tools.exe
+        run: windeployqt --release --compiler-runtime build\Release\Athena.exe
 
       # A single zip (rather than the raw build\Release\ folder) so it's a
       # proper one-file downloadable asset for both the workflow artifact
       # and, on a tagged push, the GitHub Release.
       - name: Zip build for distribution
-        run: Compress-Archive -Path build\Release\* -DestinationPath "Autopilot_Tools-${{ needs.version.outputs.version }}-windows-${{ matrix.label }}.zip"
+        run: Compress-Archive -Path build\Release\* -DestinationPath "Athena-${{ needs.version.outputs.version }}-windows-${{ matrix.label }}.zip"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Autopilot_Tools-windows-${{ matrix.label }}_${{ needs.version.outputs.version }}
-          path: Autopilot_Tools-${{ needs.version.outputs.version }}-windows-${{ matrix.label }}.zip
+          name: Athena-windows-${{ matrix.label }}_${{ needs.version.outputs.version }}
+          path: Athena-${{ needs.version.outputs.version }}-windows-${{ matrix.label }}.zip
 
   android:
     # Qt 6.6 was built with Android NDK r25b.  Keeping that NDK version
@@ -337,7 +337,7 @@ jobs:
             -B build \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
-            -DAUTOPILOT_TOOLS_VERSION=${{ needs.version.outputs.version }} \
+            -DATHENA_VERSION=${{ needs.version.outputs.version }} \
             -DCMAKE_TOOLCHAIN_FILE="$QT_ROOT_DIR/lib/cmake/Qt6/qt.toolchain.cmake" \
             -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
             -DANDROID_ABI=${{ matrix.abi }} \
@@ -363,7 +363,7 @@ jobs:
           # Both tested up front: `set -o pipefail` would otherwise turn a
           # missing readelf or library into a silently "passing" grep.
           test -x "$readelf"
-          lib=$(find build -type f -name "libAutopilot_Tools_*.so" | head -n 1)
+          lib=$(find build -type f -name "libAthena_*.so" | head -n 1)
           test -n "$lib"
           echo "Checking $lib"
           if "$readelf" -r "$lib" | grep -E "TLS_(DTPMOD|DTPREL|DTPOFF|TPOFF)"; then
@@ -376,13 +376,13 @@ jobs:
         run: |
           apk_path=$(find build -type f -name "*.apk" | head -n 1)
           test -n "$apk_path"
-          cp "$apk_path" "Autopilot_Tools-${{ needs.version.outputs.version }}-android-${{ matrix.abi }}-debug.apk"
+          cp "$apk_path" "Athena-${{ needs.version.outputs.version }}-android-${{ matrix.abi }}-debug.apk"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Autopilot_Tools-android-${{ matrix.abi }}_${{ needs.version.outputs.version }}
-          path: Autopilot_Tools-${{ needs.version.outputs.version }}-android-${{ matrix.abi }}-debug.apk
+          name: Athena-android-${{ matrix.abi }}_${{ needs.version.outputs.version }}
+          path: Athena-${{ needs.version.outputs.version }}-android-${{ matrix.abi }}-debug.apk
 
   # Publishes a proper GitHub Release (Releases page, not just a CI-run
   # artifact that requires being logged in to download) whenever a version
@@ -410,12 +410,12 @@ jobs:
           # nothing.
           fail_on_unmatched_files: false
           files: |
-            artifacts/Autopilot_Tools-ubuntu_${{ needs.version.outputs.version }}/*
-            artifacts/Autopilot_Tools-macos_${{ needs.version.outputs.version }}/*
-            artifacts/Autopilot_Tools-macos-dmg_${{ needs.version.outputs.version }}/*
-            artifacts/Autopilot_Tools-windows-qt5_${{ needs.version.outputs.version }}/*
-            artifacts/Autopilot_Tools-windows-qt6_${{ needs.version.outputs.version }}/*
-            artifacts/Autopilot_Tools-android-arm64-v8a_${{ needs.version.outputs.version }}/*
-            artifacts/Autopilot_Tools-android-armeabi-v7a_${{ needs.version.outputs.version }}/*
+            artifacts/Athena-ubuntu_${{ needs.version.outputs.version }}/*
+            artifacts/Athena-macos_${{ needs.version.outputs.version }}/*
+            artifacts/Athena-macos-dmg_${{ needs.version.outputs.version }}/*
+            artifacts/Athena-windows-qt5_${{ needs.version.outputs.version }}/*
+            artifacts/Athena-windows-qt6_${{ needs.version.outputs.version }}/*
+            artifacts/Athena-android-arm64-v8a_${{ needs.version.outputs.version }}/*
+            artifacts/Athena-android-armeabi-v7a_${{ needs.version.outputs.version }}/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

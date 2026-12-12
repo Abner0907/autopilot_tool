@@ -1,4 +1,4 @@
-# autopilot_tools
+# Athena
 
 Qt5 desktop app that reads MAVLink telemetry over serial or UDP and shows a live
 red/green status panel for `HIGHRES_IMU` freshness.
@@ -96,7 +96,7 @@ device and its USB permissions.
 ## Run
 
 ```sh
-./build/Autopilot_Tools
+./build/Athena
 ```
 
 On launch, a dialog lets you choose Serial (port + baud rate) or UDP

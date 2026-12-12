@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Autopilot Tools
+Name=Athena
 Comment=MAVLink ground station utility for autopilot bring-up and diagnostics
-Exec=Autopilot_Tools
-Icon=Autopilot_Tools
+Exec=Athena
+Icon=Athena
 Categories=Utility;
 Terminal=false

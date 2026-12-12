@@ -617,18 +617,18 @@ bool ScreenScaling::usesProportionalFit()
   {
     // The manual override is the escape hatch for exercising the old
     // shrink-the-font path on a desktop, so it turns this off.
-    if (!qEnvironmentVariableIsEmpty("AUTOPILOT_TOOLS_UI_SCALE"))
+    if (!qEnvironmentVariableIsEmpty("ATHENA_UI_SCALE"))
     {
       return false;
     }
-    if (qEnvironmentVariableIntValue("AUTOPILOT_TOOLS_NO_FIT") != 0)
+    if (qEnvironmentVariableIntValue("ATHENA_NO_FIT") != 0)
     {
       return false;
     }
     // Escape hatch for checking the phone layout on a desktop:
-    // AUTOPILOT_TOOLS_FORCE_FIT=1 ./Autopilot_Tools, then resize the window
+    // ATHENA_FORCE_FIT=1 ./Athena, then resize the window
     // to a phone-shaped rectangle.
-    if (qEnvironmentVariableIntValue("AUTOPILOT_TOOLS_FORCE_FIT") != 0)
+    if (qEnvironmentVariableIntValue("ATHENA_FORCE_FIT") != 0)
     {
       return true;
     }
@@ -663,9 +663,9 @@ qreal ScreenScaling::scale()
   static const qreal factor = []()
   {
     // Escape hatch for checking the small-screen layout on a desktop:
-    // AUTOPILOT_TOOLS_UI_SCALE=0.5 ./Autopilot_Tools
+    // ATHENA_UI_SCALE=0.5 ./Athena
     bool overrideValid = false;
-    const qreal overrideScale = qgetenv("AUTOPILOT_TOOLS_UI_SCALE").toDouble(&overrideValid);
+    const qreal overrideScale = qgetenv("ATHENA_UI_SCALE").toDouble(&overrideValid);
     if (overrideValid && overrideScale > 0.0)
     {
       return qBound(kMinScale, overrideScale, qreal(1.0));

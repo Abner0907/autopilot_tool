@@ -1,7 +1,7 @@
 #include "mainwindow.h"
 
 #include "connect_dialog.h"
-#include "autopilot_tools_version.h"
+#include "athena_version.h"
 #include "screen_scaling.h"
 
 #include <QCheckBox>
@@ -113,7 +113,7 @@ QSettings appSettings()
 {
   // Same organization/application pair the ULog viewer already uses, so
   // everything lands in one settings file.
-  return QSettings("autopilot_tools", "autopilot_tools");
+  return QSettings("Athena", "Athena");
 }
 
 QString linkStatusStyle(const QString& color = QString())
@@ -133,10 +133,10 @@ QString linkStatusStyle(const QString& color = QString())
 MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   : QMainWindow(parent)
 {
-  // AUTOPILOT_TOOLS_VERSION is the git tag, from the CMake-generated
+  // ATHENA_VERSION is the git tag, from the CMake-generated
   // version.h. QLatin1String, not the bare pointer: arg() must pick the
   // QString overload for a value that is only ever ASCII.
-  setWindowTitle(QString("Autopilot Tools (%1)").arg(QLatin1String(AUTOPILOT_TOOLS_VERSION)));
+  setWindowTitle(QString("Athena (%1)").arg(QLatin1String(ATHENA_VERSION)));
 
   _receiver = new MavlinkReceiver(this);
   connect(_receiver, &MavlinkReceiver::firmwareVersionReceived, this, &MainWindow::onFirmwareVersionReceived);

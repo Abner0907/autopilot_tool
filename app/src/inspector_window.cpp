@@ -218,7 +218,7 @@ void InspectorWindow::toggleTlogRecording()
     return;
   }
 
-  QSettings settings("autopilot_tools", "autopilot_tools");
+  QSettings settings("Athena", "Athena");
   const QString lastDir = settings.value(kTlogLastDirKey, QDir::homePath()).toString();
   const QString defaultName =
       QString("mavlink_%1.tlog").arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss"));

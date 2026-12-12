@@ -8,7 +8,7 @@
 int main(int argc, char* argv[])
 {
   QApplication app(argc, argv);
-  QApplication::setApplicationName("autopilot_tools");
+  QApplication::setApplicationName("Athena");
   QApplication::setWindowIcon(QIcon(":/icon_auto.ico"));
 
   // Must happen before any widget is constructed: widgets cache metrics

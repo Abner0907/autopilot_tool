@@ -27,7 +27,7 @@
 #include <cstdlib>
 #include <vector>
 
-#ifdef AUTOPILOT_TOOLS_HAS_SDL
+#ifdef ATHENA_HAS_SDL
 // On Windows SDL_main.h #defines main to SDL_main, which would rename Qt's
 // own main() and leave the program with no entry point. SDL_MAIN_HANDLED
 // says "this application has its own main", as QGC does with
@@ -51,7 +51,7 @@ constexpr const char* kActiveJoystickKey = "JoystickManager/activeJoystickName";
 // organization name, so a bare QSettings() would land in a file of its own.
 QSettings appSettings()
 {
-  return QSettings("autopilot_tools", "autopilot_tools");
+  return QSettings("Athena", "Athena");
 }
 
 constexpr const char* kButtonActionNone = "No Action";
@@ -66,7 +66,7 @@ constexpr const char* kFunctionKeys[Joystick::AxisFunctionCount] = {
   "aux1", "aux2", "aux3", "aux4", "aux5", "aux6",
 };
 
-#ifdef AUTOPILOT_TOOLS_HAS_SDL
+#ifdef ATHENA_HAS_SDL
 bool ensureSdl(QString* error)
 {
   static bool setupDone = false;
@@ -117,7 +117,7 @@ Joystick::Joystick(QObject* parent) : QObject(parent)
   connect(&_pollTimer, &QTimer::timeout, this, &Joystick::poll);
   connect(&_axisTimer, &QTimer::timeout, this, &Joystick::axisTick);
   connect(&_scanTimer, &QTimer::timeout, this, &Joystick::scanDevices);
-#ifdef AUTOPILOT_TOOLS_HAS_SDL
+#ifdef ATHENA_HAS_SDL
   _scanTimer.start(kScanIntervalMs);
   scanDevices();
 #else
@@ -134,7 +134,7 @@ Joystick::~Joystick()
 
 bool Joystick::available()
 {
-#ifdef AUTOPILOT_TOOLS_HAS_SDL
+#ifdef ATHENA_HAS_SDL
   return true;
 #else
   return false;
@@ -177,7 +177,7 @@ QString Joystick::buttonActionNone()
 
 void Joystick::scanDevices()
 {
-#ifdef AUTOPILOT_TOOLS_HAS_SDL
+#ifdef ATHENA_HAS_SDL
   if (!ensureSdl(&_errorString))
   {
     return;
@@ -238,7 +238,7 @@ void Joystick::setActiveJoystick(const QString& name)
 bool Joystick::open(int listIndex)
 {
   close();
-#ifdef AUTOPILOT_TOOLS_HAS_SDL
+#ifdef ATHENA_HAS_SDL
   if (listIndex < 0 || listIndex >= _availableDeviceIndex.size())
   {
     return false;
@@ -301,7 +301,7 @@ void Joystick::close()
   _pollTimer.stop();
   _axisTimer.stop();
   const bool wasOpen = _handle != nullptr;
-#ifdef AUTOPILOT_TOOLS_HAS_SDL
+#ifdef ATHENA_HAS_SDL
   if (_gamepad)
   {
     SDL_GameControllerClose(static_cast<SDL_GameController*>(_gamepad));
@@ -689,7 +689,7 @@ void Joystick::setConfiguring(bool configuring)
 
 int Joystick::readAxis(int axis) const
 {
-#ifdef AUTOPILOT_TOOLS_HAS_SDL
+#ifdef ATHENA_HAS_SDL
   if (_gamepad)
   {
     return SDL_GameControllerGetAxis(static_cast<SDL_GameController*>(_gamepad),
@@ -704,7 +704,7 @@ int Joystick::readAxis(int axis) const
 
 bool Joystick::readButton(int button) const
 {
-#ifdef AUTOPILOT_TOOLS_HAS_SDL
+#ifdef ATHENA_HAS_SDL
   if (button < _rawButtonCount)
   {
     if (_gamepad)
@@ -727,7 +727,7 @@ bool Joystick::readButton(int button) const
 
 void Joystick::poll()
 {
-#ifdef AUTOPILOT_TOOLS_HAS_SDL
+#ifdef ATHENA_HAS_SDL
   if (!_handle)
   {
     return;
@@ -747,7 +747,7 @@ void Joystick::poll()
 
 void Joystick::axisTick()
 {
-#ifdef AUTOPILOT_TOOLS_HAS_SDL
+#ifdef ATHENA_HAS_SDL
   // An unplugged device is left to poll() to notice; until then it reads
   // nothing rather than a centred stick.
   if (!_handle || _axisCount == 0 || !SDL_JoystickGetAttached(static_cast<SDL_Joystick*>(_handle)))

@@ -54,7 +54,7 @@ constexpr int kFrameTimeoutMs = 250;
 // replay something you can watch.
 constexpr double kMaxFrameAdvanceSec = 0.25;
 
-// Set AUTOPILOT_TOOLS_REPLAY_DEBUG=1 to have playback report, once a
+// Set ATHENA_REPLAY_DEBUG=1 to have playback report, once a
 // second, how many frames it produced, how many of them the map actually
 // drew, and how far the replay clock drifted from the wall clock. It is
 // the difference between "the replay is slow" and "the replay is fine but
@@ -62,7 +62,7 @@ constexpr double kMaxFrameAdvanceSec = 0.25;
 // screen recording can tell you.
 bool replayDebugEnabled()
 {
-  static const bool on = !qEnvironmentVariableIsEmpty("AUTOPILOT_TOOLS_REPLAY_DEBUG");
+  static const bool on = !qEnvironmentVariableIsEmpty("ATHENA_REPLAY_DEBUG");
   return on;
 }
 

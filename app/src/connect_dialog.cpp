@@ -149,7 +149,7 @@ ConnectDialog::ConnectDialog(QWidget* parent) : QDialog(parent)
 
 void ConnectDialog::loadSettings()
 {
-  QSettings settings("autopilot_tools", "autopilot_tools");
+  QSettings settings("Athena", "Athena");
   settings.beginGroup("Connection");
   // Each field keeps its default when nothing was stored for it.
   const int type = settings.value("type", _typeCombo->currentIndex()).toInt();
@@ -177,7 +177,7 @@ void ConnectDialog::saveSettings() const
 {
   // Every page, not just the one used: switching type later should still
   // find the other pages as they were last left.
-  QSettings settings("autopilot_tools", "autopilot_tools");
+  QSettings settings("Athena", "Athena");
   settings.beginGroup("Connection");
   settings.setValue("type", _typeCombo->currentIndex());
 

@@ -99,7 +99,7 @@ bool save(const Plan& plan, const QString& path, QString* error)
   QJsonObject root;
   root["fileType"] = "Plan";
   root["version"] = kPlanFileVersion;
-  root["groundStation"] = "Autopilot Tools";
+  root["groundStation"] = "Athena";
   root["mission"] = mission;
   // QGC expects these two sections to exist even when they are empty.
   QJsonObject geoFence;

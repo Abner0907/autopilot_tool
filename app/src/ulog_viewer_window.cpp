@@ -691,7 +691,7 @@ QByteArray ULogViewerWindow::decryptLogFile(const QByteArray& fileBytes, const Q
   // The key is the same for every log a given firmware build writes, so it
   // is asked for once and then reused - within the session, and across
   // sessions through the settings.
-  QSettings settings("autopilot_tools", "autopilot_tools");
+  QSettings settings("Athena", "Athena");
   const QString settingsName = "logDecryptionKey";
 
   // Our own builds' key first, so their logs open with no dialog at all;
