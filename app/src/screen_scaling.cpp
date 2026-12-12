@@ -1,6 +1,8 @@
 #include "screen_scaling.h"
 
+#include <QAbstractItemView>
 #include <QApplication>
+#include <QComboBox>
 #include <QEvent>
 #include <QFont>
 #include <QGraphicsProxyWidget>
@@ -8,10 +10,13 @@
 #include <QGraphicsView>
 #include <QGuiApplication>
 #include <QMainWindow>
+#include <QMenu>
 #include <QPainter>
+#include <QProxyStyle>
 #include <QRect>
 #include <QScreen>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSize>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -71,29 +76,78 @@ QSize contentNaturalSize(QWidget* content, const QSize& designSize)
   return natural.expandedTo(designSize).expandedTo(QSize(kMinContentEdge, kMinContentEdge));
 }
 
-// Keeps dialogs out of the scene. A window whose parent sits inside a
-// QGraphicsProxyWidget is embedded into that proxy's scene by Qt as it is
-// parented - which for a dialog means its contents are painted inside the
-// fitted window while its own native window opens empty and black (a
-// QColorDialog::getColor(..., this) from a plot, a QMessageBox from a
-// panel). Popups (combo lists, menus) are deliberately left alone: embedded
-// they follow the scale transform, and that is where they belong.
+// Enables built-in menu scrolling on every QMenu (and submenu) in the app.
+// On Linux/Windows Fusion and Windows styles SH_Menu_Scrollable defaults to
+// false, so a tall context menu or curve submenu on a smaller screen either
+// clips options off-screen or overflows horizontally into extra columns.
+class ScrollableMenuStyle : public QProxyStyle
+{
+public:
+  using QProxyStyle::QProxyStyle;
+
+  int styleHint(StyleHint hint, const QStyleOption* option = nullptr, const QWidget* widget = nullptr,
+                QStyleHintReturn* returnData = nullptr) const override
+  {
+    if (hint == QStyle::SH_Menu_Scrollable)
+    {
+      return 1;
+    }
+    return QProxyStyle::styleHint(hint, option, widget, returnData);
+  }
+};
+
+// Keeps dialogs, windows, popups (context menus, combo box dropdowns) and
+// tooltips out of the QGraphicsScene, and keeps combo popups / menus fully
+// visible on screen.
 //
-// The flag has to be on the window before Qt decides to embed it, which
-// happens inside QWidget's constructor - too early for the caller to set
-// it, so it is set from ChildAdded, the one notification sent in between.
-// Dialogs still centre over the right window: mapToGlobal() maps through
-// the proxy and the view.
-class DialogProxyBypass : public QObject
+// Why popups must bypass the proxy too:
+// 1. A popup embedded in QGraphicsProxyWidget is hard-clipped to the
+//    QGraphicsView viewport, so right-click menus or combo dropdowns near
+//    the bottom or right edge of a fitted window lose their lower/right
+//    options completely.
+// 2. When a QComboBox lives inside a QGraphicsProxyWidget, Qt's own
+//    QComboBox::showPopup() takes a GraphicsView branch that skips screen
+//    flipping (opening upward when near the bottom) and screen clamping,
+//    even when the popup itself bypasses the proxy.
+//
+// The BypassGraphicsProxyWidget flag has to be set before Qt decides to
+// embed the child, which happens inside QWidget's constructor - so we set it
+// in ChildAdded (and also on any pre-existing children before scene->addWidget).
+// On Show, we ensure every QComboBox popup fits on screen (expanding narrow
+// dropdowns to show full item text, flipping upward when space below is
+// tight, and clamping to the monitor's available geometry) and ensure every
+// QMenu stays inside the screen's available geometry.
+class WindowPopupGuard : public QObject
 {
 public:
   static void install()
   {
-    static DialogProxyBypass* instance = nullptr;
-    if (!instance)
+    static WindowPopupGuard* instance = nullptr;
+    if (!instance && qApp)
     {
-      instance = new DialogProxyBypass(qApp);
+      instance = new WindowPopupGuard(qApp);
       qApp->installEventFilter(instance);
+    }
+  }
+
+  static bool shouldBypassProxy(Qt::WindowType type)
+  {
+    return type == Qt::Dialog || type == Qt::Window || type == Qt::Popup || type == Qt::ToolTip;
+  }
+
+  static void markExistingChildrenForBypass(QWidget* root)
+  {
+    if (!root)
+    {
+      return;
+    }
+    const auto children = root->findChildren<QWidget*>();
+    for (QWidget* w : children)
+    {
+      if (shouldBypassProxy(w->windowType()))
+      {
+        w->overrideWindowFlags(w->windowFlags() | Qt::BypassGraphicsProxyWidget);
+      }
     }
   }
 
@@ -106,12 +160,26 @@ protected:
       if (child->isWidgetType() && static_cast<QWidget*>(watched)->window()->graphicsProxyWidget())
       {
         auto* widget = static_cast<QWidget*>(child);
-        const Qt::WindowType type = widget->windowType();
-        if (type == Qt::Dialog || type == Qt::Window)
+        if (shouldBypassProxy(widget->windowType()))
         {
           // overrideWindowFlags(), not setWindowFlags(): the widget is still
           // being constructed, and setWindowFlags() would re-parent it.
           widget->overrideWindowFlags(widget->windowFlags() | Qt::BypassGraphicsProxyWidget);
+        }
+      }
+    }
+    else if (event->type() == QEvent::Show && watched->isWidgetType())
+    {
+      auto* widget = static_cast<QWidget*>(watched);
+      if (widget->windowType() == Qt::Popup && !widget->graphicsProxyWidget())
+      {
+        if (auto* combo = qobject_cast<QComboBox*>(widget->parentWidget()))
+        {
+          fitComboPopup(widget, combo);
+        }
+        else if (auto* menu = qobject_cast<QMenu*>(widget))
+        {
+          clampMenuToScreen(menu);
         }
       }
     }
@@ -120,6 +188,168 @@ protected:
 
 private:
   using QObject::QObject;
+
+  static QRect availableScreenFor(const QPoint& globalPos)
+  {
+    QScreen* screen = QGuiApplication::screenAt(globalPos);
+    if (!screen)
+    {
+      screen = QGuiApplication::primaryScreen();
+    }
+    return screen ? screen->availableGeometry() : QRect();
+  }
+
+  static void fitComboPopup(QWidget* popup, QComboBox* combo)
+  {
+    const QPoint comboTopLeft = combo->mapToGlobal(QPoint(0, 0));
+    const QPoint comboBottomRight = combo->mapToGlobal(combo->rect().bottomRight());
+    const QRect avail = availableScreenFor(comboTopLeft);
+    if (!avail.isValid())
+    {
+      return;
+    }
+
+    const bool insideProxy = combo->window() && combo->window()->graphicsProxyWidget() != nullptr;
+    const bool overlayPopupStyle =
+        combo->style() && combo->style()->styleHint(QStyle::SH_ComboBox_Popup, nullptr, combo) != 0;
+
+    const int scaledWidth = qMax(1, comboBottomRight.x() - comboTopLeft.x() + 1);
+    int contentWidth = scaledWidth;
+    if (QAbstractItemView* view = combo->view())
+    {
+      const QFontMetrics fm = view->fontMetrics();
+      const int limit = qMin(combo->count(), 500);
+      int itemWidth = 0;
+      for (int i = 0; i < limit; ++i)
+      {
+        itemWidth = qMax(itemWidth, fm.horizontalAdvance(combo->itemText(i)));
+      }
+      if (combo->count() > 0 && combo->count() <= 200)
+      {
+        itemWidth = qMax(itemWidth, view->sizeHintForColumn(0));
+      }
+      if (itemWidth > 0)
+      {
+        const int sbWidth = view->verticalScrollBar() ? view->verticalScrollBar()->sizeHint().width() : 16;
+        const QMargins pm = popup->contentsMargins();
+        const int extra = 2 * view->frameWidth() + pm.left() + pm.right() + sbWidth + 24;
+        contentWidth = qMax(contentWidth, itemWidth + extra);
+      }
+    }
+    const int width = qMin(avail.width(), contentWidth);
+
+    if (overlayPopupStyle && !insideProxy)
+    {
+      QRect g = popup->geometry();
+      g.setWidth(qMax(g.width(), width));
+      if (g.width() > avail.width())
+      {
+        g.setWidth(avail.width());
+      }
+      if (g.height() > avail.height())
+      {
+        g.setHeight(avail.height());
+      }
+      if (g.right() > avail.right())
+      {
+        g.moveRight(avail.right());
+      }
+      if (g.left() < avail.left())
+      {
+        g.moveLeft(avail.left());
+      }
+      if (g.bottom() > avail.bottom())
+      {
+        g.moveBottom(avail.bottom());
+      }
+      if (g.top() < avail.top())
+      {
+        g.moveTop(avail.top());
+      }
+      if (g != popup->geometry())
+      {
+        popup->setGeometry(g);
+      }
+      return;
+    }
+
+    const int spaceBelow = qMax(0, avail.bottom() - comboBottomRight.y());
+    const int spaceAbove = qMax(0, comboTopLeft.y() - avail.top());
+    const int desiredHeight = qMax(1, popup->height());
+
+    int y = comboBottomRight.y() + 1;
+    int height = desiredHeight;
+    if (desiredHeight <= spaceBelow)
+    {
+      y = comboBottomRight.y() + 1;
+      height = desiredHeight;
+    }
+    else if (desiredHeight <= spaceAbove)
+    {
+      y = comboTopLeft.y() - desiredHeight;
+      height = desiredHeight;
+    }
+    else if (spaceAbove > spaceBelow)
+    {
+      height = qMax(1, spaceAbove);
+      y = avail.top();
+    }
+    else
+    {
+      height = qMax(1, spaceBelow);
+      y = comboBottomRight.y() + 1;
+    }
+
+    int x = comboTopLeft.x();
+    if (x + width - 1 > avail.right())
+    {
+      x = avail.right() - width + 1;
+    }
+    if (x < avail.left())
+    {
+      x = avail.left();
+    }
+
+    popup->setGeometry(x, y, width, height);
+  }
+
+  static void clampMenuToScreen(QMenu* menu)
+  {
+    const QRect avail = availableScreenFor(menu->pos());
+    if (!avail.isValid())
+    {
+      return;
+    }
+    QRect g = menu->geometry();
+    if (g.height() > avail.height())
+    {
+      g.setHeight(avail.height());
+    }
+    if (g.width() > avail.width())
+    {
+      g.setWidth(avail.width());
+    }
+    if (g.bottom() > avail.bottom())
+    {
+      g.moveBottom(avail.bottom());
+    }
+    if (g.top() < avail.top())
+    {
+      g.moveTop(avail.top());
+    }
+    if (g.right() > avail.right())
+    {
+      g.moveRight(avail.right());
+    }
+    if (g.left() < avail.left())
+    {
+      g.moveLeft(avail.left());
+    }
+    if (g != menu->geometry())
+    {
+      menu->setGeometry(g);
+    }
+  }
 };
 
 // Hosts the desktop layout at its natural (desktop) logical size and draws
@@ -160,10 +390,11 @@ public:
 
     auto* scene = new QGraphicsScene(this);
     setScene(scene);
+    WindowPopupGuard::markExistingChildrenForBypass(content);
     // addWidget() requires an unparented widget; both installers hand over
     // ownership of `content` before constructing this view.
     _proxy = scene->addWidget(content);
-    DialogProxyBypass::install();
+    WindowPopupGuard::install();
 
     // Content laid out once at startup is not content laid out forever: a
     // vehicle connecting fills in real values where placeholders ("--")
@@ -491,6 +722,13 @@ bool ScreenScaling::preferVerticalStacking()
 
 void ScreenScaling::applyApplicationScaling(QApplication& app)
 {
+  // Applied on every screen (not just compact ones): ensures context menus
+  // scroll instead of clipping when taller than the screen, and keeps all
+  // combo box dropdowns and menus native and clamped to screen bounds.
+  const QString baseStyleName = app.style() ? app.style()->objectName() : QString();
+  app.setStyle(new ScrollableMenuStyle(baseStyleName));
+  WindowPopupGuard::install();
+
   if (!isCompact())
   {
     return;
