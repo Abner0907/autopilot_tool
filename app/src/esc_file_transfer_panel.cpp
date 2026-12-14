@@ -15,16 +15,19 @@ EscFileTransferPanel::EscFileTransferPanel(MavlinkReceiver* receiver, QWidget* p
 
   auto* layout = new QGridLayout(this);
   layout->setContentsMargins(0, 0, 0, 0);
+  layout->setHorizontalSpacing(8);
+  layout->setVerticalSpacing(8);
 
   layout->addWidget(new QLabel("Local File:", this), 0, 0);
   _localFileEdit = new QLineEdit(this);
   _localFileEdit->setReadOnly(true);
   _localFileEdit->setPlaceholderText("No file selected");
-  layout->addWidget(_localFileEdit, 0, 1);
+  layout->addWidget(_localFileEdit, 0, 1, 1, 2);
 
   _browseButton = new QPushButton("Browse...", this);
+  _browseButton->setCursor(Qt::PointingHandCursor);
   connect(_browseButton, &QPushButton::clicked, this, &EscFileTransferPanel::onBrowseClicked);
-  layout->addWidget(_browseButton, 0, 2);
+  layout->addWidget(_browseButton, 0, 3);
 
   layout->addWidget(new QLabel("Remote Filename:", this), 1, 0);
   _remoteFilenameEdit = new QLineEdit(this);
@@ -32,11 +35,15 @@ EscFileTransferPanel::EscFileTransferPanel(MavlinkReceiver* receiver, QWidget* p
   layout->addWidget(_remoteFilenameEdit, 1, 1);
 
   _uploadButton = new QPushButton("Upload File", this);
+  _uploadButton->setObjectName("primary");
+  _uploadButton->setCursor(Qt::PointingHandCursor);
   _uploadButton->setEnabled(_receiver->hasVehicle());
   connect(_uploadButton, &QPushButton::clicked, this, &EscFileTransferPanel::onUploadClicked);
   layout->addWidget(_uploadButton, 1, 2);
 
   _removeButton = new QPushButton("Remove File", this);
+  _removeButton->setObjectName("dangerOutline");
+  _removeButton->setCursor(Qt::PointingHandCursor);
   _removeButton->setEnabled(_receiver->hasVehicle());
   connect(_removeButton, &QPushButton::clicked, this, &EscFileTransferPanel::onRemoveClicked);
   layout->addWidget(_removeButton, 1, 3);
@@ -47,7 +54,8 @@ EscFileTransferPanel::EscFileTransferPanel(MavlinkReceiver* receiver, QWidget* p
   layout->addWidget(_progressBar, 2, 0, 1, 2);
 
   _statusLabel = new QLabel(QString("Uploads to %1<filename>").arg(kRemotePath), this);
-  layout->addWidget(_statusLabel, 2, 2);
+  _statusLabel->setObjectName("dimLabel");
+  layout->addWidget(_statusLabel, 2, 2, 1, 2);
 
   layout->setColumnStretch(1, 1);
 

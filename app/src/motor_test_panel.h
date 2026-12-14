@@ -42,6 +42,10 @@ class MotorTestPanel : public QWidget
 public:
   explicit MotorTestPanel(MavlinkReceiver* receiver, QWidget* parent = nullptr);
 
+  // Status pill ("SAFETY LOCKED" / "UNLOCKED" / "MOTORS ACTIVE") suitable for
+  // placing in the parent card's header.
+  QLabel* statusBadge() const { return _statusBadge; }
+
 private slots:
   void onMotorSliderChanged(int motorIndex, int value);
   void onAllSliderChanged(int value);
@@ -77,6 +81,8 @@ private:
 
   QCheckBox* _safetySwitch;
   QLabel* _safetyStatusLabel;
+  QLabel* _statusBadge = nullptr;
+  QWidget* _safetyBox = nullptr;
   QWidget* _slidersContainer;
 
   QSlider* _allSlider;

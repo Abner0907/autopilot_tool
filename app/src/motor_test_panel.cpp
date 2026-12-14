@@ -1,39 +1,69 @@
 #include "motor_test_panel.h"
 
 #include <QCheckBox>
+#include <QFont>
+#include <QFrame>
 #include <QGridLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QStyle>
 #include <QTimer>
+#include <QVariant>
 #include <QVBoxLayout>
 
 MotorTestPanel::MotorTestPanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget(parent), _receiver(receiver)
 {
   auto* mainLayout = new QVBoxLayout(this);
+  mainLayout->setContentsMargins(0, 0, 0, 0);
+  mainLayout->setSpacing(10);
+
+  _statusBadge = new QLabel("SAFETY LOCKED");
+  _statusBadge->setObjectName("motorBadge");
+  _statusBadge->setProperty("state", "locked");
+
+  auto* safetyBox = new QFrame(this);
+  safetyBox->setObjectName("safetyBox");
+  safetyBox->setProperty("unlocked", false);
+  _safetyBox = safetyBox;
+  auto* safetyLayout = new QVBoxLayout(safetyBox);
+  safetyLayout->setContentsMargins(12, 9, 12, 9);
+  safetyLayout->setSpacing(5);
 
   auto* warningLabel =
-      new QLabel("Moving the sliders will cause the motors to spin. Make sure you remove all props.", this);
+      new QLabel("Moving the sliders will cause the motors to spin. Make sure you remove all props.", safetyBox);
+  warningLabel->setObjectName("safetyWarning");
   warningLabel->setWordWrap(true);
-  mainLayout->addWidget(warningLabel);
+  safetyLayout->addWidget(warningLabel);
 
-  _safetySwitch = new QCheckBox("Propellers are removed - Enable motor sliders", this);
+  _safetySwitch = new QCheckBox("Propellers are removed - Enable motor sliders", safetyBox);
+  _safetySwitch->setObjectName("dangerCheck");
   connect(_safetySwitch, &QCheckBox::toggled, this, &MotorTestPanel::onSafetySwitchToggled);
-  mainLayout->addWidget(_safetySwitch);
+  safetyLayout->addWidget(_safetySwitch);
 
-  _safetyStatusLabel = new QLabel(this);
-  mainLayout->addWidget(_safetyStatusLabel);
+  _safetyStatusLabel = new QLabel(safetyBox);
+  _safetyStatusLabel->setObjectName("dimLabel");
+  safetyLayout->addWidget(_safetyStatusLabel);
+  mainLayout->addWidget(safetyBox);
 
   // Everything that can actually move a motor lives in here, so it can be
   // locked out purely by the safety switch, independent of the panel's
   // overall enabled state (which just tracks whether a vehicle is present).
   _slidersContainer = new QWidget(this);
   auto* grid = new QGridLayout(_slidersContainer);
+  grid->setContentsMargins(0, 0, 0, 0);
+  grid->setHorizontalSpacing(8);
+  grid->setVerticalSpacing(6);
   mainLayout->addWidget(_slidersContainer);
+
+  QFont mono("monospace");
+  mono.setStyleHint(QFont::TypeWriter);
 
   int row = 0;
   _allSlider = addSlider(_slidersContainer, grid, row++, "All motors", &_allValueLabel);
+  _allValueLabel->setFont(mono);
+  _allValueLabel->setStyleSheet("font-weight: 700; color: #1b59f8;");
   connect(_allSlider, &QSlider::valueChanged, this, &MotorTestPanel::onAllSliderChanged);
   connect(_allSlider, &QSlider::sliderReleased, this,
           [this]() { applyAllSliderValue(_allSlider->value(), /*force=*/true); });
@@ -41,6 +71,8 @@ MotorTestPanel::MotorTestPanel(MavlinkReceiver* receiver, QWidget* parent) : QWi
   for (int i = 0; i < kMotorCount; ++i)
   {
     _motorSliders[i] = addSlider(_slidersContainer, grid, row, QString("Motor %1").arg(i), &_motorValueLabels[i]);
+    _motorValueLabels[i]->setFont(mono);
+    _motorValueLabels[i]->setStyleSheet("font-weight: 700;");
     connect(_motorSliders[i], &QSlider::valueChanged, this,
             [this, i](int value) { onMotorSliderChanged(i, value); });
     connect(_motorSliders[i], &QSlider::sliderReleased, this,
@@ -49,15 +81,22 @@ MotorTestPanel::MotorTestPanel(MavlinkReceiver* receiver, QWidget* parent) : QWi
     // Right at the head of the row, after "Motor N": that ESC's firmware
     // version, from the ESC_<i>_VER parameter.
     _escVersionLabels[i] = new QLabel("ESC ver: --", _slidersContainer);
+    _escVersionLabels[i]->setFont(mono);
+    _escVersionLabels[i]->setObjectName("dimLabel");
     grid->addWidget(_escVersionLabels[i], row, 1);
 
     _motorRpmLabels[i] = new QLabel("-- rpm", _slidersContainer);
+    _motorRpmLabels[i]->setFont(mono);
+    _motorRpmLabels[i]->setObjectName("dimLabel");
     grid->addWidget(_motorRpmLabels[i], row, 4);
 
     ++row;
   }
+  grid->setColumnStretch(2, 1);
 
   _stopButton = new QPushButton("Stop All (1100)", _slidersContainer);
+  _stopButton->setObjectName("dangerSolid");
+  _stopButton->setCursor(Qt::PointingHandCursor);
   connect(_stopButton, &QPushButton::clicked, this, &MotorTestPanel::onStopClicked);
   grid->addWidget(_stopButton, row, 0, 1, 5);
 
@@ -241,7 +280,20 @@ void MotorTestPanel::onSafetySwitchToggled(bool checked)
 {
   _slidersContainer->setEnabled(checked);
   _safetyStatusLabel->setText(checked ? "Careful: Motor sliders are enabled"
-                                       : "Propellers are removed - Enable motor sliders");
+                                       : "Safety interlock active - sliders locked at 1100");
+  if (_safetyBox)
+  {
+    _safetyBox->setProperty("unlocked", checked);
+    _safetyBox->style()->unpolish(_safetyBox);
+    _safetyBox->style()->polish(_safetyBox);
+  }
+  if (_statusBadge)
+  {
+    _statusBadge->setText(checked ? "UNLOCKED" : "SAFETY LOCKED");
+    _statusBadge->setProperty("state", checked ? "unlocked" : "locked");
+    _statusBadge->style()->unpolish(_statusBadge);
+    _statusBadge->style()->polish(_statusBadge);
+  }
 
   if (!checked)
   {

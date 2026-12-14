@@ -28,19 +28,25 @@ ConsolePanel::ConsolePanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget
 {
   auto* layout = new QVBoxLayout(this);
   layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(8);
 
   _output = new QPlainTextEdit(this);
+  _output->setObjectName("shellOutput");
   _output->setReadOnly(true);
   _output->setMaximumBlockCount(2000);
   _output->setPlaceholderText("MAVLink shell console (SERIAL_CONTROL)...");
-  _output->setMinimumHeight(ScreenScaling::scaled(150));
+  _output->setMinimumHeight(ScreenScaling::scaled(110));
   QFont mono("monospace");
   mono.setStyleHint(QFont::TypeWriter);
+  mono.setPixelSize(11);
   _output->setFont(mono);
-  layout->addWidget(_output);
+  layout->addWidget(_output, /*stretch=*/1);
 
   auto* inputRow = new QHBoxLayout;
+  inputRow->setContentsMargins(0, 0, 0, 0);
+  inputRow->setSpacing(8);
   _input = new QLineEdit(this);
+  _input->setFont(mono);
   _input->setPlaceholderText("Enter shell command and press Enter...");
   _input->setEnabled(_receiver->hasVehicle());
   _input->installEventFilter(this);
@@ -49,14 +55,20 @@ ConsolePanel::ConsolePanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget
   // Clearing the transcript is a local view operation, so unlike the input
   // it stays usable with no vehicle connected.
   auto* clearButton = new QPushButton("Clear", this);
+  clearButton->setCursor(Qt::PointingHandCursor);
   clearButton->setToolTip("Clear the console output");
   connect(clearButton, &QPushButton::clicked, this, [this]() { _output->clear(); });
   inputRow->addWidget(clearButton);
   layout->addLayout(inputRow);
 
-  layout->addWidget(new QLabel("Quick Commands:", this));
+  auto* quickLabel = new QLabel("Quick Commands:", this);
+  quickLabel->setStyleSheet("font-weight: 700; font-size: 12px;");
+  layout->addWidget(quickLabel);
 
   auto* grid = new QGridLayout;
+  grid->setContentsMargins(0, 0, 0, 0);
+  grid->setHorizontalSpacing(6);
+  grid->setVerticalSpacing(6);
   addQuickCommandButton(grid, 0, 0, "Bootloader Update", "bl_update /etc/extras/bootloader.bin");
   addQuickCommandButton(grid, 0, 1, "Parameter Reset", "param reset_all");
   auto* escIdConfigButton = addQuickCommandButton(grid, 0, 2, "ESC ID Config", QString());
@@ -105,14 +117,13 @@ QPushButton* ConsolePanel::addQuickCommandButton(QGridLayout* grid, int row, int
                                                   const QString& command)
 {
   auto* button = new QPushButton(label, this);
+  button->setObjectName("quickCmd");
+  button->setCursor(Qt::PointingHandCursor);
   button->setEnabled(_receiver->hasVehicle());
-  // Matches mavftp_gui.py's quick-command buttons: a green background with
-  // bold text to visually set them apart from the plain "Send" button.
-  button->setStyleSheet(
-      "QPushButton { background-color: #1e7d32; color: white; font-weight: bold; "
-      "border: none; border-radius: 3px; padding: 6px 10px; }"
-      "QPushButton:disabled { background-color: #7a7a7a; color: #d0d0d0; }"
-      "QPushButton:hover:!disabled { background-color: #26963f; }");
+  if (!command.isEmpty())
+  {
+    button->setToolTip(command);
+  }
   grid->addWidget(button, row, column);
   _quickCommandButtons.append(button);
 

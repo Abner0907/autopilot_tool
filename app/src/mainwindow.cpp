@@ -1,107 +1,31 @@
 #include "mainwindow.h"
 
-#include "connect_dialog.h"
+#include "app_theme.h"
 #include "athena_version.h"
+#include "connect_dialog.h"
 #include "screen_scaling.h"
 
 #include <QCheckBox>
+#include <QFontDatabase>
 #include <QFrame>
-#include <QGridLayout>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPixmap>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
 #include <QScrollArea>
 #include <QSettings>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
 namespace
 {
-// Wraps content in a plain bordered QFrame (no title bar) so each functional
-// area of the window is visually outlined - previously every panel was
-// packed edge-to-edge with no separation at all, making it hard to tell
-// where one control group ended and the next began. A titled QGroupBox per
-// panel was tried first, but the title bars' cumulative height pushed the
-// window's minimum size past a full screen's height; a plain outline gives
-// the same visual separation for a couple of pixels of overhead instead.
-QFrame* outline(QWidget* content, QWidget* parent)
-{
-  auto* frame = new QFrame(parent);
-  // Scoped to #moduleOutline (rather than a bare "QFrame" selector) so the
-  // border only applies to this wrapper, not to any QFrame-derived widgets
-  // nested inside the panel content. No background color: the app's text
-  // colors assume the existing dark background, so an opaque light frame
-  // background would make that text unreadable.
-  frame->setObjectName("moduleOutline");
-  frame->setStyleSheet("QFrame#moduleOutline { border: 1px solid #444444; border-radius: 3px; }");
-  auto* frameLayout = new QVBoxLayout(frame);
-  const int margin = ScreenScaling::scaled(4);
-  frameLayout->setContentsMargins(margin, margin, margin, margin);
-  frameLayout->setSpacing(ScreenScaling::scaled(6));
-  frameLayout->addWidget(content);
-  return frame;
-}
-
-// Each tool window gets its own colour, so the five buttons are told
-// apart by where they are and what colour they are rather than by reading
-// five similar labels. Firmware Upgrade is the red one deliberately: it is
-// the only button here that can leave the vehicle unable to fly.
-QString toolTileStyle(const QString& color)
-{
-  const QColor base(color);
-  return QString("QPushButton { background-color: %1; color: #ffffff; border: none;"
-                  " border-radius: %4px; padding: %5px %6px; font-size: %7px; font-weight: bold;"
-                  " min-height: %8px; }"
-                  "QPushButton:hover { background-color: %2; }"
-                  "QPushButton:pressed { background-color: %3; }")
-      .arg(base.name())
-      .arg(base.lighter(118).name())
-      .arg(base.darker(118).name())
-      .arg(ScreenScaling::scaled(4))
-      .arg(ScreenScaling::scaled(8))
-      .arg(ScreenScaling::scaled(12))
-      .arg(ScreenScaling::scaled(13))
-      .arg(ScreenScaling::scaled(20));
-}
-
-// The label font sizes/paddings below are in screen pixels rather than
-// points, so they have to be scaled for small screens explicitly - see
-// screen_scaling.h.
-
-// One "name: value" cell of the vehicle-info strip.
-//
-// The name is small and muted, the value is what the eye lands on. Three
-// lines all set in the same loud blue read as three headings rather than
-// as three readings, and the labels - which never change - were competing
-// with the values, which are the point.
-//
-// An identity string is set monospaced: it is compared character by
-// character against another one, and a proportional font makes that
-// needlessly hard.
-QString infoField(const QString& name, const QString& value, bool monospace = false)
-{
-  const QString shown = value.trimmed().isEmpty() ? QString("--") : value.toHtmlEscaped();
-  return QString("<span style=\"font-size:%1px; color:#8fa3ad;\">%2</span>"
-                 "<span style=\"font-size:%3px; font-weight:bold; color:#2e7dd7;%4\">&nbsp;%5</span>")
-      .arg(ScreenScaling::scaled(11))
-      .arg(name.toHtmlEscaped())
-      .arg(ScreenScaling::scaled(monospace ? 14 : 16))
-      .arg(monospace ? " font-family:monospace; letter-spacing:0.5px;" : "")
-      .arg(shown);
-}
-
-// Padding only - the colours and sizes are carried by infoField()'s own
-// markup, so that a value can be styled differently from its name.
-QString infoFieldStyle()
-{
-  return QString("padding: %1px %2px;").arg(ScreenScaling::scaled(2)).arg(ScreenScaling::scaled(6));
-}
-
 // The forwarding target is remembered between runs: it is a fixed machine
 // on a fixed subnet, and retyping an address every launch is the kind of
 // friction that makes a feature go unused.
@@ -116,17 +40,34 @@ QSettings appSettings()
   return QSettings("Athena", "Athena");
 }
 
-QString linkStatusStyle(const QString& color = QString())
+QString forwardStatusStyle(const QString& color = QString())
 {
-  QString style = QString("font-size: %1px; padding: %2px %3px;")
-                      .arg(ScreenScaling::scaled(13))
-                      .arg(ScreenScaling::scaled(2))
-                      .arg(ScreenScaling::scaled(6));
-  if (!color.isEmpty())
+  const QString effective = color.isEmpty() ? QStringLiteral("#6b7280") : color;
+  return QStringLiteral("font-size: 11px; font-weight: 600; color: %1;").arg(effective);
+}
+
+QString forwardBadgeStyle(bool active)
+{
+  if (active)
   {
-    style += QString(" color: %1;").arg(color);
+    return QStringLiteral(
+        "background: #eafbf3; color: #12a165; border-radius: 8px; padding: 2px 8px; "
+        "font-size: 10px; font-weight: 700;");
   }
-  return style;
+  return QStringLiteral(
+      "background: #f3f4f6; color: #6b7280; border-radius: 8px; padding: 2px 8px; "
+      "font-size: 10px; font-weight: 700;");
+}
+
+QLabel* makeMonoBadge(const QString& text, QWidget* parent)
+{
+  auto* badge = new QLabel(text, parent);
+  badge->setObjectName("monoBadge");
+  QFont f = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+  f.setPointSize(9);
+  f.setWeight(QFont::DemiBold);
+  badge->setFont(f);
+  return badge;
 }
 }  // namespace
 
@@ -147,248 +88,459 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   _inspector = new MavlinkInspector(this);
   connect(_receiver, &MavlinkReceiver::messageReceived, _inspector, &MavlinkInspector::onMessageReceived);
 
-  auto* central = new QWidget(this);
-  auto* layout = new QVBoxLayout(central);
-
-  // Only the legacy small-screen path re-arranges anything: there a phone in
-  // portrait stacks the rows that sit side by side on the desktop, because
-  // shrinking fonts alone cannot make the desktop arrangement fit. In
-  // proportional-fit mode - what a phone actually runs - this is always
-  // LeftToRight: the desktop layout is kept exactly as it is and scaled
-  // down. See screen_scaling.h.
-  const QBoxLayout::Direction rowDirection =
-      ScreenScaling::preferVerticalStacking() ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
-
-  // --- Top row: vehicle info | tool windows | attitude, each its own
-  // outlined module so the info labels, the window-opening buttons, and the
-  // attitude display don't read as one undifferentiated strip. ---
-  auto* topRow = new QBoxLayout(rowDirection);
-
-  auto* vehicleInfoWidget = new QWidget(central);
-  // Two rows: the info strip and its buttons, then the UUID on a line of
-  // its own underneath. It needs the whole width - 26 characters put next
-  // to the buttons would either widen this module past the tools beside
-  // it or be squeezed to nothing.
-  auto* vehicleInfoColumn = new QVBoxLayout(vehicleInfoWidget);
-  vehicleInfoColumn->setContentsMargins(0, 0, 0, 0);
-  vehicleInfoColumn->setSpacing(ScreenScaling::scaled(2));
-
-  auto* vehicleInfoLayout = new QBoxLayout(rowDirection);
-  vehicleInfoLayout->setContentsMargins(0, 0, 0, 0);
-  vehicleInfoColumn->addLayout(vehicleInfoLayout);
-
-  _firmwareVersionLabel = new QLabel(infoField("Firmware Version", QString()), vehicleInfoWidget);
-  _firmwareVersionLabel->setStyleSheet(infoFieldStyle());
-  vehicleInfoLayout->addWidget(_firmwareVersionLabel);
-
-  // A hairline between the readings, so two "name value" pairs side by
-  // side do not run together into one phrase.
-  const auto addFieldSeparator = [&]() {
-    if (rowDirection != QBoxLayout::LeftToRight)
-    {
-      return;  // stacked, the line break already separates them
-    }
-    auto* line = new QFrame(vehicleInfoWidget);
-    line->setFrameShape(QFrame::VLine);
-    line->setStyleSheet("color: #3a4249;");
-    vehicleInfoLayout->addWidget(line);
-  };
-  addFieldSeparator();
-
-  _vehicleModeLabel = new QLabel(infoField("Mode", QString()), vehicleInfoWidget);
-  _vehicleModeLabel->setStyleSheet(infoFieldStyle());
-  vehicleInfoLayout->addWidget(_vehicleModeLabel);
-
-  // The buttons are pushed to the far end rather than sitting wherever
-  // the text before them happens to stop. The link status used to be in
-  // this row, and it is a whole sentence that changes as the link does -
-  // so the buttons moved under the cursor every time it did. It now has
-  // the second row, beside the UUID.
-  if (rowDirection == QBoxLayout::LeftToRight)
-  {
-    vehicleInfoLayout->addStretch();
-  }
-
-  _connectButton = new QPushButton("Connect...", vehicleInfoWidget);
-  _connectButton->setMinimumWidth(ScreenScaling::scaled(96));
-  connect(_connectButton, &QPushButton::clicked, this, &MainWindow::onConnectClicked);
-  vehicleInfoLayout->addWidget(_connectButton);
-
-  // Releases the serial port / UDP or TCP socket so another application can
-  // take it over - closing the link is not enough on its own, since a
-  // SerialLink or TcpLink left in place would keep retrying the open from
-  // its reconnect timer and grab the device back.
-  _disconnectButton = new QPushButton("Disconnect", vehicleInfoWidget);
-  _disconnectButton->setMinimumWidth(ScreenScaling::scaled(96));
-  _disconnectButton->setToolTip("Close the link and release the port for other applications");
-  connect(_disconnectButton, &QPushButton::clicked, this, &MainWindow::onDisconnectClicked);
-  vehicleInfoLayout->addWidget(_disconnectButton);
-
-  // --- Second row: the identity string, and the link's state at the far
-  // end of it. Both are about the connection rather than about the
-  // flight, and neither has to move when the other changes. ---
-  auto* vehicleInfoSecondRow = new QBoxLayout(rowDirection);
-  vehicleInfoSecondRow->setContentsMargins(0, 0, 0, 0);
-  vehicleInfoColumn->addLayout(vehicleInfoSecondRow);
-
-  // Selectable, because an identity string exists to be copied into a
-  // report.
-  _uuidVersionLabel = new QLabel(infoField("UUID Version", QString(), /*monospace=*/true), vehicleInfoWidget);
-  _uuidVersionLabel->setStyleSheet(infoFieldStyle());
-  _uuidVersionLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-  vehicleInfoSecondRow->addWidget(_uuidVersionLabel);
-
-  if (rowDirection == QBoxLayout::LeftToRight)
-  {
-    vehicleInfoSecondRow->addStretch();
-  }
-
-  _linkStatusLabel = new QLabel(vehicleInfoWidget);
-  // Right-aligned under the buttons it describes, and allowed to wrap
-  // rather than stretch the module: some of these messages are a
-  // sentence long.
-  _linkStatusLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-  _linkStatusLabel->setWordWrap(true);
-  _linkStatusLabel->setStyleSheet(linkStatusStyle());
-  vehicleInfoSecondRow->addWidget(_linkStatusLabel);
-
-  // --- Third row: the UDP mirror. It sits with the connection controls
-  // because it is part of the same question - where this link's traffic
-  // goes - rather than being a tool of its own. ---
   _forwarder = new MavlinkForwarder(this);
   connect(_forwarder, &MavlinkForwarder::errorOccurred, this, &MainWindow::onForwardingError);
   // The half of the conversation we generate. The vehicle's half is hooked
   // up per link, in connectForwarding().
   connect(_receiver, &MavlinkReceiver::bytesToSend, _forwarder, &MavlinkForwarder::forward);
-  vehicleInfoColumn->addWidget(buildForwardingRow(vehicleInfoWidget));
 
-  topRow->addWidget(outline(vehicleInfoWidget, central));
-
-  auto* toolsWidget = new QWidget(central);
-  // Two columns rather than one long strip of identical buttons: five
-  // side by side made each one narrow and all of them look the same, so
-  // finding the one you want meant reading every label.
-  auto* toolsLayout = new QGridLayout(toolsWidget);
-  toolsLayout->setContentsMargins(0, 0, 0, 0);
-  toolsLayout->setHorizontalSpacing(ScreenScaling::scaled(6));
-  toolsLayout->setVerticalSpacing(ScreenScaling::scaled(6));
-
-  struct ToolEntry
-  {
-    const char* label;
-    const char* color;
-    void (MainWindow::*slot)();
-  };
-  static const ToolEntry kTools[] = {
-    { "MAVLink Inspector", "#1565c0", &MainWindow::onOpenInspectorClicked },
-    { "Parameter Viewer", "#00695c", &MainWindow::onOpenParameterViewerClicked },
-    { "Log Download", "#4527a0", &MainWindow::onOpenLogDownloadClicked },
-    { "ULog Viewer", "#ef6c00", &MainWindow::onOpenULogViewerClicked },
-    { "Firmware Upgrade", "#c62828", &MainWindow::onOpenFirmwareUpgradeClicked },
-  };
-
-  // Stacked on a phone-shaped screen, side by side otherwise.
-  const int columns = (rowDirection == QBoxLayout::TopToBottom) ? 1 : 2;
-  int index = 0;
-  for (const ToolEntry& tool : kTools)
-  {
-    auto* button = new QPushButton(tool.label, toolsWidget);
-    button->setStyleSheet(toolTileStyle(tool.color));
-    button->setCursor(Qt::PointingHandCursor);
-    button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    connect(button, &QPushButton::clicked, this, tool.slot);
-    toolsLayout->addWidget(button, index / columns, index % columns);
-    ++index;
-  }
-  // The odd one out spans the empty cell beside it, so the block ends on a
-  // straight edge instead of a gap.
-  if (columns == 2 && (index % columns) != 0)
-  {
-    toolsLayout->addWidget(toolsLayout->itemAtPosition((index - 1) / columns, (index - 1) % columns)->widget(),
-                            (index - 1) / columns, 0, 1, columns);
-  }
-
-  topRow->addWidget(outline(toolsWidget, central));
-
-  _attitudeIndicator = new AttitudeIndicator(_receiver, central);
-  connect(_attitudeIndicator, &AttitudeIndicator::clicked, this, &MainWindow::onAttitudeIndicatorClicked);
-  topRow->addWidget(outline(_attitudeIndicator, central));
-  if (rowDirection == QBoxLayout::LeftToRight)
-  {
-    // Only useful while the row runs horizontally - stacked, this would
-    // just be dead vertical space above the panels.
-    topRow->addStretch();
-  }
-
-  layout->addLayout(topRow);
-
-  // --- Middle row: left column (telemetry/params) | right column (ESC
-  // transfer/motor test), each panel outlined as its own module. ---
-  auto* middleRow = new QBoxLayout(rowDirection);
-
-  auto* leftColumn = new QVBoxLayout;
-  _statusPanel = new StatusPanel(_receiver, central);
   // Fetched from the vehicle as soon as one is seen, so the parameter
   // panel below and the Parameter Viewer both describe parameters the way
   // the firmware that is running does - see VehicleParamMetadata.
   _vehicleParamMetadata = new VehicleParamMetadata(_receiver, this);
 
-  _paramPanel = new ParamPanel(_receiver, _vehicleParamMetadata, central);
-  leftColumn->addWidget(outline(_statusPanel, central));
-  leftColumn->addWidget(outline(_paramPanel, central));
-  middleRow->addLayout(leftColumn);
+  auto* central = new QWidget(this);
+  AppTheme::apply(central);
+
+  const bool stackVertically = ScreenScaling::preferVerticalStacking();
+  const QBoxLayout::Direction rowDirection =
+      stackVertically ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight;
+
+  // Root shell: persistent Figma BenchSidebar on the left + light #f9f9f9
+  // workspace on the right.
+  auto* rootLayout = new QHBoxLayout(central);
+  rootLayout->setContentsMargins(0, 0, 0, 0);
+  rootLayout->setSpacing(0);
+
+  if (!stackVertically)
+  {
+    rootLayout->addWidget(buildSidebar(central));
+  }
+
+  auto* rightPane = new QWidget(central);
+  auto* rightLayout = new QVBoxLayout(rightPane);
+  rightLayout->setContentsMargins(0, 0, 0, 0);
+  rightLayout->setSpacing(0);
+
+  rightLayout->addWidget(buildTopHeader(rightPane));
+
+  // Main 3-zone workspace container.
+  auto* workspace = new QWidget(rightPane);
+  auto* workspaceLayout = new QVBoxLayout(workspace);
+  workspaceLayout->setContentsMargins(16, 14, 16, 18);
+  workspaceLayout->setSpacing(14);
+
+  // --- Zone 1: TopVehicleBar (Vehicle info + forwarding | Attitude dial) ---
+  workspaceLayout->addWidget(buildTopVehicleBar(workspace, stackVertically));
+
+  // --- Zone 2: Middle 7:5 grid (Sensors + Params | File Transfer + Motor) ---
+  auto* middleRow = new QBoxLayout(rowDirection);
+  middleRow->setContentsMargins(0, 0, 0, 0);
+  middleRow->setSpacing(14);
+
+  auto* leftColumn = new QVBoxLayout;
+  leftColumn->setContentsMargins(0, 0, 0, 0);
+  leftColumn->setSpacing(14);
+
+  _statusPanel = new StatusPanel(_receiver, workspace);
+  leftColumn->addWidget(AppTheme::makeCard("Raw sensors & GPS", _statusPanel, workspace));
+
+  _paramPanel = new ParamPanel(_receiver, _vehicleParamMetadata, workspace);
+  leftColumn->addWidget(AppTheme::makeCard("Quick Parameter Control", _paramPanel, workspace, nullptr,
+                                           makeMonoBadge("MAVLink PARAM", workspace)));
+
+  middleRow->addLayout(leftColumn, /*stretch=*/7);
 
   auto* rightColumn = new QVBoxLayout;
-  _escFileTransferPanel = new EscFileTransferPanel(_receiver, central);
-  _motorTestPanel = new MotorTestPanel(_receiver, central);
-  rightColumn->addWidget(outline(_escFileTransferPanel, central));
-  rightColumn->addWidget(outline(_motorTestPanel, central));
-  middleRow->addLayout(rightColumn);
+  rightColumn->setContentsMargins(0, 0, 0, 0);
+  rightColumn->setSpacing(14);
 
-  layout->addLayout(middleRow);
+  _escFileTransferPanel = new EscFileTransferPanel(_receiver, workspace);
+  rightColumn->addWidget(AppTheme::makeCard("MicroSD File Transfer", _escFileTransferPanel, workspace, nullptr,
+                                            makeMonoBadge("MAVLink FTP", workspace)));
 
-  // --- Bottom row: console | status messages, each its own module. ---
-  auto* bottomRow = new QBoxLayout(rowDirection);
-  _consolePanel = new ConsolePanel(_receiver, central);
-  bottomRow->addWidget(outline(_consolePanel, central), /*stretch=*/1);
+  _motorTestPanel = new MotorTestPanel(_receiver, workspace);
+  rightColumn->addWidget(AppTheme::makeCard("Motor & ESC Spin Bench", _motorTestPanel, workspace, nullptr,
+                                            _motorTestPanel->statusBadge()));
 
-  _statusTextPanel = new StatusTextPanel(_receiver, central);
-  bottomRow->addWidget(outline(_statusTextPanel, central), /*stretch=*/1);
+  middleRow->addLayout(rightColumn, /*stretch=*/5);
+  workspaceLayout->addLayout(middleRow);
 
-  layout->addLayout(bottomRow, /*stretch=*/1);
+  // --- Zone 3: Bottom 6:6 splitter (MAVLink Shell Console | Preflight Log) ---
+  auto* bottomSplitter = new QSplitter(stackVertically ? Qt::Vertical : Qt::Horizontal, workspace);
+  bottomSplitter->setChildrenCollapsible(false);
+  bottomSplitter->setHandleWidth(10);
 
-  // Outlining every panel in its own QGroupBox (above) means the content's
-  // combined minimum size can easily exceed a real screen's work area -
-  // without this, QMainWindow refuses to shrink below that combined minimum,
-  // which makes the window unresizable/unmaximizable in any useful sense
-  // once there are enough panels. A QScrollArea decouples "window's minimum
-  // size" from "content's natural size": the window can be resized/maximized
-  // freely, and content that doesn't fit simply scrolls instead of forcing
-  // the window open.
-  //
-  // main.cpp then takes this scroll area back out again, on every screen:
-  // ScreenScaling::fitContentToWindow() lays the content out at the size it
-  // needs and scales it onto the window, so it is all visible at once
-  // rather than cut off at the right and bottom. The scroll area stays here
-  // for any caller that shows the window without that. See
-  // screen_scaling.h.
+  auto* consoleWrap = new QWidget(bottomSplitter);
+  auto* consoleWrapLayout = new QVBoxLayout(consoleWrap);
+  consoleWrapLayout->setContentsMargins(2, 2, 2, 6);
+  _consolePanel = new ConsolePanel(_receiver, consoleWrap);
+  auto* nshLabel = new QLabel("nsh>", consoleWrap);
+  nshLabel->setObjectName("dimLabel");
+  QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+  mono.setPointSize(9);
+  nshLabel->setFont(mono);
+  consoleWrapLayout->addWidget(AppTheme::makeCard("MAVLink Shell Console", _consolePanel, consoleWrap,
+                                                  makeMonoBadge("SERIAL_CONTROL", consoleWrap), nshLabel));
+  bottomSplitter->addWidget(consoleWrap);
+
+  auto* logWrap = new QWidget(bottomSplitter);
+  auto* logWrapLayout = new QVBoxLayout(logWrap);
+  logWrapLayout->setContentsMargins(2, 2, 2, 6);
+  _statusTextPanel = new StatusTextPanel(_receiver, logWrap);
+  connect(_statusTextPanel, &StatusTextPanel::criticalCountChanged, this, [this](int count) {
+    _criticalPreflightCount = count;
+    updateSidebarPreflightCard();
+  });
+  logWrapLayout->addWidget(AppTheme::makeCard("Preflight & Diagnostic Log", _statusTextPanel, logWrap,
+                                              _statusTextPanel->statusBadge(), _statusTextPanel->headerControls()));
+  bottomSplitter->addWidget(logWrap);
+
+  bottomSplitter->setStretchFactor(0, 1);
+  bottomSplitter->setStretchFactor(1, 1);
+  workspaceLayout->addWidget(bottomSplitter, /*stretch=*/1);
+
+  rightLayout->addWidget(workspace, /*stretch=*/1);
+  rootLayout->addWidget(rightPane, /*stretch=*/1);
+
+  // A QScrollArea decouples "window's minimum size" from "content's natural
+  // size": main.cpp unwraps this scroll area via
+  // ScreenScaling::fitContentToWindow(), and any direct caller gets clean
+  // scrolling if the viewport is smaller than the content.
   auto* scrollArea = new QScrollArea(this);
+  scrollArea->setFrameShape(QFrame::NoFrame);
   scrollArea->setWidget(central);
   scrollArea->setWidgetResizable(true);
   setCentralWidget(scrollArea);
 
   setLink(std::move(link));
+  updateSidebarPreflightCard();
 }
 
-// "[x] Forward to [192.168.1.6] : [14550]   <status>" on one line. Kept to
-// a single row so it reads as one setting rather than as a panel: it is
-// off and irrelevant most of the time.
+QWidget* MainWindow::buildSidebar(QWidget* parent)
+{
+  _sidebarFrame = new QFrame(parent);
+  _sidebarFrame->setObjectName("benchSidebar");
+  _sidebarFrame->setFixedWidth(218);
+
+  auto* layout = new QVBoxLayout(_sidebarFrame);
+  layout->setContentsMargins(12, 14, 12, 14);
+  layout->setSpacing(6);
+
+  // Brand row: Athena icon + title/subtitle + collapse toggle.
+  auto* brandRow = new QHBoxLayout;
+  brandRow->setContentsMargins(2, 0, 0, 4);
+  brandRow->setSpacing(10);
+
+  auto* logoLabel = new QLabel(_sidebarFrame);
+  const QPixmap logoPix(":/icon_auto.png");
+  if (!logoPix.isNull())
+  {
+    logoLabel->setPixmap(logoPix.scaled(32, 32, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+  }
+  logoLabel->setFixedSize(32, 32);
+  brandRow->addWidget(logoLabel);
+
+  _sidebarBrandText = new QWidget(_sidebarFrame);
+  auto* brandTextLayout = new QVBoxLayout(_sidebarBrandText);
+  brandTextLayout->setContentsMargins(0, 0, 0, 0);
+  brandTextLayout->setSpacing(0);
+  auto* brandTitle = new QLabel("Athena", _sidebarBrandText);
+  brandTitle->setObjectName("sidebarBrand");
+  auto* brandSub = new QLabel("Outbound Bench UI", _sidebarBrandText);
+  brandSub->setObjectName("sidebarSub");
+  brandTextLayout->addWidget(brandTitle);
+  brandTextLayout->addWidget(brandSub);
+  brandRow->addWidget(_sidebarBrandText, /*stretch=*/1);
+
+  _sidebarToggleBtn = new QPushButton(_sidebarFrame);
+  _sidebarToggleBtn->setObjectName("sidebarToggle");
+  _sidebarToggleBtn->setFixedSize(26, 26);
+  _sidebarToggleBtn->setIcon(QIcon(":/icons/chevron_left.png"));
+  _sidebarToggleBtn->setIconSize(QSize(12, 12));
+  _sidebarToggleBtn->setCursor(Qt::PointingHandCursor);
+  _sidebarToggleBtn->setToolTip("Collapse sidebar");
+  connect(_sidebarToggleBtn, &QPushButton::clicked, this, [this]() { setSidebarCollapsed(!_sidebarCollapsed); });
+  brandRow->addWidget(_sidebarToggleBtn);
+
+  layout->addLayout(brandRow);
+
+  auto* topDivider = new QFrame(_sidebarFrame);
+  topDivider->setObjectName("hairline");
+  topDivider->setFixedHeight(1);
+  layout->addWidget(topDivider);
+  layout->addSpacing(6);
+
+  _sidebarGroupLabel = new QLabel("VEHICLE DIAGNOSTICS", _sidebarFrame);
+  _sidebarGroupLabel->setObjectName("sidebarGroup");
+  layout->addWidget(_sidebarGroupLabel);
+  layout->addSpacing(2);
+
+  struct NavEntry
+  {
+    const char* label;
+    const char* icon;
+    bool isActive;
+    void (MainWindow::*slot)();
+  };
+  static const NavEntry kNavItems[] = {
+    { "Vehicle Inspector", ":/icons/nav_console_active.png", true, nullptr },
+    { "MAVLink Inspector", ":/icons/nav_mavlink.png", false, &MainWindow::onOpenInspectorClicked },
+    { "Parameter Viewer", ":/icons/nav_params.png", false, &MainWindow::onOpenParameterViewerClicked },
+    { "Log Download", ":/icons/nav_logs.png", false, &MainWindow::onOpenLogDownloadClicked },
+    { "ULog Viewer", ":/icons/nav_ulog.png", false, &MainWindow::onOpenULogViewerClicked },
+    { "Firmware Upgrade", ":/icons/nav_firmware.png", false, &MainWindow::onOpenFirmwareUpgradeClicked },
+  };
+
+  _sidebarNavButtons.clear();
+  _sidebarNavLabels.clear();
+
+  for (const NavEntry& item : kNavItems)
+  {
+    auto* btn = new QPushButton(item.label, _sidebarFrame);
+    btn->setObjectName("navItem");
+    btn->setIcon(QIcon(item.icon));
+    btn->setIconSize(QSize(16, 16));
+    btn->setCursor(Qt::PointingHandCursor);
+    btn->setToolTip(item.label);
+    if (item.isActive)
+    {
+      btn->setProperty("active", true);
+    }
+    if (item.slot)
+    {
+      connect(btn, &QPushButton::clicked, this, item.slot);
+    }
+    else
+    {
+      connect(btn, &QPushButton::clicked, this, [this]() {
+        raise();
+        activateWindow();
+      });
+    }
+    layout->addWidget(btn);
+    _sidebarNavButtons.append(btn);
+    _sidebarNavLabels.append(QString::fromLatin1(item.label));
+  }
+
+  layout->addStretch(1);
+
+  // Bottom preflight / bench readiness card.
+  _sidebarStatusCard = new QFrame(_sidebarFrame);
+  _sidebarStatusCard->setObjectName("sidebarStatusCard");
+  auto* statusCardLayout = new QVBoxLayout(_sidebarStatusCard);
+  statusCardLayout->setContentsMargins(12, 10, 12, 10);
+  statusCardLayout->setSpacing(3);
+
+  _sidebarStatusTitle = new QLabel("Waiting for Link", _sidebarStatusCard);
+  _sidebarStatusTitle->setStyleSheet("font-size: 12px; font-weight: 700; color: #151e23;");
+  statusCardLayout->addWidget(_sidebarStatusTitle);
+
+  _sidebarStatusDetail = new QLabel("Connect a vehicle to begin inspection.", _sidebarStatusCard);
+  _sidebarStatusDetail->setWordWrap(true);
+  _sidebarStatusDetail->setStyleSheet("font-size: 11px; color: #6b7280;");
+  statusCardLayout->addWidget(_sidebarStatusDetail);
+
+  layout->addWidget(_sidebarStatusCard);
+  layout->addSpacing(4);
+
+  _sidebarVersionLabel = new QLabel(QString("Athena · %1").arg(QLatin1String(ATHENA_VERSION)), _sidebarFrame);
+  _sidebarVersionLabel->setObjectName("dimLabel");
+  _sidebarVersionLabel->setAlignment(Qt::AlignCenter);
+  layout->addWidget(_sidebarVersionLabel);
+
+  return _sidebarFrame;
+}
+
+void MainWindow::setSidebarCollapsed(bool collapsed)
+{
+  _sidebarCollapsed = collapsed;
+  if (!_sidebarFrame)
+  {
+    return;
+  }
+
+  _sidebarFrame->setFixedWidth(collapsed ? 64 : 218);
+  if (_sidebarBrandText)
+  {
+    _sidebarBrandText->setVisible(!collapsed);
+  }
+  if (_sidebarGroupLabel)
+  {
+    _sidebarGroupLabel->setVisible(!collapsed);
+  }
+  if (_sidebarStatusCard)
+  {
+    _sidebarStatusCard->setVisible(!collapsed);
+  }
+  if (_sidebarVersionLabel)
+  {
+    _sidebarVersionLabel->setVisible(!collapsed);
+  }
+  if (_sidebarToggleBtn)
+  {
+    _sidebarToggleBtn->setIcon(QIcon(collapsed ? ":/icons/chevron_right.png" : ":/icons/chevron_left.png"));
+    _sidebarToggleBtn->setToolTip(collapsed ? "Expand sidebar" : "Collapse sidebar");
+  }
+
+  for (int i = 0; i < _sidebarNavButtons.size(); ++i)
+  {
+    QPushButton* btn = _sidebarNavButtons[i];
+    btn->setText(collapsed ? QString() : _sidebarNavLabels[i]);
+    btn->setStyleSheet(collapsed ? QStringLiteral("padding: 9px 0px; text-align: center;") : QString());
+  }
+}
+
+QWidget* MainWindow::buildTopHeader(QWidget* parent)
+{
+  auto* header = new QFrame(parent);
+  header->setObjectName("topHeader");
+  auto* layout = new QHBoxLayout(header);
+  layout->setContentsMargins(18, 10, 18, 10);
+  layout->setSpacing(10);
+
+  auto* title = new QLabel("Vehicle Inspector", header);
+  title->setObjectName("pageTitle");
+  layout->addWidget(title);
+
+  layout->addStretch(1);
+
+  _headerConnPill = new QLabel("Offline", header);
+  _headerConnPill->setStyleSheet(AppTheme::connectionPillStyle(false));
+  layout->addWidget(_headerConnPill);
+
+  auto* versionChip = new QLabel(QLatin1String(ATHENA_VERSION), header);
+  versionChip->setObjectName("subtleBadge");
+  layout->addWidget(versionChip);
+
+  return header;
+}
+
+QWidget* MainWindow::buildTopVehicleBar(QWidget* parent, bool stackVertically)
+{
+  auto* container = new QWidget(parent);
+  auto* row = new QBoxLayout(stackVertically ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight, container);
+  row->setContentsMargins(2, 2, 2, 6);
+  row->setSpacing(14);
+
+  // Left card: vehicle identity, connect/disconnect actions, UUID + link
+  // status, and UDP forwarding bar.
+  auto* infoCard = new QFrame(container);
+  infoCard->setObjectName("card");
+  AppTheme::applyCardShadow(infoCard);
+  auto* infoLayout = new QVBoxLayout(infoCard);
+  infoLayout->setContentsMargins(16, 12, 16, 12);
+  infoLayout->setSpacing(9);
+
+  // Row 1: Firmware Version | Mode + Connect / Disconnect buttons.
+  auto* topStrip = new QHBoxLayout;
+  topStrip->setContentsMargins(0, 0, 0, 0);
+  topStrip->setSpacing(8);
+
+  auto* fwCaption = new QLabel("Firmware Version", infoCard);
+  fwCaption->setObjectName("metricCaption");
+  topStrip->addWidget(fwCaption);
+
+  _firmwareVersionLabel = new QLabel("--", infoCard);
+  _firmwareVersionLabel->setObjectName("metricValueBlue");
+  topStrip->addWidget(_firmwareVersionLabel);
+
+  auto* sep = new QFrame(infoCard);
+  sep->setObjectName("hairline");
+  sep->setFixedWidth(1);
+  sep->setFixedHeight(16);
+  topStrip->addWidget(sep);
+
+  auto* modeCaption = new QLabel("Mode", infoCard);
+  modeCaption->setObjectName("metricCaption");
+  topStrip->addWidget(modeCaption);
+
+  _vehicleModeLabel = new QLabel("--", infoCard);
+  _vehicleModeLabel->setObjectName("metricValueBlue");
+  topStrip->addWidget(_vehicleModeLabel);
+
+  topStrip->addStretch(1);
+
+  _connectButton = new QPushButton("Connect...", infoCard);
+  _connectButton->setObjectName("primary");
+  _connectButton->setMinimumWidth(96);
+  _connectButton->setCursor(Qt::PointingHandCursor);
+  connect(_connectButton, &QPushButton::clicked, this, &MainWindow::onConnectClicked);
+  topStrip->addWidget(_connectButton);
+
+  // Releases the serial port / UDP or TCP socket so another application can
+  // take it over - closing the link is not enough on its own, since a
+  // SerialLink or TcpLink left in place would keep retrying the open from
+  // its reconnect timer and grab the device back.
+  _disconnectButton = new QPushButton("Disconnect", infoCard);
+  _disconnectButton->setObjectName("dangerOutline");
+  _disconnectButton->setMinimumWidth(96);
+  _disconnectButton->setCursor(Qt::PointingHandCursor);
+  _disconnectButton->setToolTip("Close the link and release the port for other applications");
+  connect(_disconnectButton, &QPushButton::clicked, this, &MainWindow::onDisconnectClicked);
+  topStrip->addWidget(_disconnectButton);
+
+  infoLayout->addLayout(topStrip);
+
+  // Row 2: Recessed sub-card with selectable UUID Version + Link status pill.
+  auto* uuidCard = new QFrame(infoCard);
+  uuidCard->setObjectName("subCard");
+  auto* uuidRow = new QHBoxLayout(uuidCard);
+  uuidRow->setContentsMargins(10, 6, 10, 6);
+  uuidRow->setSpacing(8);
+
+  auto* uuidCaption = new QLabel("UUID Version", uuidCard);
+  uuidCaption->setObjectName("metricCaption");
+  uuidRow->addWidget(uuidCaption);
+
+  // Selectable, because an identity string exists to be copied into a
+  // report.
+  _uuidVersionLabel = new QLabel("--", uuidCard);
+  _uuidVersionLabel->setObjectName("uuidValue");
+  QFont uuidFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+  uuidFont.setPointSize(10);
+  uuidFont.setWeight(QFont::Bold);
+  _uuidVersionLabel->setFont(uuidFont);
+  _uuidVersionLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  uuidRow->addWidget(_uuidVersionLabel);
+
+  uuidRow->addStretch(1);
+
+  _linkStatusLabel = new QLabel(uuidCard);
+  _linkStatusLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  _linkStatusLabel->setWordWrap(false);
+  uuidRow->addWidget(_linkStatusLabel);
+
+  infoLayout->addWidget(uuidCard);
+
+  // Row 3: Outbound UDP mirror controls.
+  infoLayout->addWidget(buildForwardingRow(infoCard));
+
+  row->addWidget(infoCard, /*stretch=*/9);
+
+  // Right card: Attitude dial + telemetry readout (10-click unlock preserved).
+  auto* attCard = new QFrame(container);
+  attCard->setObjectName("card");
+  AppTheme::applyCardShadow(attCard);
+  auto* attLayout = new QVBoxLayout(attCard);
+  attLayout->setContentsMargins(14, 10, 14, 10);
+  attLayout->setSpacing(0);
+
+  _attitudeIndicator = new AttitudeIndicator(_receiver, attCard);
+  connect(_attitudeIndicator, &AttitudeIndicator::clicked, this, &MainWindow::onAttitudeIndicatorClicked);
+  attLayout->addWidget(_attitudeIndicator, 0, Qt::AlignCenter);
+
+  row->addWidget(attCard, /*stretch=*/3);
+  return container;
+}
+
+// "[x] Forward to [UDP OFF] [192.168.1.255] : [14550]  <status>" on one line.
 QWidget* MainWindow::buildForwardingRow(QWidget* parent)
 {
   auto* row = new QWidget(parent);
   auto* layout = new QHBoxLayout(row);
   layout->setContentsMargins(0, 0, 0, 0);
-  layout->setSpacing(ScreenScaling::scaled(4));
+  layout->setSpacing(6);
 
   _forwardEnableCheck = new QCheckBox("Forward to", row);
   _forwardEnableCheck->setToolTip(
@@ -397,10 +549,15 @@ QWidget* MainWindow::buildForwardingRow(QWidget* parent)
       "A broadcast address (e.g. 192.168.1.255) reaches every machine on that subnet.");
   layout->addWidget(_forwardEnableCheck);
 
+  _forwardBadge = new QLabel("UDP OFF", row);
+  _forwardBadge->setStyleSheet(forwardBadgeStyle(false));
+  layout->addWidget(_forwardBadge);
+
   auto settings = appSettings();
 
   _forwardAddressEdit = new QLineEdit(settings.value(kForwardAddressKey, "192.168.1.255").toString(), row);
-  _forwardAddressEdit->setMinimumWidth(ScreenScaling::scaled(110));
+  _forwardAddressEdit->setMinimumWidth(124);
+  _forwardAddressEdit->setMaximumWidth(160);
   // A literal address only - MavlinkForwarder does not resolve hostnames.
   // The validator is deliberately loose (it has to accept a half-typed
   // address); setTarget() is what actually decides if it parses.
@@ -409,17 +566,20 @@ QWidget* MainWindow::buildForwardingRow(QWidget* parent)
   _forwardAddressEdit->setPlaceholderText("192.168.1.6");
   layout->addWidget(_forwardAddressEdit);
 
-  layout->addWidget(new QLabel(":", row));
+  auto* colon = new QLabel(":", row);
+  colon->setObjectName("dimLabel");
+  layout->addWidget(colon);
 
   _forwardPortSpin = new QSpinBox(row);
   _forwardPortSpin->setRange(1, 65535);
+  _forwardPortSpin->setFixedWidth(78);
   _forwardPortSpin->setValue(settings.value(kForwardPortKey, 14550).toInt());
   layout->addWidget(_forwardPortSpin);
 
   _forwardStatusLabel = new QLabel(row);
-  _forwardStatusLabel->setStyleSheet(linkStatusStyle());
+  _forwardStatusLabel->setStyleSheet(forwardStatusStyle());
   layout->addWidget(_forwardStatusLabel);
-  layout->addStretch();
+  layout->addStretch(1);
 
   // Changing where the copy goes while it is running retargets it, rather
   // than silently continuing to send to the old address until the checkbox
@@ -453,7 +613,12 @@ void MainWindow::onForwardingToggled(bool enabled)
   {
     _forwarder->setEnabled(false);
     _forwardStatsTimer->stop();
-    _forwardStatusLabel->setStyleSheet(linkStatusStyle());
+    if (_forwardBadge)
+    {
+      _forwardBadge->setText("UDP OFF");
+      _forwardBadge->setStyleSheet(forwardBadgeStyle(false));
+    }
+    _forwardStatusLabel->setStyleSheet(forwardStatusStyle());
     _forwardStatusLabel->clear();
     return;
   }
@@ -465,7 +630,7 @@ void MainWindow::onForwardingToggled(bool enabled)
     // Unchecking re-enters this function with `enabled` false, which
     // clears the message - so the text is set afterwards, not before.
     _forwardEnableCheck->setChecked(false);
-    _forwardStatusLabel->setStyleSheet(linkStatusStyle("#c92b2b"));
+    _forwardStatusLabel->setStyleSheet(forwardStatusStyle("#e51837"));
     _forwardStatusLabel->setText(QString("Not an IP address: %1").arg(address));
     return;
   }
@@ -478,7 +643,12 @@ void MainWindow::onForwardingToggled(bool enabled)
   _forwarder->setEnabled(false);
   _forwarder->setEnabled(true);
   _forwardStatsTimer->start();
-  _forwardStatusLabel->setStyleSheet(linkStatusStyle("#2eb82e"));
+  if (_forwardBadge)
+  {
+    _forwardBadge->setText("UDP ON");
+    _forwardBadge->setStyleSheet(forwardBadgeStyle(true));
+  }
+  _forwardStatusLabel->setStyleSheet(forwardStatusStyle("#12a165"));
   _forwardStatusLabel->setText(QString("-> %1").arg(_forwarder->targetDescription()));
 }
 
@@ -491,7 +661,7 @@ void MainWindow::updateForwardingStats()
   const quint64 packets = _forwarder->packetsForwarded();
   // 0 packets after a second of being on is the interesting case: it means
   // the link is idle or not connected, not that forwarding is broken.
-  _forwardStatusLabel->setStyleSheet(linkStatusStyle(packets == 0 ? "#e6c200" : "#2eb82e"));
+  _forwardStatusLabel->setStyleSheet(forwardStatusStyle(packets == 0 ? "#b45309" : "#12a165"));
   _forwardStatusLabel->setText(QString("-> %1  %2 pkt / %3 KiB")
                                    .arg(_forwarder->targetDescription())
                                    .arg(packets)
@@ -500,7 +670,7 @@ void MainWindow::updateForwardingStats()
 
 void MainWindow::onForwardingError(const QString& message)
 {
-  _forwardStatusLabel->setStyleSheet(linkStatusStyle(message.contains("resumed") ? "#2eb82e" : "#c92b2b"));
+  _forwardStatusLabel->setStyleSheet(forwardStatusStyle(message.contains("resumed") ? "#12a165" : "#e51837"));
   _forwardStatusLabel->setText(message);
 }
 
@@ -510,6 +680,67 @@ void MainWindow::onForwardingError(const QString& message)
 void MainWindow::connectForwarding(MavlinkLink* link)
 {
   connect(link, &MavlinkLink::bytesReceived, _forwarder, &MavlinkForwarder::forward);
+}
+
+void MainWindow::updateConnectionChrome(bool connected, const QString& statusText, const QString& colorHint)
+{
+  _linkConnected = connected;
+
+  if (_linkStatusLabel)
+  {
+    _linkStatusLabel->setStyleSheet(AppTheme::connectionPillStyle(connected, colorHint));
+    _linkStatusLabel->setText(statusText);
+  }
+
+  if (_headerConnPill)
+  {
+    _headerConnPill->setStyleSheet(AppTheme::connectionPillStyle(connected, colorHint));
+    if (connected && _link)
+    {
+      _headerConnPill->setText(QString::fromUtf8("\u25CF  %1").arg(_link->description()));
+    }
+    else if (colorHint == "#c92b2b")
+    {
+      _headerConnPill->setText(QString::fromUtf8("\u25CF  Link Error"));
+    }
+    else if (colorHint == "#e6c200")
+    {
+      _headerConnPill->setText(QString::fromUtf8("\u25CF  Disconnected"));
+    }
+    else
+    {
+      _headerConnPill->setText(QString::fromUtf8("\u25CF  Offline"));
+    }
+  }
+
+  updateSidebarPreflightCard();
+}
+
+void MainWindow::updateSidebarPreflightCard()
+{
+  if (!_sidebarStatusTitle || !_sidebarStatusDetail)
+  {
+    return;
+  }
+
+  if (_criticalPreflightCount > 0)
+  {
+    _sidebarStatusTitle->setText(QString("Preflight Alerts (%1)").arg(_criticalPreflightCount));
+    _sidebarStatusTitle->setStyleSheet("font-size: 12px; font-weight: 700; color: #e51837;");
+    _sidebarStatusDetail->setText("Review critical items in Preflight & Diagnostic Log.");
+  }
+  else if (_linkConnected)
+  {
+    _sidebarStatusTitle->setText("Bench Link Active");
+    _sidebarStatusTitle->setStyleSheet("font-size: 12px; font-weight: 700; color: #12a165;");
+    _sidebarStatusDetail->setText("0 critical preflight alerts reported.");
+  }
+  else
+  {
+    _sidebarStatusTitle->setText("Waiting for Link");
+    _sidebarStatusTitle->setStyleSheet("font-size: 12px; font-weight: 700; color: #151e23;");
+    _sidebarStatusDetail->setText("Click Connect... to open a serial, UDP, or TCP link.");
+  }
 }
 
 void MainWindow::setLink(std::unique_ptr<MavlinkLink> link)
@@ -524,8 +755,7 @@ void MainWindow::setLink(std::unique_ptr<MavlinkLink> link)
 
   if (!_link)
   {
-    _linkStatusLabel->setStyleSheet(linkStatusStyle("#e6c200"));
-    _linkStatusLabel->setText("Not connected. Select Connect... to refresh ports and connect.");
+    updateConnectionChrome(false, "Not connected - click Connect...", "#e6c200");
     return;
   }
 
@@ -533,8 +763,7 @@ void MainWindow::setLink(std::unique_ptr<MavlinkLink> link)
   connectForwarding(_link.get());
   connect(_receiver, &MavlinkReceiver::bytesToSend, _link.get(), &MavlinkLink::write);
   connect(_link.get(), &MavlinkLink::errorOccurred, this, &MainWindow::onLinkErrorOccurred);
-  _linkStatusLabel->setStyleSheet(linkStatusStyle("#2eb82e"));
-  _linkStatusLabel->setText(QString("Connected - %1").arg(_link->description()));
+  updateConnectionChrome(true, QString("Connected - %1").arg(_link->description()), "#2eb82e");
 }
 
 // Which of Connect/Disconnect is available. `connected` means a link is
@@ -552,7 +781,8 @@ void MainWindow::setConnectButtonsForLink(bool connected)
 
 void MainWindow::onFirmwareVersionReceived(const QString& version)
 {
-  _firmwareVersionLabel->setText(infoField("Firmware Version", version));
+  const QString shown = version.trimmed().isEmpty() ? QStringLiteral("--") : version.trimmed();
+  _firmwareVersionLabel->setText(shown);
 }
 
 void MainWindow::onUuidVersionReceived(const QString& uuid)
@@ -560,7 +790,8 @@ void MainWindow::onUuidVersionReceived(const QString& uuid)
   // A vehicle that leaves both fields zeroed reports an empty string;
   // showing "--" says "nothing was sent" rather than looking like a
   // label that failed to update.
-  _uuidVersionLabel->setText(infoField("UUID Version", uuid, /*monospace=*/true));
+  const QString shown = uuid.trimmed().isEmpty() ? QStringLiteral("--") : uuid.trimmed();
+  _uuidVersionLabel->setText(shown);
   _uuidVersionLabel->setToolTip(uuid);
 }
 
@@ -573,7 +804,7 @@ void MainWindow::onParamValueReceived(const QString& paramId, double value, quin
     return;
   }
   const bool isSimulation = static_cast<int>(value) != 0;
-  _vehicleModeLabel->setText(infoField("Mode", isSimulation ? "Simulation" : "Vehicle"));
+  _vehicleModeLabel->setText(isSimulation ? "Simulation" : "Vehicle");
 }
 
 void MainWindow::onLinkErrorOccurred(const QString& message)
@@ -583,10 +814,12 @@ void MainWindow::onLinkErrorOccurred(const QString& message)
   // glance tells which; anything else (e.g. the initial connect-dialog
   // failure path) still shows up here too, just without special coloring.
   QString color = "#c92b2b";
+  bool connected = false;
   if (message.contains("reconnected"))
   {
     // Up again, on the link that is still held - back to Disconnect only.
     color = "#2eb82e";
+    connected = true;
     setConnectButtonsForLink(true);
   }
   else if (message.contains("disconnected") || message.contains("retrying"))
@@ -598,8 +831,7 @@ void MainWindow::onLinkErrorOccurred(const QString& message)
     color = message.contains("disconnected") ? "#e6c200" : color;
     setConnectButtonsForLink(false);
   }
-  _linkStatusLabel->setStyleSheet(linkStatusStyle(color));
-  _linkStatusLabel->setText(message);
+  updateConnectionChrome(connected, message, color);
 }
 
 void MainWindow::onAttitudeIndicatorClicked()
@@ -659,8 +891,7 @@ void MainWindow::onDisconnectClicked()
   // Keep the description before setLink() destroys the link object.
   const QString description = _link->description();
   setLink(nullptr);
-  _linkStatusLabel->setStyleSheet(linkStatusStyle("#e6c200"));
-  _linkStatusLabel->setText(QString("Disconnected - %1 released").arg(description));
+  updateConnectionChrome(false, QString("Disconnected - %1 released").arg(description), "#e6c200");
 }
 
 void MainWindow::onOpenInspectorClicked()

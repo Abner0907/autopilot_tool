@@ -4,18 +4,21 @@
 
 #include <vector>
 
+#include <QFont>
 #include <QFontMetrics>
+#include <QFrame>
 #include <QGridLayout>
 #include <QGroupBox>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QPainter>
 #include <QPushButton>
 #include <QTimer>
-#include <QHBoxLayout>
+#include <QVBoxLayout>
 
 IndicatorLed::IndicatorLed(QWidget* parent) : QWidget(parent)
 {
-  setFixedSize(20, 20);
+  setFixedSize(18, 18);
 }
 
 void IndicatorLed::setState(State state)
@@ -31,48 +34,71 @@ void IndicatorLed::paintEvent(QPaintEvent*)
 {
   QPainter painter(this);
   painter.setRenderHint(QPainter::Antialiasing);
-  painter.setPen(QPen(Qt::black, 1));
 
-  QColor color;
+  QColor dotColor;
+  QColor ringColor;
   switch (_state)
   {
     case State::Green:
-      color = QColor(0x2e, 0xb8, 0x2e);
+      dotColor = QColor(0x12, 0xa1, 0x65);
+      ringColor = QColor(0xea, 0xfb, 0xf3);
       break;
     case State::Yellow:
-      color = QColor(0xe6, 0xc2, 0x00);
+      dotColor = QColor(0xf5, 0x9e, 0x0b);
+      ringColor = QColor(0xff, 0xf8, 0xeb);
       break;
     case State::Red:
     default:
-      color = QColor(0xc9, 0x2b, 0x2b);
+      dotColor = QColor(0xe5, 0x18, 0x37);
+      ringColor = QColor(0xff, 0xf1, 0xee);
       break;
   }
-  painter.setBrush(color);
-  painter.drawEllipse(rect().adjusted(1, 1, -1, -1));
+
+  const QPointF center(width() / 2.0, height() / 2.0);
+  painter.setPen(Qt::NoPen);
+  painter.setBrush(ringColor);
+  painter.drawEllipse(center, 8.0, 8.0);
+  painter.setBrush(dotColor);
+  painter.drawEllipse(center, 5.0, 5.0);
 }
 
 StatusPanel::StatusPanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget(parent), _receiver(receiver)
 {
-  // Two boxes rather than one long list: the rows fed by the vehicle's own
-  // sensor stream and the rows fed by the GPS receivers answer different
-  // questions, and reading either one meant picking its rows out of the
-  // other's. Side by side rather than stacked - the panel sits in a column
-  // beside the rest of the main window, where height is what is scarce.
-  auto* outer = new QHBoxLayout(this);
-  // Both boxes hang from the top, so the shorter one does not stretch its
-  // rows out to match the taller one.
-  outer->setAlignment(Qt::AlignTop);
+  QFont mono("monospace");
+  mono.setStyleHint(QFont::TypeWriter);
+  mono.setPixelSize(11);
 
-  auto* sensorBox = new QGroupBox("Raw sensors", this);
-  auto* sensorLayout = new QVBoxLayout(sensorBox);
-  outer->addWidget(sensorBox, /*stretch=*/0, Qt::AlignTop);
+  QFont stdMono("monospace");
+  stdMono.setStyleHint(QFont::TypeWriter);
+  stdMono.setPixelSize(10);
+
+  auto* outer = new QHBoxLayout(this);
+  outer->setContentsMargins(0, 0, 0, 0);
+  outer->setSpacing(10);
+
+  // Left sub-column: Raw sensors (AHRS1 + AHRS2) + Peripherals/Battery
+  auto* leftCol = new QVBoxLayout;
+  leftCol->setContentsMargins(0, 0, 0, 0);
+  leftCol->setSpacing(8);
+  outer->addLayout(leftCol, /*stretch=*/7);
+
+  auto* rawHead = new QHBoxLayout;
+  rawHead->setContentsMargins(0, 0, 0, 0);
+  auto* rawTitle = new QLabel("Raw sensors", this);
+  rawTitle->setObjectName("subSectionTitle");
+  rawHead->addWidget(rawTitle);
+  rawHead->addStretch();
+  auto* imuTag = new QLabel("IMU1 / IMU2 Redundancy", this);
+  imuTag->setObjectName("dimLabel");
+  rawHead->addWidget(imuTag);
+  leftCol->addLayout(rawHead);
 
   // The airframe carries two of each sensor, reported as two AHRS: AHRS1
   // in SCALED_IMU/SCALED_PRESSURE, AHRS2 in SCALED_IMU2/SCALED_PRESSURE2.
-  // They are drawn side by side because the useful question about two of
-  // anything is whether they agree.
   auto* ahrsRow = new QHBoxLayout;
-  sensorLayout->addLayout(ahrsRow);
+  ahrsRow->setContentsMargins(0, 0, 0, 0);
+  ahrsRow->setSpacing(10);
+  leftCol->addLayout(ahrsRow);
 
   const std::array<const char*, MavlinkReceiver::AhrsCount> ahrsTitles = {
     "AHRS1 (SCALED_IMU / SCALED_PRESSURE)", "AHRS2 (SCALED_IMU2 / SCALED_PRESSURE2)"
@@ -83,19 +109,31 @@ StatusPanel::StatusPanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget(p
   for (int unit = 0; unit < MavlinkReceiver::AhrsCount; ++unit)
   {
     const auto ahrs = static_cast<MavlinkReceiver::Ahrs>(unit);
-    auto* ahrsBox = new QGroupBox(ahrsTitles[unit], sensorBox);
-    auto* ahrsGrid = new QGridLayout(ahrsBox);
-    ahrsRow->addWidget(ahrsBox, /*stretch=*/0, Qt::AlignTop);
+    auto* ahrsBox = new QFrame(this);
+    ahrsBox->setObjectName("subCard");
+    auto* ahrsVBox = new QVBoxLayout(ahrsBox);
+    ahrsVBox->setContentsMargins(8, 7, 8, 7);
+    ahrsVBox->setSpacing(4);
+    ahrsRow->addWidget(ahrsBox, /*stretch=*/1);
+
+    auto* ahrsTitle = new QLabel(ahrsTitles[unit], ahrsBox);
+    ahrsTitle->setObjectName("subCardHeader");
+    ahrsVBox->addWidget(ahrsTitle);
+
+    auto* ahrsGrid = new QGridLayout;
+    ahrsGrid->setContentsMargins(0, 0, 0, 0);
+    ahrsGrid->setHorizontalSpacing(5);
+    ahrsGrid->setVerticalSpacing(3);
+    ahrsVBox->addLayout(ahrsGrid);
 
     int ahrsRowIndex = 0;
     _imuMessageLeds[unit] = new IndicatorLed(ahrsBox);
     ahrsGrid->addWidget(_imuMessageLeds[unit], ahrsRowIndex, 0);
-    ahrsGrid->addWidget(new QLabel(imuMessageLabels[unit], ahrsBox), ahrsRowIndex, 1);
+    auto* imuLbl = new QLabel(imuMessageLabels[unit], ahrsBox);
+    imuLbl->setStyleSheet("font-size: 11px; font-weight: 600;");
+    ahrsGrid->addWidget(imuLbl, ahrsRowIndex, 1, 1, 3);
     ++ahrsRowIndex;
 
-    // The quantities are the norms of the three axes, in the units the
-    // panel has always shown - the wire's milli-g/mrad/mgauss are
-    // converted in MavlinkReceiver::handleScaledImu().
     const std::array<std::pair<MavlinkReceiver::Group, const char*>, 4> rows = { {
         { MavlinkReceiver::accelGroup(ahrs), "Accel (m/s2)" },
         { MavlinkReceiver::gyroGroup(ahrs), "Gyro (rad/s)" },
@@ -107,104 +145,146 @@ StatusPanel::StatusPanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget(p
       const int group = entry.first;
       _groupLeds[group] = new IndicatorLed(ahrsBox);
       ahrsGrid->addWidget(_groupLeds[group], ahrsRowIndex, 0);
-      ahrsGrid->addWidget(new QLabel(entry.second, ahrsBox), ahrsRowIndex, 1);
+      auto* rowLbl = new QLabel(entry.second, ahrsBox);
+      rowLbl->setStyleSheet("font-size: 11px; color: #374151;");
+      ahrsGrid->addWidget(rowLbl, ahrsRowIndex, 1);
 
       _groupValueLabels[group] = new QLabel("--", ahrsBox);
+      _groupValueLabels[group]->setFont(mono);
+      _groupValueLabels[group]->setStyleSheet("font-size: 11px; font-weight: 600;");
       ahrsGrid->addWidget(_groupValueLabels[group], ahrsRowIndex, 2);
 
       _groupStdLabels[group] = new QLabel("", ahrsBox);
+      _groupStdLabels[group]->setFont(stdMono);
+      _groupStdLabels[group]->setObjectName("stdChip");
       ahrsGrid->addWidget(_groupStdLabels[group], ahrsRowIndex, 3);
       ++ahrsRowIndex;
     }
+    ahrsGrid->setColumnStretch(1, 1);
   }
 
-  // Everything else the vehicle reports about itself, under the two units.
-  QGridLayout* layout = new QGridLayout;
-  sensorLayout->addLayout(layout);
+  // Distance Sensor + Battery Comm + Battery Lock in one recessed sub-card
+  auto* periphCard = new QFrame(this);
+  periphCard->setObjectName("subCard");
+  auto* periphLayout = new QVBoxLayout(periphCard);
+  periphLayout->setContentsMargins(12, 8, 12, 8);
+  periphLayout->setSpacing(6);
+  leftCol->addWidget(periphCard);
 
-  int row = 0;
-  for (const auto& entry : { std::make_pair(MavlinkReceiver::DistanceSensor, "Distance Sensor (current_distance)"),
-                              std::make_pair(MavlinkReceiver::BatteryComm, "Battery Comm (id)") })
+  // Row 1: Distance Sensor + value + Distance ON button
   {
-    const int group = entry.first;
-    _groupLeds[group] = new IndicatorLed(sensorBox);
-    layout->addWidget(_groupLeds[group], row, 0);
-    layout->addWidget(new QLabel(entry.second, sensorBox), row, 1);
+    const int group = MavlinkReceiver::DistanceSensor;
+    auto* distRow = new QHBoxLayout;
+    distRow->setContentsMargins(0, 0, 0, 0);
+    distRow->setSpacing(8);
+    _groupLeds[group] = new IndicatorLed(periphCard);
+    distRow->addWidget(_groupLeds[group]);
+    distRow->addWidget(new QLabel("Distance Sensor (current_distance)", periphCard));
+    distRow->addStretch();
 
-    _groupValueLabels[group] = new QLabel("--", sensorBox);
-    layout->addWidget(_groupValueLabels[group], row, 2);
+    _groupValueLabels[group] = new QLabel("--", periphCard);
+    _groupValueLabels[group]->setFont(mono);
+    _groupValueLabels[group]->setStyleSheet("font-weight: 600;");
+    distRow->addWidget(_groupValueLabels[group]);
 
-    _groupStdLabels[group] = new QLabel("", sensorBox);
-    layout->addWidget(_groupStdLabels[group], row, 3);
+    _groupStdLabels[group] = new QLabel("", periphCard);
+    _groupStdLabels[group]->hide();
 
-    if (group == MavlinkReceiver::DistanceSensor)
-    {
-      auto* distanceOnButton = new QPushButton("Distance ON", sensorBox);
-      distanceOnButton->setEnabled(_receiver->hasVehicle());
-      layout->addWidget(distanceOnButton, row, 4);
-      connect(distanceOnButton, &QPushButton::clicked, this, [this]() {
-        _receiver->sendConsoleCommand("siman_sky test\n");
-      });
-      connect(_receiver, &MavlinkReceiver::vehicleDiscovered, distanceOnButton, [distanceOnButton]() {
-        distanceOnButton->setEnabled(true);
-      });
-    }
-
-    ++row;
+    auto* distanceOnButton = new QPushButton("Distance ON", periphCard);
+    distanceOnButton->setCursor(Qt::PointingHandCursor);
+    distanceOnButton->setEnabled(_receiver->hasVehicle());
+    distanceOnButton->setToolTip("Send \"siman_sky test\" over MAVLink shell");
+    distRow->addWidget(distanceOnButton);
+    connect(distanceOnButton, &QPushButton::clicked, this, [this]() {
+      _receiver->sendConsoleCommand("siman_sky test\n");
+    });
+    connect(_receiver, &MavlinkReceiver::vehicleDiscovered, distanceOnButton, [distanceOnButton]() {
+      distanceOnButton->setEnabled(true);
+    });
+    periphLayout->addLayout(distRow);
   }
 
-  // Left/right locks share one line rather than a row each: fault_bitmask
-  // is a single value covering both, so seeing them side by side (with an
-  // "L"/"R" tag on each LED) reads more naturally than two near-identical
-  // rows.
+  auto* periphDivider = new QFrame(periphCard);
+  periphDivider->setObjectName("hairline");
+  periphDivider->setFixedHeight(1);
+  periphLayout->addWidget(periphDivider);
+
+  // Row 2: Battery Comm + Battery Lock (L/R)
   {
-    auto* lockLeds = new QWidget(sensorBox);
-    auto* lockLedsLayout = new QHBoxLayout(lockLeds);
-    lockLedsLayout->setContentsMargins(0, 0, 0, 0);
-    lockLedsLayout->setSpacing(4);
+    auto* battRow = new QHBoxLayout;
+    battRow->setContentsMargins(0, 0, 0, 0);
+    battRow->setSpacing(16);
 
-    _groupLeds[MavlinkReceiver::BatteryLockLeft] = new IndicatorLed(lockLeds);
-    lockLedsLayout->addWidget(_groupLeds[MavlinkReceiver::BatteryLockLeft]);
-    lockLedsLayout->addWidget(new QLabel("L", lockLeds));
+    // Battery Comm
+    const int commGroup = MavlinkReceiver::BatteryComm;
+    auto* commBox = new QHBoxLayout;
+    commBox->setContentsMargins(0, 0, 0, 0);
+    commBox->setSpacing(6);
+    _groupLeds[commGroup] = new IndicatorLed(periphCard);
+    commBox->addWidget(_groupLeds[commGroup]);
+    commBox->addWidget(new QLabel("Battery Comm (id)", periphCard));
+    commBox->addStretch();
+    _groupValueLabels[commGroup] = new QLabel("--", periphCard);
+    _groupValueLabels[commGroup]->setFont(mono);
+    _groupValueLabels[commGroup]->setStyleSheet("font-weight: 600;");
+    commBox->addWidget(_groupValueLabels[commGroup]);
+    _groupStdLabels[commGroup] = new QLabel("", periphCard);
+    _groupStdLabels[commGroup]->hide();
+    battRow->addLayout(commBox, /*stretch=*/1);
 
-    _groupLeds[MavlinkReceiver::BatteryLockRight] = new IndicatorLed(lockLeds);
-    lockLedsLayout->addWidget(_groupLeds[MavlinkReceiver::BatteryLockRight]);
-    lockLedsLayout->addWidget(new QLabel("R", lockLeds));
+    // Battery Lock L/R
+    auto* lockBox = new QHBoxLayout;
+    lockBox->setContentsMargins(0, 0, 0, 0);
+    lockBox->setSpacing(5);
+    _groupLeds[MavlinkReceiver::BatteryLockLeft] = new IndicatorLed(periphCard);
+    lockBox->addWidget(_groupLeds[MavlinkReceiver::BatteryLockLeft]);
+    auto* lTag = new QLabel("L", periphCard);
+    lTag->setStyleSheet("font-weight: 700; font-size: 11px;");
+    lockBox->addWidget(lTag);
 
-    layout->addWidget(lockLeds, row, 0);
-    layout->addWidget(new QLabel("Battery Lock (fault_bitmask)", sensorBox), row, 1);
+    _groupLeds[MavlinkReceiver::BatteryLockRight] = new IndicatorLed(periphCard);
+    lockBox->addWidget(_groupLeds[MavlinkReceiver::BatteryLockRight]);
+    auto* rTag = new QLabel("R", periphCard);
+    rTag->setStyleSheet("font-weight: 700; font-size: 11px;");
+    lockBox->addWidget(rTag);
 
-    _groupValueLabels[MavlinkReceiver::BatteryLockLeft] = new QLabel("--", sensorBox);
-    layout->addWidget(_groupValueLabels[MavlinkReceiver::BatteryLockLeft], row, 2);
+    lockBox->addWidget(new QLabel("Battery Lock (fault_bitmask)", periphCard));
+    lockBox->addStretch();
 
-    _groupStdLabels[MavlinkReceiver::BatteryLockLeft] = new QLabel("", sensorBox);
-    layout->addWidget(_groupStdLabels[MavlinkReceiver::BatteryLockLeft], row, 3);
+    _groupValueLabels[MavlinkReceiver::BatteryLockLeft] = new QLabel("--", periphCard);
+    _groupValueLabels[MavlinkReceiver::BatteryLockLeft]->setFont(mono);
+    _groupValueLabels[MavlinkReceiver::BatteryLockLeft]->setStyleSheet("font-weight: 600;");
+    lockBox->addWidget(_groupValueLabels[MavlinkReceiver::BatteryLockLeft]);
 
-    // BatteryLockRight's value/std labels are still updated by refresh()
-    // (it loops over every Group uniformly) but aren't placed in the grid -
-    // the left label above already shows fault_bitmask, and both groups
-    // always carry the same raw value (see handleBatteryStatus()). Left
-    // unparented-from-layout, Qt would otherwise float them at (0,0) inside
-    // this widget, overlapping the rows above - so keep them hidden.
-    _groupValueLabels[MavlinkReceiver::BatteryLockRight] = new QLabel(sensorBox);
+    _groupStdLabels[MavlinkReceiver::BatteryLockLeft] = new QLabel("", periphCard);
+    _groupStdLabels[MavlinkReceiver::BatteryLockLeft]->hide();
+
+    _groupValueLabels[MavlinkReceiver::BatteryLockRight] = new QLabel(periphCard);
     _groupValueLabels[MavlinkReceiver::BatteryLockRight]->hide();
-    _groupStdLabels[MavlinkReceiver::BatteryLockRight] = new QLabel(sensorBox);
+    _groupStdLabels[MavlinkReceiver::BatteryLockRight] = new QLabel(periphCard);
     _groupStdLabels[MavlinkReceiver::BatteryLockRight]->hide();
 
-    ++row;
+    battRow->addLayout(lockBox, /*stretch=*/1);
+    periphLayout->addLayout(battRow);
   }
 
-  auto* gpsBox = new QGroupBox("GPS", this);
-  auto* gpsLayout = new QHBoxLayout(gpsBox);
-  outer->addWidget(gpsBox, /*stretch=*/0, Qt::AlignTop);
+  // Right sub-column: Dual GPS (Left GPS2_RAW & Right GPS_RAW_INT)
+  auto* gpsCol = new QVBoxLayout;
+  gpsCol->setContentsMargins(0, 0, 0, 0);
+  gpsCol->setSpacing(8);
+  outer->addLayout(gpsCol, /*stretch=*/5);
 
-  // One box per receiver, as the two AHRS are laid out: the left module
-  // with the corrections and the pulse it is fed, the right module with
-  // the heading only it reports. Green on a module needs a 3D fix, an HDOP
-  // under 1.0 and more than 15 satellites all at once - see
-  // MavlinkReceiver::handleGpsRaw() - and its row spells out which of the
-  // three is missing rather than just going red.
-  // Rows per receiver, in the order they are drawn.
+  auto* gpsHead = new QHBoxLayout;
+  gpsHead->setContentsMargins(0, 0, 0, 0);
+  auto* gpsTitle = new QLabel("GPS", this);
+  gpsTitle->setObjectName("subSectionTitle");
+  gpsHead->addWidget(gpsTitle);
+  gpsHead->addStretch();
+  auto* rtkTag = new QLabel("Dual-Antenna RTK", this);
+  rtkTag->setObjectName("dimLabel");
+  gpsHead->addWidget(rtkTag);
+  gpsCol->addLayout(gpsHead);
+
   using GpsRow = std::pair<MavlinkReceiver::Group, const char*>;
   const std::vector<std::pair<const char*, std::vector<GpsRow>>> gpsSections = {
     { "Left (GPS2_RAW)",
@@ -212,18 +292,28 @@ StatusPanel::StatusPanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget(p
         { MavlinkReceiver::GpsRtcm, "RTCM (MSM7 valid)" },
         { MavlinkReceiver::Pps, "PPS (event flags bit 2)" } } },
     { "Right (GPS_RAW_INT)",
-      // The heading is the yaw field only this receiver reports
-      // (centidegrees). A GPS that does not do yaw sends 0, which is why 0
-      // is red rather than "pointing north".
       { { MavlinkReceiver::GpsRight, "Module" },
         { MavlinkReceiver::GpsHeading, "Heading (yaw x0.01)" } } },
   };
 
   for (const auto& section : gpsSections)
   {
-    auto* sectionBox = new QGroupBox(section.first, gpsBox);
-    auto* sectionGrid = new QGridLayout(sectionBox);
-    gpsLayout->addWidget(sectionBox, /*stretch=*/0, Qt::AlignTop);
+    auto* sectionBox = new QFrame(this);
+    sectionBox->setObjectName("subCard");
+    auto* secVBox = new QVBoxLayout(sectionBox);
+    secVBox->setContentsMargins(8, 7, 8, 7);
+    secVBox->setSpacing(4);
+    gpsCol->addWidget(sectionBox, /*stretch=*/1);
+
+    auto* secTitle = new QLabel(section.first, sectionBox);
+    secTitle->setObjectName("subCardHeader");
+    secVBox->addWidget(secTitle);
+
+    auto* sectionGrid = new QGridLayout;
+    sectionGrid->setContentsMargins(0, 0, 0, 0);
+    sectionGrid->setHorizontalSpacing(5);
+    sectionGrid->setVerticalSpacing(4);
+    secVBox->addLayout(sectionGrid);
 
     int sectionRow = 0;
     for (const GpsRow& entry : section.second)
@@ -231,18 +321,34 @@ StatusPanel::StatusPanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget(p
       const int group = entry.first;
       _groupLeds[group] = new IndicatorLed(sectionBox);
       sectionGrid->addWidget(_groupLeds[group], sectionRow, 0);
-      sectionGrid->addWidget(new QLabel(entry.second, sectionBox), sectionRow, 1);
+      auto* rowLbl = new QLabel(entry.second, sectionBox);
+      rowLbl->setStyleSheet("font-size: 11px; color: #374151;");
+      sectionGrid->addWidget(rowLbl, sectionRow, 1);
 
       _groupValueLabels[group] = new QLabel("--", sectionBox);
-      sectionGrid->addWidget(_groupValueLabels[group], sectionRow, 2);
+      _groupValueLabels[group]->setFont(mono);
+      _groupValueLabels[group]->setStyleSheet("font-size: 11px; font-weight: 600;");
+      _groupValueLabels[group]->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
       _groupStdLabels[group] = new QLabel("", sectionBox);
-      sectionGrid->addWidget(_groupStdLabels[group], sectionRow, 3);
+      _groupStdLabels[group]->setFont(stdMono);
+      _groupStdLabels[group]->setObjectName("stdChip");
+      _groupStdLabels[group]->hide();
+
+      if (group == MavlinkReceiver::GpsLeft || group == MavlinkReceiver::GpsRight ||
+          group == MavlinkReceiver::GpsHeading)
+      {
+        sectionGrid->addWidget(_groupValueLabels[group], sectionRow, 2, 1, 2);
+      }
+      else
+      {
+        sectionGrid->addWidget(_groupValueLabels[group], sectionRow, 2);
+        sectionGrid->addWidget(_groupStdLabels[group], sectionRow, 3);
+      }
       ++sectionRow;
     }
+    sectionGrid->setColumnStretch(1, 1);
   }
-
-  outer->addStretch();
 
   reserveValueColumnWidths();
 
@@ -284,14 +390,14 @@ void StatusPanel::reserveValueColumnWidths()
     return false;
   };
 
-  const auto reserve = [](QLabel* label, std::initializer_list<const char*> samples) {
+  const auto reserve = [](QLabel* label, std::initializer_list<const char*> samples, int extraPadding = 0) {
     const QFontMetrics metrics = label->fontMetrics();
     int width = 0;
     for (const char* sample : samples)
     {
       width = qMax(width, metrics.horizontalAdvance(QLatin1String(sample)));
     }
-    label->setMinimumWidth(width);
+    label->setMinimumWidth(width + extraPadding);
   };
 
   for (int i = 0; i < MavlinkReceiver::GroupCount; ++i)
@@ -302,31 +408,29 @@ void StatusPanel::reserveValueColumnWidths()
     {
       case MavlinkReceiver::GpsLeft:
       case MavlinkReceiver::GpsRight:
-        reserve(value, { "RTK float, 000 sats, eph 000.00", "no fix, sats ?, eph ?" });
+        reserve(value, { "3D fix, 16 sats, eph 0.85" }, 4);
         break;
       case MavlinkReceiver::GpsHeading:
-        reserve(value, { "000.00 deg", "no heading" });
+        reserve(value, { "000.0 deg", "no heading" }, 4);
         break;
       case MavlinkReceiver::GpsRtcm:
-        reserve(value, { "MSM7 valid (bit 0, bit 1)", "no MSM7" });
-        reserve(std, { "flags 0b000" });
+        reserve(value, { "MSM7 valid", "no MSM7" }, 4);
         break;
       case MavlinkReceiver::Pps:
-        reserve(value, { "pulse present", "no pulse" });
-        reserve(std, { "flags 0b000" });
+        reserve(value, { "pulse ok", "no pulse" }, 4);
         break;
       default:
         // Plain numbers, printed 'f', 3. Right-aligned so the decimal
         // points line up down the column and a sign appearing does not
         // nudge the digits after it.
-        reserve(value, { "-00000.000" });
+        reserve(value, { "-000.000" }, 4);
         value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         // Only the AHRS rows keep a history to take a std of (see
         // MavlinkReceiver::pushHistorySample); elsewhere the label stays
         // empty and reserving room for it would just be padding.
         if (hasStdHistory(static_cast<MavlinkReceiver::Group>(i)))
         {
-          reserve(std, { "std 000.000" });
+          reserve(std, { "std 0.000" }, 14);
         }
         break;
     }
@@ -484,6 +588,12 @@ void StatusPanel::refresh()
     {
       _groupStdLabels[i]->setText(
           QString("flags 0b%1").arg(_receiver->eventSequenceFlags(), 3, 2, QLatin1Char('0')));
+      _groupStdLabels[i]->show();
+    }
+    else if (group == MavlinkReceiver::GpsRtcm || group == MavlinkReceiver::Pps)
+    {
+      _groupStdLabels[i]->clear();
+      _groupStdLabels[i]->hide();
     }
     else
     {

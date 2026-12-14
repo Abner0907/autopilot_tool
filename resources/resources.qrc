@@ -2,5 +2,23 @@
   <qresource prefix="/">
     <file>parameters.xml</file>
     <file>icon_auto.ico</file>
+    <file>icon_auto.png</file>
+    <file>icons/check.png</file>
+    <file>icons/chevron_down.png</file>
+    <file>icons/chevron_up.png</file>
+    <file>icons/chevron_left.png</file>
+    <file>icons/chevron_right.png</file>
+    <file>icons/nav_console.png</file>
+    <file>icons/nav_console_active.png</file>
+    <file>icons/nav_mavlink.png</file>
+    <file>icons/nav_mavlink_active.png</file>
+    <file>icons/nav_params.png</file>
+    <file>icons/nav_params_active.png</file>
+    <file>icons/nav_logs.png</file>
+    <file>icons/nav_logs_active.png</file>
+    <file>icons/nav_ulog.png</file>
+    <file>icons/nav_ulog_active.png</file>
+    <file>icons/nav_firmware.png</file>
+    <file>icons/nav_firmware_active.png</file>
   </qresource>
 </RCC>

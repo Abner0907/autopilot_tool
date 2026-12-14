@@ -181,6 +181,8 @@ set(ATHENA_SOURCES
     app/src/firmware_upgrade_window.h
     app/src/screen_scaling.cpp
     app/src/screen_scaling.h
+    app/src/app_theme.cpp
+    app/src/app_theme.h
     app/src/msvc_stdext_compat.h
     app/src/athena_version.h.in
     app/src/mavftp_uploader.cpp

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QElapsedTimer>
+#include <QList>
 #include <QMainWindow>
 #include <memory>
 
@@ -24,6 +25,7 @@
 #include "vehicle_ui_window.h"
 
 class QCheckBox;
+class QFrame;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -60,7 +62,13 @@ private:
   // the forwarder, so a mirror carries the whole conversation. Called for
   // each new link, since the link object is what changes.
   void connectForwarding(MavlinkLink* link);
+  QWidget* buildSidebar(QWidget* parent);
+  QWidget* buildTopHeader(QWidget* parent);
+  QWidget* buildTopVehicleBar(QWidget* parent, bool stackVertically);
   QWidget* buildForwardingRow(QWidget* parent);
+  void setSidebarCollapsed(bool collapsed);
+  void updateConnectionChrome(bool connected, const QString& statusText, const QString& colorHint = QString());
+  void updateSidebarPreflightCard();
 
   std::unique_ptr<MavlinkLink> _link;
   MavlinkReceiver* _receiver;
@@ -72,15 +80,32 @@ private:
   QLabel* _uuidVersionLabel;  // AUTOPILOT_VERSION os_custom_version + uid2, as text
   QLabel* _vehicleModeLabel;  // "Vehicle" or "Simulation", from SYS_HITL
   QLabel* _linkStatusLabel;   // reflects SerialLink's auto-reconnect state
+  QLabel* _headerConnPill = nullptr;
   // Exactly one of these is enabled at a time: Connect while there is no
   // link, Disconnect while there is one. See setLink() and
   // onLinkErrorOccurred().
   QPushButton* _connectButton;
   QPushButton* _disconnectButton;
 
+  // Persistent Figma BenchSidebar controls.
+  QFrame* _sidebarFrame = nullptr;
+  QWidget* _sidebarBrandText = nullptr;
+  QLabel* _sidebarGroupLabel = nullptr;
+  QPushButton* _sidebarToggleBtn = nullptr;
+  QFrame* _sidebarStatusCard = nullptr;
+  QLabel* _sidebarStatusTitle = nullptr;
+  QLabel* _sidebarStatusDetail = nullptr;
+  QLabel* _sidebarVersionLabel = nullptr;
+  QList<QPushButton*> _sidebarNavButtons;
+  QList<QString> _sidebarNavLabels;
+  bool _sidebarCollapsed = false;
+  bool _linkConnected = false;
+  int _criticalPreflightCount = 0;
+
   // Outbound UDP mirror of the link's traffic - see mavlink_forwarder.h.
   MavlinkForwarder* _forwarder = nullptr;
   QCheckBox* _forwardEnableCheck = nullptr;
+  QLabel* _forwardBadge = nullptr;
   QLineEdit* _forwardAddressEdit = nullptr;
   QSpinBox* _forwardPortSpin = nullptr;
   QLabel* _forwardStatusLabel = nullptr;

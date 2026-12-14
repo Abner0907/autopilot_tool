@@ -3,6 +3,8 @@
 #include "param_metadata.h"
 #include "vehicle_param_metadata.h"
 
+#include <QFont>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 #include <QLabel>
@@ -13,6 +15,8 @@
 ParamPanel::ParamPanel(MavlinkReceiver* receiver, VehicleParamMetadata* metadata, QWidget* parent)
   : QWidget(parent), _receiver(receiver), _metadata(metadata), _mainLayout(new QVBoxLayout(this))
 {
+  _mainLayout->setContentsMargins(0, 0, 0, 0);
+  _mainLayout->setSpacing(8);
   // COM_STEAL_MODE, PX4 enum:
   //  @value 0 Disabled
   //  @value 1 Turnoff Led
@@ -55,34 +59,51 @@ void ParamPanel::addParamRow(const QString& name, quint8 defaultType, const QVec
   row.defaultType = defaultType;
   row.lastType = defaultType;
 
-  auto* rowWidget = new QWidget(this);
+  auto* rowWidget = new QFrame(this);
+  rowWidget->setObjectName("subCard");
   auto* rowLayout = new QHBoxLayout(rowWidget);
-  rowLayout->setContentsMargins(0, 0, 0, 0);
+  rowLayout->setContentsMargins(12, 7, 12, 7);
+  rowLayout->setSpacing(8);
+
+  QFont mono("monospace");
+  mono.setStyleHint(QFont::TypeWriter);
+  mono.setPixelSize(11);
 
   auto* nameLabel = new QLabel(name, rowWidget);
+  nameLabel->setFont(mono);
+  nameLabel->setStyleSheet("font-size: 11px; font-weight: 700;");
+  nameLabel->setMinimumWidth(115);
   rowLayout->addWidget(nameLabel);
   row.nameLabel = nameLabel;
 
   auto* combo = new QComboBox(rowWidget);
   combo->setEditable(true);
   combo->setInsertPolicy(QComboBox::NoInsert);
+  combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  combo->setMinimumContentsLength(14);
   for (const auto& entry : enumValues)
   {
     combo->addItem(QString("%1: %2").arg(entry.value).arg(entry.label), entry.value);
   }
-  rowLayout->addWidget(combo);
+  rowLayout->addWidget(combo, /*stretch=*/1);
   row.combo = combo;
   row.builtInValues = enumValues;
 
   auto* refreshButton = new QPushButton("Refresh", rowWidget);
+  refreshButton->setCursor(Qt::PointingHandCursor);
   connect(refreshButton, &QPushButton::clicked, this, [this, name]() { requestParam(name); });
   rowLayout->addWidget(refreshButton);
 
   auto* setButton = new QPushButton("Set", rowWidget);
+  setButton->setObjectName("softPrimary");
+  setButton->setCursor(Qt::PointingHandCursor);
   connect(setButton, &QPushButton::clicked, this, [this, name]() { setParamFromUi(name); });
   rowLayout->addWidget(setButton);
 
-  auto* statusLabel = new QLabel("Waiting for vehicle...", rowWidget);
+  auto* statusLabel = new QLabel("Waiting...", rowWidget);
+  statusLabel->setObjectName("paramPill");
+  statusLabel->setFont(mono);
+  statusLabel->setMaximumWidth(160);
   rowLayout->addWidget(statusLabel);
   row.statusLabel = statusLabel;
 
