@@ -3,6 +3,7 @@
 #include <QBuffer>
 #include <QDateTime>
 #include <QFile>
+#include <QRegularExpression>
 
 #include <algorithm>
 
@@ -136,6 +137,9 @@ QByteArray buildZip(const QVector<ZipEntry>& entries)
 QString escape(const QString& text)
 {
   QString out = text;
+  // Recorder text may contain terminal controls forbidden in XML 1.0.
+  static const QRegularExpression invalidXml(R"([\x00-\x08\x0B\x0C\x0E-\x1F\x{FFFE}\x{FFFF}])");
+  out.remove(invalidXml);
   out.replace('&', "&amp;");
   out.replace('<', "&lt;");
   out.replace('>', "&gt;");

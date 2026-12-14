@@ -10,10 +10,6 @@ namespace loganalysis
 {
 // The report as an HTML document. Charts are referenced as "chart:" URLs,
 // which only resolve inside a QTextDocument prepared by fillDocument().
-// `chapterPages` fills the contents table's page column; pass an empty
-// list (the screen view) to leave it out, or one entry per chapter in
-// chapter order. The PDF writer measures them and comes back for a second
-// pass - see writeReportPdf().
 // Figure widths in layout pixels. The defaults suit the on-screen
 // preview; the PDF export passes what its (wider, landscape) page can
 // hold. The headline chart is the taller of the two shapes - 3:2 against
@@ -25,7 +21,7 @@ struct ChartWidths
   int headline = 620;
 };
 
-QString reportToHtml(const Report& report, const QVector<int>& chapterPages = {}, ChartWidths widths = {});
+QString reportToHtml(const Report& report, ChartWidths widths = {});
 
 // Fills `document` with the report and the rendered charts. The same call
 // backs the Analysis tab and the PDF, so what you read on screen is
@@ -38,6 +34,6 @@ bool writeReportPdf(const Report& report, const QString& path, QString* error);
 
 // Same report as an editable Word document (.docx), with the charts
 // embedded, so a reviewer can amend the wording and add their own
-// conclusions - sections 51 and 52 exist precisely for that.
+// conclusions.
 bool writeReportDocx(const Report& report, const QString& path, QString* error);
 }  // namespace loganalysis

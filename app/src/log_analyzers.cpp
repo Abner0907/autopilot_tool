@@ -1,6 +1,7 @@
 #include "log_analyzers.h"
 
 #include <QSet>
+#include <QRegularExpression>
 
 #include <algorithm>
 #include <cmath>
@@ -36,14 +37,11 @@ void addText(Section& section, const QString& name, const QString& value, const 
   section.metrics.append(metric);
 }
 
-// A verbatim block, trimmed of trailing blank lines. Very long ones are
-// cut with a line saying so: a 60-line console dump belongs in the
-// report, a runaway one would bury it.
 void addTextBlock(Section& section, const QString& title, const QString& text, const QString& note)
 {
-  constexpr int kMaxLines = 400;
-
   QString body = text;
+  static const QRegularExpression terminalSequence(R"(\x1B\[[0-?]*[ -/]*[@-~])");
+  body.remove(terminalSequence);
   body.replace("\r\n", "\n");
   body.replace('\r', '\n');
   while (body.endsWith('\n'))
@@ -55,17 +53,9 @@ void addTextBlock(Section& section, const QString& title, const QString& text, c
     return;
   }
 
-  QStringList lines = body.split('\n');
-  if (lines.size() > kMaxLines)
-  {
-    const int dropped = lines.size() - kMaxLines;
-    lines = lines.mid(0, kMaxLines);
-    lines.append(QString("... %1 more line%2 in the log").arg(dropped).arg(dropped == 1 ? "" : "s"));
-  }
-
   TextBlock block;
   block.title = title;
-  block.text = lines.join('\n');
+  block.text = body;
   block.note = note;
   section.texts.append(block);
 }
@@ -139,7 +129,7 @@ Severity gradeBelow(double value, double warn, double critical)
 
 // Root-mean-square of (actual - setpoint), sampled on the actual signal's
 // timestamps with the setpoint held between its own samples.
-bool trackingError(const Signal& actual, const Signal& setpoint, double from, double to, bool wrapAngle,
+bool trackingError(const Signal& actual, const Signal& setpoint, const Context& ctx, bool wrapAngle,
                     double* rmse, double* peak)
 {
   if (!actual.valid() || !setpoint.valid())
@@ -154,7 +144,7 @@ bool trackingError(const Signal& actual, const Signal& setpoint, double from, do
   for (size_t i = 0; i < actual.v.size(); ++i)
   {
     const double time = actual.t[i];
-    if (to > from && (time < from || time > to))
+    if (!ctx.includeTime(time))
     {
       continue;
     }
@@ -162,6 +152,8 @@ bool trackingError(const Signal& actual, const Signal& setpoint, double from, do
     {
       ++j;
     }
+    if (time < setpoint.t[j] || !std::isfinite(actual.v[i]) || !std::isfinite(setpoint.v[j]) ||
+        ctx.flightIndex(time) != ctx.flightIndex(setpoint.t[j])) continue;
     double error = actual.v[i] - setpoint.v[j];
     if (wrapAngle)
     {
@@ -201,7 +193,7 @@ QVector<Signal> motorOutputs(const Context& ctx)
     }
     const Stats stats = statsOf(out.v);
     // A channel pinned at one value is unused (or a fixed-position servo).
-    if (stats.max - stats.min < 20.0)
+    if (!stats.valid() || stats.max - stats.min < 20.0)
     {
       continue;
     }
@@ -499,8 +491,10 @@ struct TrackingStats
   bool valid = false;
   double rmse = 0.0;
   double peak = 0.0;
+  double peakTime = 0.0;
+  size_t paired = 0;
   double lagSec = 0.0;              // best cross-correlation lag
-  double oscillationHz = 0.0;       // dominant frequency of the error
+  double oscillationHz = 0.0;       // zero-crossing estimate
   double oscillationAmplitude = 0.0;  // RMS of the detrended error
   double overshootPercent = 0.0;    // median overshoot on setpoint steps
   int steps = 0;                    // setpoint steps the overshoot came from
@@ -511,7 +505,7 @@ struct TrackingStats
 // driving, and once those samples are dropped the last real command must
 // not be compared against a response it never asked for. 0 = hold
 // indefinitely, which is right for a setpoint logged continuously.
-TrackingStats analyseTracking(const Signal& actual, const Signal& setpoint, double from, double to, bool wrapAngle,
+TrackingStats analyseTracking(const Signal& actual, const Signal& setpoint, const Context& ctx, bool wrapAngle,
                               double stepThreshold, double maxHoldSec = 0.0)
 {
   TrackingStats stats;
@@ -529,7 +523,7 @@ TrackingStats analyseTracking(const Signal& actual, const Signal& setpoint, doub
   for (size_t i = 0; i < actual.v.size(); ++i)
   {
     const double t = actual.t[i];
-    if (to > from && (t < from || t > to))
+    if (!ctx.includeTime(t))
     {
       continue;
     }
@@ -537,6 +531,8 @@ TrackingStats analyseTracking(const Signal& actual, const Signal& setpoint, doub
     {
       ++j;
     }
+    if (t < setpoint.t[j] || !std::isfinite(actual.v[i]) || !std::isfinite(setpoint.v[j]) ||
+        ctx.flightIndex(t) != ctx.flightIndex(setpoint.t[j])) continue;
     if (maxHoldSec > 0.0 && (t - setpoint.t[j]) > maxHoldSec)
     {
       continue;
@@ -563,27 +559,32 @@ TrackingStats analyseTracking(const Signal& actual, const Signal& setpoint, doub
     error[i] = e;
     sumSquares += e * e;
     sum += e;
+    if (i == 0 || std::abs(e) > stats.peak) stats.peakTime = time[i];
     stats.peak = std::max(stats.peak, std::abs(e));
   }
+  stats.paired = time.size();
   stats.rmse = std::sqrt(sumSquares / static_cast<double>(error.size()));
 
   // Oscillation: how often the error crosses its own mean, and how big it
   // is when it does. A loop that rings crosses often with real amplitude;
   // one that is merely noisy crosses often with none.
   const double mean = sum / static_cast<double>(error.size());
+  std::vector<int> flights;
+  for (double t : time) flights.push_back(ctx.flightIndex(t));
+  double span = 0.0;
   size_t crossings = 0;
   double detrendedSquares = 0.0;
   for (size_t i = 1; i < error.size(); ++i)
   {
     const double a = error[i - 1] - mean;
     const double b = error[i] - mean;
-    if ((a < 0.0) != (b < 0.0))
+    if (flights[i] == flights[i - 1]) span += time[i] - time[i - 1];
+    if (flights[i] == flights[i - 1] && (a < 0.0) != (b < 0.0))
     {
       ++crossings;
     }
     detrendedSquares += b * b;
   }
-  const double span = time.back() - time.front();
   if (span > 0.0)
   {
     stats.oscillationHz = static_cast<double>(crossings) / (2.0 * span);
@@ -610,6 +611,7 @@ TrackingStats analyseTracking(const Signal& actual, const Signal& setpoint, doub
       double energyB = 0.0;
       for (size_t i = static_cast<size_t>(lag); i < value.size(); ++i)
       {
+        if (flights[i] != flights[i - lag]) continue;
         const double a = value[i];
         const double b = target[i - static_cast<size_t>(lag)];
         covariance += a * b;
@@ -640,7 +642,7 @@ TrackingStats analyseTracking(const Signal& actual, const Signal& setpoint, doub
     for (size_t i = 1; i < target.size(); ++i)
     {
       const double step = target[i] - target[i - 1];
-      if (std::abs(step) < stepThreshold)
+      if (flights[i] != flights[i - 1] || std::abs(step) < stepThreshold)
       {
         continue;
       }
@@ -650,7 +652,7 @@ TrackingStats analyseTracking(const Signal& actual, const Signal& setpoint, doub
       size_t k = i;
       for (; k < target.size() && time[k] - time[i] < kSettleSeconds; ++k)
       {
-        if (std::abs(target[k] - target[i]) > 0.2 * std::abs(step))
+        if (flights[k] != flights[i] || std::abs(target[k] - target[i]) > 0.2 * std::abs(step))
         {
           held = false;  // the command moved on; this is not a step response
           break;
@@ -872,7 +874,47 @@ void analyzeLogIntegrity(Context& ctx, Section& section)
                                         { "ATT", "/Roll", 1.0 },
                                         { "vehicle_attitude", "/q_euler/roll_deg", 1.0 } });
   noteSource(section, reference);
-  if (!reference.valid())
+  AnalysisTable audit{
+    "Sampling and validity by signal",
+    { "Signal", "Samples", "Finite", "First (s)", "Last (s)", "Median Hz", "Max gap (s)", "Equal / back" },
+    { 32, 10, 9, 9, 9, 10, 12, 9 }, {},
+    "Finite is the share of numeric samples. An inactive setpoint may be undefined by design. "
+    "Timing statistics use positive intervals. The last column counts duplicate or backward timestamps. "
+    "A gap in a recorded stream does not by itself identify packet loss."
+  };
+  const auto inspect = [&audit](const Signal& sample) {
+    if (!sample.valid()) return;
+    std::vector<double> dt;
+    int repeated = 0;
+    int backwards = 0;
+    double gap = 0;
+    for (size_t i = 1; i < sample.size(); ++i)
+    {
+      const double delta = sample.t[i] - sample.t[i - 1];
+      if (delta > 0) dt.push_back(delta);
+      else if (delta == 0) ++repeated;
+      else ++backwards;
+      gap = std::max(gap, delta);
+    }
+    const double median = percentile(dt, 0.5);
+    audit.rows.append(QStringList{ sample.source, QString::number(sample.size()),
+        QString::number(100.0 * statsOf(sample.v).count / sample.size(), 'f', 1) + "%",
+        QString::number(sample.t.front(), 'f', 2), QString::number(sample.t.back(), 'f', 2),
+        median > 0 ? QString::number(1.0 / median, 'f', 1) : "N/A",
+        dt.empty() ? "N/A" : QString::number(gap, 'f', 3), QString("%1 / %2").arg(repeated).arg(backwards) });
+  };
+  inspect(reference);
+  inspect(ctx.signal({ { "vehicle_status", "/nav_state" }, { "MODE", "/Mode" } }));
+  inspect(ctx.signal({ { "vehicle_land_detected", "/landed" } }));
+  inspect(ctx.signal({ { "vehicle_attitude", "/q_euler/pitch_deg" }, { "ATT", "/Pitch" } }));
+  inspect(ctx.signal({ { "vehicle_local_position", "/z" }, { "CTUN", "/Alt" } }));
+  inspect(ctx.signal({ { "vehicle_local_position_setpoint", "/z" }, { "CTUN", "/DAlt" } }));
+  inspect(ctx.signal({ { "vehicle_gps_position", "/fix_type" }, { "GPS[0]", "/Status" } }));
+  inspect(ctx.signal({ { "input_rc", "/values.00" }, { "RCIN", "/C1" } }));
+  inspect(ctx.signal({ { "cpuload", "/load" }, { "PM", "/Load" } }));
+  inspect(ctx.signal({ { "battery_status", "/voltage_v" }, { "BAT[0]", "/Volt" } }));
+  if (!audit.rows.isEmpty()) section.tables.append(audit);
+  if (reference.size() < 2)
   {
     section.summary = "No steadily-logged topic to check continuity against.";
     return;
@@ -913,30 +955,66 @@ void analyzeLogIntegrity(Context& ctx, Section& section)
   addMatrix(section, "Log integrity", "sample timestamps", "longest gap vs nominal interval", "threshold 0.5 / 2.0 s",
             "SD card, Logger", "Logging gap", outcome);
 
-  // The autopilot's own running commentary, as the viewer's Message Logs
-  // tab shows it. Capped, because a chatty log can carry thousands and
-  // the point here is to have them in the report, not to reprint the file.
-  constexpr int kMaxMessages = 200;
-  const std::vector<LogSource::MessageLog>& messages = ctx.log().logs();
-  addMetric(section, "Text messages", static_cast<double>(messages.size()), 0);
-  int shown = 0;
-  for (const LogSource::MessageLog& message : messages)
-  {
-    if (shown++ >= kMaxMessages)
-    {
-      addText(section, "...", QString("%1 further messages not listed").arg(messages.size() - kMaxMessages));
-      break;
-    }
-    addText(section, QString("%1 s").arg(ctx.toRelative(message.timestamp), 0, 'f', 3),
-            QString::fromStdString(message.message));
-  }
-
-  section.summary = QString("Longest interruption %1 s; %2 text messages.").arg(gap, 0, 'f', 2).arg(messages.size());
+  const auto& messages = ctx.log().logs();
+  addMetric(section, "Text messages", static_cast<double>(messages.size()), 0, "", "See Recorder messages");
+  section.summary = QString("Reference stream maximum gap %1 s. Text messages: %2.").arg(gap, 0, 'f', 2).arg(messages.size());
 }
 
 // ---------------------------------------------------------------------
 // 05-07  what the flight was
 // ---------------------------------------------------------------------
+
+namespace
+{
+QString number(double value, int precision = 2)
+{
+  return std::isfinite(value) ? QString::number(value, 'f', precision) : QString("N/A");
+}
+
+void flightComparison(const Context& ctx, Section& section)
+{
+  const Signal vx = ctx.signal({ { "vehicle_local_position", "/vx" }, { "XKF1[0]", "/VN" } });
+  const Signal vy = ctx.signal({ { "vehicle_local_position", "/vy" }, { "XKF1[0]", "/VE" } });
+  const Signal height = ctx.signal({ { "vehicle_local_position", "/z", -1 }, { "XKF1[0]", "/PD", -1 } });
+  const Signal voltage = ctx.signal({ { "battery_status", "/voltage_filtered_v" }, { "battery_status", "/voltage_v" },
+                                      { "BAT[0]", "/Volt" } });
+  const Signal cpu = ctx.signal({ { "cpuload", "/load", 100 }, { "PM", "/Load", 0.1 } });
+  for (const Signal* signal : { &vx, &vy, &height, &voltage, &cpu }) noteSource(section, *signal);
+
+  AnalysisTable table{
+    "Flight comparison",
+    { "Flight", "Start (s)", "End (s)", "Time (s)", "Peak Z (m)", "Speed (m/s)", "Min V", "CPU max", "End state" },
+    { 8, 10, 10, 10, 12, 13, 9, 11, 17 }, {},
+    "Peak Z is height above the local origin. Speed is peak horizontal speed. Voltage uses the first pack. "
+    "N/A indicates no valid observation in that interval. An open interval stops at its last airborne sample."
+  };
+  struct Peaks { double z = NAN, speed = NAN, volts = NAN, load = NAN; };
+  QVector<Peaks> peaks(ctx.flights().size());
+  const auto visit = [&](const Signal& signal, auto update) {
+    for (size_t i = 0; i < signal.size(); ++i)
+    {
+      const int index = ctx.flightIndex(signal.t[i]);
+      if (index >= 0 && std::isfinite(signal.v[i])) update(peaks[index], i, signal.v[i]);
+    }
+  };
+  visit(height, [](Peaks& p, size_t, double v) { p.z = std::fmax(p.z, v); });
+  visit(cpu, [](Peaks& p, size_t, double v) { p.load = std::fmax(p.load, v); });
+  visit(voltage, [](Peaks& p, size_t, double v) { if (v > 0) p.volts = std::fmin(p.volts, v); });
+  visit(vx, [&](Peaks& p, size_t i, double v) {
+    if (i < vy.size() && vx.t[i] == vy.t[i] && std::isfinite(vy.v[i]))
+      p.speed = std::fmax(p.speed, std::hypot(v, vy.v[i]));
+  });
+  for (int i = 0; i < peaks.size(); ++i)
+  {
+    const auto& f = ctx.flights()[i];
+    const auto& p = peaks[i];
+    table.rows.append(QStringList{ QString::number(i + 1), number(f.start), number(f.end), number(f.end - f.start),
+        number(p.z), number(p.speed), number(p.volts), std::isfinite(p.load) ? number(p.load, 1) + "%" : "N/A",
+        f.landingObserved ? "Landed" : "Unconfirmed" });
+  }
+  section.tables.append(table);
+}
+}  // namespace
 
 void analyzeFlightPhase(Context& ctx, Section& section)
 {
@@ -966,52 +1044,42 @@ void analyzeFlightPhase(Context& ctx, Section& section)
     return;
   }
 
-  double start = -1.0;
-  double end = -1.0;
-  if (landedFlag)
+  double threshold = 0.5;
+  if (!landedFlag)
   {
-    for (size_t i = 0; i < source.v.size(); ++i)
-    {
-      if (source.v[i] < 0.5)  // not landed
-      {
-        if (start < 0.0)
-        {
-          start = source.t[i];
-        }
-        end = source.t[i];
-      }
-    }
-  }
-  else
-  {
-    // Idle is the low end of the output range; anything well above it for
-    // a sustained period is flight.
     const Stats stats = statsOf(source.v);
-    const double threshold = stats.min + std::max(60.0, (stats.max - stats.min) * 0.25);
-    for (size_t i = 0; i < source.v.size(); ++i)
-    {
-      if (source.v[i] > threshold)
-      {
-        if (start < 0.0)
-        {
-          start = source.t[i];
-        }
-        end = source.t[i];
-      }
-    }
-    addMetric(section, "Flight threshold", threshold, 0, "us", "on " + source.source);
+    threshold = stats.min + std::max(60.0, (stats.max - stats.min) * 0.25);
+    addMetric(section, "Estimated flight threshold", threshold, 0, "us", source.source);
   }
 
-  if (start < 0.0 || end <= start)
+  // A detector transition closes the preceding interval. Motor output alone
+  // is a weaker proxy, so keep one activity envelope for that fallback.
+  double start = -1.0;
+  double last = -1.0;
+  for (size_t i = 0; i < source.size(); ++i)
   {
-    section.severity = Severity::Info;
-    section.summary = "The vehicle does not appear to have left the ground in this log.";
-    return;
+    const double t = source.t[i];
+    if (!std::isfinite(source.v[i]) || t < last || t > ctx.duration()) continue;
+    if (landedFlag ? source.v[i] < threshold : source.v[i] > threshold)
+    {
+      if (start < 0) start = std::max(0.0, t);
+      last = t;
+    }
+    else if (landedFlag && start >= 0)
+    {
+      ctx.addFlight(start, t, true);
+      start = -1.0;
+    }
   }
+  if (start >= 0) ctx.addFlight(start, last, false);
 
-  ctx.setFlightWindow(start, end);
-  addTimeline(section, start, false, "Takeoff", "first sample airborne");
-  addTimeline(section, end, false, "Landing", "last sample airborne");
+  for (int i = 0; i < ctx.flights().size(); ++i)
+  {
+    const auto& f = ctx.flights()[i];
+    const QString label = QString("Flight %1").arg(i + 1);
+    addTimeline(section, f.start, false, "Airborne", label + " / " + source.source);
+    addTimeline(section, f.end, false, f.landingObserved ? "Landing" : "Last airborne sample", label);
+  }
 
   // Arm and disarm bracket the flight and are what a timeline starts from.
   const Signal arming = ctx.signal({ { "vehicle_status", "/arming_state", 1.0 }, { "ARM", "/ArmState", 1.0 } });
@@ -1021,7 +1089,7 @@ void analyzeFlightPhase(Context& ctx, Section& section)
     bool wasArmed = false;
     for (size_t i = 0; i < arming.v.size(); ++i)
     {
-      const bool armed = arming.v[i] >= armedValue;
+      const bool armed = arming.v[i] == armedValue;
       if (armed != wasArmed)
       {
         addTimeline(section, arming.t[i], false, armed ? "Armed" : "Disarmed", arming.source);
@@ -1030,15 +1098,187 @@ void analyzeFlightPhase(Context& ctx, Section& section)
     }
   }
 
-  addMetric(section, "Takeoff", start, 1, "s", "seconds into the log");
-  addMetric(section, "Landing", end, 1, "s");
-  addMetric(section, "Airborne", end - start, 1, "s");
-  addMetric(section, "Ground time", ctx.duration() - (end - start), 1, "s");
   section.severity = Severity::Info;
-  section.summary = QString("Airborne %1 s, from %2 s to %3 s.")
-                        .arg(end - start, 0, 'f', 1)
-                        .arg(start, 0, 'f', 1)
-                        .arg(end, 0, 'f', 1);
+  if (!ctx.hasFlightWindow())
+  {
+    section.summary = "No airborne interval identified. Statistics use the full log.";
+    return;
+  }
+  flightComparison(ctx, section);
+  addMetric(section, "Airborne", ctx.airborneSeconds(), 2, "s");
+  addMetric(section, "Outside flight intervals", ctx.duration() - ctx.airborneSeconds(), 2, "s");
+  section.summary = QString("%1 airborne intervals totaling %2 s (%3).")
+                        .arg(ctx.flights().size()).arg(ctx.airborneSeconds(), 0, 'f', 2)
+                        .arg(landedFlag ? "land detector" : "estimated from output activity");
+}
+
+void analyzeReturn(Context& ctx, Section& section)
+{
+  const Signal mode = ctx.signal({ { "vehicle_status", "/nav_state" }, { "MODE", "/Mode" } });
+  noteSource(section, mode);
+  if (!mode.valid() || !ctx.hasFlightWindow())
+  {
+    section.summary = "Airborne RTL requires both mode and flight interval data.";
+    return;
+  }
+
+  const Signal lat = ctx.signal({ { "vehicle_global_position", "/lat" } });
+  const Signal lon = ctx.signal({ { "vehicle_global_position", "/lon" } });
+  const Signal homeLat = ctx.signal({ { "home_position", "/lat" } });
+  const Signal homeLon = ctx.signal({ { "home_position", "/lon" } });
+  const Signal valid = ctx.signal({ { "home_position", "/valid_hpos" } });
+  for (const Signal* signal : { &lat, &lon, &homeLat, &homeLon, &valid }) noteSource(section, *signal);
+  const bool ordered = std::is_sorted(lat.t.begin(), lat.t.end()) && std::is_sorted(homeLat.t.begin(), homeLat.t.end());
+  const auto distance = [&](double time) -> double {
+    if (!ordered) return NAN;
+    // Never borrow a future home fix or carry a stale vehicle estimate.
+    const auto pos = std::upper_bound(lat.t.begin(), lat.t.end(), time);
+    const auto home = std::upper_bound(homeLat.t.begin(), homeLat.t.end(), time);
+    if (pos == lat.t.begin() || home == homeLat.t.begin()) return NAN;
+    const size_t i = pos - lat.t.begin() - 1;
+    const size_t h = home - homeLat.t.begin() - 1;
+    if (i >= lon.size() || h >= homeLon.size() || h >= valid.size() || valid.v[h] != 1 ||
+        time - lat.t[i] > 1.0 || lat.t[i] != lon.t[i] || homeLat.t[h] != homeLon.t[h] ||
+        homeLat.t[h] != valid.t[h]) return NAN;
+    const auto usable = [](double a, double b) {
+      return std::abs(a) <= 90 && std::abs(b) <= 180 && (a != 0 || b != 0);
+    };
+    if (!usable(lat.v[i], lon.v[i]) || !usable(homeLat.v[h], homeLon.v[h])) return NAN;
+    const double north = lat.v[i] - homeLat.v[h];
+    const double east = std::remainder(lon.v[i] - homeLon.v[h], 360.0) *
+                        std::cos((lat.v[i] + homeLat.v[h]) * PI / 360.0);
+    return 6371000.0 * PI / 180.0 * std::hypot(north, east);
+  };
+  AnalysisTable table{
+    "RTL interval review",
+    { "RTL", "Flight", "Start (s)", "End (s)", "Time (s)", "Home in (m)", "Home out (m)", "Exit observation" },
+    { 6, 8, 11, 11, 10, 13, 14, 27 }, {},
+    "Distances use the latest valid horizontal home state and vehicle position at each boundary (position age up to 1 s). "
+    "Home may change. A mode transition alone does not establish the trigger, target or landing accuracy."
+  };
+  AnalysisTable approaches{
+    "Home approach by RTL interval",
+    { "RTL", "Start (m)", "Closest (m)", "At +s", "To 5 m (s)", "To 2 m (s)", "Exit (m)", "Observation" },
+    { 6, 11, 13, 9, 12, 12, 10, 27 }, {},
+    "Distances use horizontal position fixes during RTL. Times are seconds from entry to the first recorded fix "
+    "inside each radius. The 5 m and 2 m radii are descriptive only. N/A means no qualifying fix. "
+    "A change to the recorded home reference prevents a direct comparison."
+  };
+  int outside = 0, reached = 0, inside = 0, uncertain = 0;
+  QStringList missed;
+  constexpr double nearRadius = 5.0;
+  constexpr double innerRadius = 2.0;
+  int segments = 0;
+  int landings = 0;
+  double duration = 0;
+  // Count only the overlap with each airborne interval. A mode switch
+  // describes what followed RTL, without attributing a reason for it.
+  for (size_t i = 0; i < mode.size(); )
+  {
+    size_t j = i + 1;
+    while (j < mode.size() && mode.v[j] == mode.v[i]) ++j;
+    if (std::isfinite(mode.v[i]) && flightModeName(int(mode.v[i]), ctx.isDataflash()) == "RTL")
+    {
+      const double until = j < mode.size() ? mode.t[j] : mode.t.back();
+      for (int k = 0; k < ctx.flights().size(); ++k)
+      {
+        const auto& f = ctx.flights()[k];
+        const double begin = std::max(mode.t[i], f.start);
+        const double end = std::min(until, f.end);
+        if (end <= begin) continue;
+        duration += end - begin;
+        QString exit = "last observation";
+        if (end == f.end && f.landingObserved)
+        {
+          exit = "landing in RTL";
+          ++landings;
+        }
+        else if (end < f.end && j < mode.size() && std::isfinite(mode.v[j]))
+        {
+          exit = "next mode: " + flightModeName(int(mode.v[j]), ctx.isDataflash());
+        }
+        const double entry = distance(begin);
+        const double departure = distance(end);
+        table.rows.append(QStringList{ QString::number(++segments), QString::number(k + 1), number(begin),
+                                       number(end), number(end - begin), number(entry, 1), number(departure, 1), exit });
+        if (!ordered || !lat.valid() || !homeLat.valid()) continue;
+        const auto home = std::upper_bound(homeLat.t.begin(), homeLat.t.end(), begin);
+        bool changed = false;
+        for (auto it = home; it != homeLat.t.end() && *it <= end; ++it)
+        {
+          const size_t h = it - homeLat.t.begin();
+          if (h == 0 || h >= homeLon.size() || h >= valid.size() || valid.v[h] != 1 ||
+              homeLat.v[h] != homeLat.v[h - 1] || homeLon.v[h] != homeLon.v[h - 1]) changed = true;
+        }
+        double closest = NAN, closestTime = NAN, nearTime = NAN, innerTime = NAN;
+        double last = begin, maxGap = 0;
+        int fixes = 0;
+        for (auto it = std::lower_bound(lat.t.begin(), lat.t.end(), begin); it != lat.t.end() && *it < end; ++it)
+        {
+          const double r = distance(*it);
+          if (!std::isfinite(r)) continue;
+          ++fixes;
+          maxGap = std::max(maxGap, *it - last);
+          last = *it;
+          if (!std::isfinite(closest) || r < closest)
+          {
+            closest = r;
+            closestTime = *it - begin;
+          }
+          if (!std::isfinite(nearTime) && r <= nearRadius) nearTime = *it - begin;
+          if (!std::isfinite(innerTime) && r <= innerRadius) innerTime = *it - begin;
+        }
+        maxGap = std::max(maxGap, end - last);
+        QString state;
+        if (changed || !std::isfinite(entry) || fixes < 2 || maxGap > 1.0)
+        {
+          ++uncertain;
+          state = changed ? "Home changed" : "Limited coverage";
+          closest = closestTime = nearTime = innerTime = NAN;
+        }
+        else if (entry <= nearRadius)
+        {
+          ++inside;
+          state = "Started within 5 m";
+        }
+        else
+        {
+          ++outside;
+          if (std::isfinite(nearTime))
+          {
+            ++reached;
+            state = "Entered 5 m";
+          }
+          else
+          {
+            missed << QString::number(segments);
+            state = "No fix within 5 m";
+          }
+        }
+        approaches.rows.append(QStringList{ QString::number(segments), number(entry, 1), number(closest, 1),
+          number(closestTime), number(nearTime), number(innerTime), number(departure, 1), state });
+      }
+    }
+    i = j;
+  }
+  section.severity = Severity::Info;
+  section.summary = QString("%1 airborne RTL segments, %2 s total, landings observed in RTL: %3.")
+                        .arg(segments).arg(duration, 0, 'f', 2).arg(landings);
+  if (!approaches.rows.isEmpty())
+  {
+    section.summary += QString(" Of %1 approaches starting beyond 5 m, %2 entered that radius. "
+                               "%3 started inside. %4 had insufficient coverage or a changed reference.")
+                           .arg(outside).arg(reached).arg(inside).arg(uncertain);
+    if (!missed.isEmpty()) section.summary += " No fix within 5 m during RTL " + missed.join(", ") + ".";
+    approaches.note += " At least two fixes and a maximum 1 s gap are required.";
+    section.tables.append(table);
+    section.tables.append(approaches);
+  }
+  else if (segments)
+  {
+    section.tables.append(table);
+  }
+
 }
 
 void analyzeFlightMode(Context& ctx, Section& section)
@@ -1073,7 +1313,7 @@ void analyzeFlightMode(Context& ctx, Section& section)
   for (size_t i = 0; i < mode.v.size(); ++i)
   {
     const double value = mode.v[i];
-    if (value == previousValue)
+    if (!std::isfinite(value) || value == previousValue)
     {
       continue;
     }
@@ -1097,7 +1337,7 @@ void analyzeFlightMode(Context& ctx, Section& section)
             [](const QPair<QString, double>& a, const QPair<QString, double>& b) { return a.second > b.second; });
   for (const auto& entry : timeInMode)
   {
-    addMetric(section, entry.first, entry.second, 1, "s");
+    addMetric(section, entry.first, entry.second, 1, "s", "whole mode record");
   }
   addMetric(section, "Mode changes", changes, 0);
 
@@ -1111,7 +1351,16 @@ void analyzeMission(Context& ctx, Section& section)
   noteSource(section, commands);
   if (!commands.valid())
   {
-    section.summary = "No mission items logged.";
+    const Signal total = ctx.signal({ { "mission_result", "/seq_total" } });
+    noteSource(section, total);
+    if (total.valid())
+    {
+      section.severity = Severity::Info;
+      section.summary = QString("Maximum reported mission length: %1 items. See mission execution for progress.")
+                            .arg(statsOf(total.v).max);
+      return;
+    }
+    section.summary = "No mission item metadata available.";
     return;
   }
   addMetric(section, "Mission items logged", static_cast<double>(commands.v.size()), 0);
@@ -1269,7 +1518,7 @@ void analyzeVelocity(Context& ctx, Section& section)
   const size_t count = std::min(vn.v.size(), ve.v.size());
   for (size_t i = 0; i < count; ++i)
   {
-    maxGround = std::max(maxGround, std::hypot(vn.v[i], ve.v[i]));
+    if (ctx.includeTime(vn.t[i])) maxGround = std::max(maxGround, std::hypot(vn.v[i], ve.v[i]));
   }
   addMetric(section, "Maximum ground speed", maxGround, 1, "m/s");
   if (vd.valid())
@@ -1457,7 +1706,13 @@ Severity analyseVibrationSpectra(Context& ctx, Section& section)
     {
       continue;
     }
-    const Spectrum spectrum = computeSpectrum(raw, ctx.flightStart(), ctx.flightEnd());
+    // Keep an FFT within a continuous flight, never interpolate across landings.
+    FlightInterval longest{0, 0, false};
+    for (const auto& flight : ctx.flights())
+    {
+      if (flight.end - flight.start > longest.end - longest.start) longest = flight;
+    }
+    const Spectrum spectrum = computeSpectrum(raw, longest.start, longest.end);
     if (!spectrum.valid())
     {
       continue;
@@ -1656,33 +1911,34 @@ void analyzeCompass(Context& ctx, Section& section)
   {
     magnitude.push_back(std::sqrt(x.v[i] * x.v[i] + y.v[i] * y.v[i] + z.v[i] * z.v[i]));
   }
-  const Stats stats = statsOf(magnitude);
+  Signal field;
+  field.t.assign(x.t.begin(), x.t.begin() + count);
+  field.v = magnitude;
+  const Stats stats = statsOf(ctx.inFlight(field));
   addMetric(section, "Field magnitude (mean)", stats.mean, 0, "mGauss");
   addMetric(section, "Field magnitude (spread)", stats.max - stats.min, 0, "mGauss");
 
-  // The Earth's field is constant; anything the magnitude does is the
-  // vehicle's own doing - usually current through nearby wiring.
-  {
-    Signal magnitudeSignal;
-    magnitudeSignal.t.assign(x.t.begin(), x.t.begin() + static_cast<std::ptrdiff_t>(count));
-    magnitudeSignal.v = magnitude;
-    addChart(section, "Magnetic field magnitude", "mGauss", { seriesFrom("|B|", magnitudeSignal) });
-  }
+  // Keep the full record for visual comparison with the airborne statistics.
+  addChart(section, "Magnetic field magnitude", "mGauss", { seriesFrom("|B|", field) });
 
-  const double variation = stats.mean > 1.0 ? 100.0 * (stats.max - stats.min) / stats.mean : 0.0;
+  if (!stats.valid() || stats.mean <= 1.0)
+  {
+    section.summary = "No valid magnetic field magnitude for relative variation.";
+    return;
+  }
+  const double variation = 100.0 * (stats.max - stats.min) / stats.mean;
   addMetric(section, "Magnitude variation", variation, 1, "%", "relative to the mean field");
   const Severity outcome = gradeAbove(variation, 30.0, 60.0);
   if (outcome != Severity::Ok)
   {
-    addFinding(section, outcome, "Magnetic interference",
+    addFinding(section, outcome, "Magnetic field variation",
                 QString("The measured field magnitude varied by %1% over the flight.").arg(variation, 0, 'f', 0),
-                QString("mean %1 mGauss, spread %2 mGauss").arg(stats.mean, 0, 'f', 0).arg(stats.max - stats.min, 0, 'f', 0),
+                QString("mean %1 mGauss, spread %2 mGauss, limits 30 / 60%").arg(stats.mean, 0, 'f', 0).arg(stats.max - stats.min, 0, 'f', 0),
                 { "EKF", "Yaw", "Power System" },
-                "Move the compass away from power leads and the battery, or use an external compass on a "
-                "mast; the yaw estimate degrades with the interference.");
+                "Compare field magnitude with current, heading and EKF innovations to check for interference.");
   }
   addMatrix(section, "Compass", "magnetometer XYZ", "field magnitude variation", "threshold 30 / 60 %",
-            "EKF, Yaw", "Magnetic interference", outcome);
+            "EKF, Yaw", "Magnetic field variation", outcome);
   section.severity = worse(section.severity, outcome);
   section.summary = QString("Field %1 mGauss, varying %2%.").arg(stats.mean, 0, 'f', 0).arg(variation, 0, 'f', 0);
 }
@@ -1968,7 +2224,9 @@ void analyzeEkf(Context& ctx, Section& section)
       if (blocked.valid())
       {
         const Stats blockedStats = statsOf(blocked.v);
-        addMetric(section, "GPS fusion blocked", blockedStats.mean * 100.0, 1, "%");
+        noteSource(section, blocked);
+        addMetric(section, "Drift topic blocked flag", blockedStats.mean * 100.0, 1, "%",
+                  QString("%1 samples, whole log. GPS fusion state unverified.").arg(blockedStats.count));
       }
       const Severity fusion = gradeAbove(stats.max, 0.5, 1.0);
       outcome = worse(outcome, fusion);
@@ -1985,14 +2243,15 @@ void analyzeEkf(Context& ctx, Section& section)
     {
       noteSource(section, checks);
       size_t failing = 0;
-      for (double v : ctx.inFlight(checks))
+      const auto airborneChecks = ctx.inFlight(checks);
+      for (double v : airborneChecks)
       {
         if (v != 0.0)  // a bitmask of the GPS checks currently failing
         {
           ++failing;
         }
       }
-      const double share = checks.v.empty() ? 0.0 : 100.0 * static_cast<double>(failing) / static_cast<double>(checks.v.size());
+      const double share = airborneChecks.empty() ? 0.0 : 100.0 * static_cast<double>(failing) / static_cast<double>(airborneChecks.size());
       addMetric(section, "GPS checks failing", share, 1, "%", "share of the flight with a failing EKF GPS check");
       const Severity fusion = gradeAbove(share, 5.0, 25.0);
       outcome = worse(outcome, fusion);
@@ -2010,12 +2269,12 @@ void analyzeEkf(Context& ctx, Section& section)
 
   addText(section, "Estimator health",
           outcome == Severity::Ok
-              ? QString("Reliable throughout")
+              ? QString("Within evaluated limits")
               : (outcome == Severity::Critical ? QString("Unreliable") : QString("Degraded")));
   addMatrix(section, "EKF", "innovation test ratios", "95th percentile per sensor", "threshold 0.5 / 1.0",
             "GPS, IMU, Vibration", "Estimation anomaly", outcome);
   section.severity = worse(section.severity, outcome);
-  section.summary = evidence.isEmpty() ? "All innovation test ratios stayed well inside the rejection limit."
+  section.summary = evidence.isEmpty() ? "No exceedance detected in the evaluated innovation statistics."
                                         : evidence.join(", ");
 }
 
@@ -2036,12 +2295,12 @@ QString controlVerdict(Severity severity)
 // The metrics every control loop gets, beyond the tracking error itself.
 void addControlMetrics(Section& section, const QString& prefix, const TrackingStats& stats, const QString& unit)
 {
-  addMetric(section, prefix + " tracking RMSE", stats.rmse, 2, unit);
-  addMetric(section, prefix + " peak error", stats.peak, 1, unit);
+  addMetric(section, prefix + " tracking RMSE", stats.rmse, 2, unit, QString("%1 paired samples").arg(stats.paired));
+  addMetric(section, prefix + " peak error", stats.peak, 1, unit, QString("at %1 s").arg(stats.peakTime, 0, 'f', 3));
   addMetric(section, prefix + " response lag", stats.lagSec * 1000.0, 0, "ms",
             "cross-correlation of response against command");
   addMetric(section, prefix + " oscillation frequency", stats.oscillationHz, 2, "Hz",
-            "dominant frequency of the tracking error");
+            "estimated from mean crossings, not a spectral peak");
   addMetric(section, prefix + " oscillation amplitude", stats.oscillationAmplitude, 2, unit);
   if (stats.steps > 0)
   {
@@ -2065,7 +2324,7 @@ Severity gradeControlBehaviour(Section& section, const QString& loop, const Trac
         stats.oscillationAmplitude > oscillationLimit * 2.0 ? Severity::Critical : Severity::Warning;
     outcome = worse(outcome, severity);
     addFinding(section, severity, "Control oscillation",
-                QString("The %1 loop is ringing at %2 Hz with %3 %4 RMS amplitude.")
+                QString("The %1 error has a zero-crossing estimate of %2 Hz and %3 %4 RMS variation.")
                     .arg(loop)
                     .arg(stats.oscillationHz, 0, 'f', 1)
                     .arg(stats.oscillationAmplitude, 0, 'f', 2)
@@ -2076,8 +2335,7 @@ Severity gradeControlBehaviour(Section& section, const QString& loop, const Trac
                     .arg(unit)
                     .arg(oscillationLimit, 0, 'f', 2),
                 { "Motor", "Vibration", "PID tuning" },
-                "Ringing at this amplitude is usually too much P or D gain for the airframe - reduce the "
-                "rate gains a step at a time, after ruling out vibration.");
+                "Review steady-command intervals and compare the error spectrum with vibration before attributing a cause.");
   }
 
   // Overshoot on a step: too much gain, or an integrator winding up.
@@ -2091,8 +2349,7 @@ Severity gradeControlBehaviour(Section& section, const QString& loop, const Trac
                     .arg(stats.overshootPercent, 0, 'f', 0),
                 QString("%1% median overshoot over %2 steps").arg(stats.overshootPercent, 0, 'f', 0).arg(stats.steps),
                 { "PID tuning" },
-                "Overshoot this large means the loop is over-driven: reduce P, or add D to damp the "
-                "approach.");
+                "Check the detected steps for steady commands and repeatability across flights.");
   }
 
   // Lag: the response arriving late is a margin problem, not a gain one.
@@ -2104,8 +2361,7 @@ Severity gradeControlBehaviour(Section& section, const QString& loop, const Trac
                 QString("The %1 loop answers its command %2 ms late.").arg(loop).arg(stats.lagSec * 1000.0, 0, 'f', 0),
                 QString("best correlation at %1 ms").arg(stats.lagSec * 1000.0, 0, 'f', 0),
                 { "Motor", "ESC", "Filtering" },
-                "Lag of this size comes from the actuators or from heavy filtering, not from the gains - "
-                "check motor and ESC response and the gyro filter cutoffs before retuning.");
+                "Review clock alignment, actuator response and filtering against command history.");
   }
   return outcome;
 }
@@ -2122,8 +2378,8 @@ void analyzeAttitudeControl(Context& ctx, Section& section)
   noteSource(section, rollSp);
   noteSource(section, pitchSp);
 
-  const TrackingStats rollStats = analyseTracking(roll, rollSp, ctx.flightStart(), ctx.flightEnd(), false, 5.0);
-  const TrackingStats pitchStats = analyseTracking(pitch, pitchSp, ctx.flightStart(), ctx.flightEnd(), false, 5.0);
+  const TrackingStats rollStats = analyseTracking(roll, rollSp, ctx, false, 5.0);
+  const TrackingStats pitchStats = analyseTracking(pitch, pitchSp, ctx, false, 5.0);
   if (!rollStats.valid && !pitchStats.valid)
   {
     section.summary = "No attitude setpoint to compare against.";
@@ -2149,15 +2405,13 @@ void analyzeAttitudeControl(Context& ctx, Section& section)
   {
     addFinding(section, outcome, "Control anomaly",
                 QString("The vehicle tracked its attitude setpoint with %1 deg RMS error.").arg(worstRmse, 0, 'f', 1),
-                QString("roll RMSE %1 deg (peak %2), pitch RMSE %3 deg (peak %4)")
+                QString("roll RMSE %1 deg (peak %2), pitch RMSE %3 deg (peak %4), limits 5 / 12 deg")
                     .arg(rollStats.rmse, 0, 'f', 2)
                     .arg(rollStats.peak, 0, 'f', 1)
                     .arg(pitchStats.rmse, 0, 'f', 2)
                     .arg(pitchStats.peak, 0, 'f', 1),
                 { "Motor", "Rate Control", "Vibration" },
-                "Poor tracking is either not enough control authority (check motor saturation in the "
-                "propulsion chapter) or gains that do not suit the airframe - tune rate loops before "
-                "attitude loops.");
+                "Compare peak tracking errors with command steps, rate response and actuator demand.");
   }
   outcome = worse(outcome, gradeControlBehaviour(section, "attitude", rollStats.valid ? rollStats : pitchStats,
                                                   15.0, "deg"));
@@ -2181,8 +2435,8 @@ void analyzeRateControl(Context& ctx, Section& section)
   const Signal pitchSp = ctx.signal({ { "vehicle_rates_setpoint", "/pitch", kRadToDeg }, { "RATE", "/PDes", 1.0 } });
   noteSource(section, rollSp);
 
-  const TrackingStats rollStats = analyseTracking(roll, rollSp, ctx.flightStart(), ctx.flightEnd(), false, 20.0);
-  const TrackingStats pitchStats = analyseTracking(pitch, pitchSp, ctx.flightStart(), ctx.flightEnd(), false, 20.0);
+  const TrackingStats rollStats = analyseTracking(roll, rollSp, ctx, false, 20.0);
+  const TrackingStats pitchStats = analyseTracking(pitch, pitchSp, ctx, false, 20.0);
   if (!rollStats.valid)
   {
     section.summary = "No rate setpoint to compare against.";
@@ -2253,7 +2507,7 @@ void analyzeRateControl(Context& ctx, Section& section)
             "tracking 15 / 40 deg/s, margin 2 / 10 %", "Motor, Vibration, Battery", "Rate control anomaly",
             outcome);
   section.severity = worse(section.severity, outcome);
-  section.summary = QString("%1: RMSE %2 deg/s, lag %3 ms, ringing %4 Hz.")
+  section.summary = QString("%1: RMSE %2 deg/s, lag %3 ms, crossing estimate %4 Hz.")
                         .arg(controlVerdict(outcome))
                         .arg(rollStats.rmse, 0, 'f', 2)
                         .arg(rollStats.lagSec * 1000.0, 0, 'f', 0)
@@ -2269,7 +2523,7 @@ void analyzePositionControl(Context& ctx, Section& section)
 
   double rmse = 0.0;
   double peak = 0.0;
-  if (!trackingError(alt, altSp, ctx.flightStart(), ctx.flightEnd(), false, &rmse, &peak))
+  if (!trackingError(alt, altSp, ctx, false, &rmse, &peak))
   {
     section.summary = "No altitude setpoint to compare against.";
     return;
@@ -2372,12 +2626,12 @@ void analyzeVelocityControl(Context& ctx, Section& section)
   const double horizontalHold = 4.0 * medianInterval(northSp);
   const double verticalHold = 4.0 * medianInterval(downSp);
   const TrackingStats northStats =
-      analyseTracking(north, northSp, ctx.flightStart(), ctx.flightEnd(), false, 1.0, horizontalHold);
+      analyseTracking(north, northSpRaw, ctx, false, 1.0, horizontalHold);
   const TrackingStats eastStats =
-      analyseTracking(east, eastSp, ctx.flightStart(), ctx.flightEnd(), false, 1.0, 4.0 * medianInterval(eastSp));
+      analyseTracking(east, eastSpRaw, ctx, false, 1.0, 4.0 * medianInterval(eastSp));
   const TrackingStats downStats =
-      analyseTracking(down, downSp, ctx.flightStart(), ctx.flightEnd(), false, 0.5, verticalHold);
-  if (!northStats.valid && !downStats.valid)
+      analyseTracking(down, downSpRaw, ctx, false, 0.5, verticalHold);
+  if (!northStats.valid && !eastStats.valid && !downStats.valid)
   {
     section.summary = "The velocity setpoint carries no commanded axis in this log.";
     return;
@@ -2412,16 +2666,15 @@ void analyzeVelocityControl(Context& ctx, Section& section)
     {
       addFinding(section, horizontalOutcome, "Velocity control anomaly",
                   QString("Horizontal velocity tracking RMS error was %1 m/s.").arg(horizontalRmse, 0, 'f', 2),
-                  QString("north RMSE %1 m/s (peak %2), east RMSE %3 m/s (peak %4), lag %5 ms")
+                  QString("north RMSE %1 m/s (peak %2), east RMSE %3 m/s (peak %4), lag %5 ms, limits 0.5 / 1.5 m/s")
                       .arg(northStats.rmse, 0, 'f', 2)
                       .arg(northStats.peak, 0, 'f', 1)
                       .arg(eastStats.rmse, 0, 'f', 2)
                       .arg(eastStats.peak, 0, 'f', 1)
                       .arg(std::max(northStats.lagSec, eastStats.lagSec) * 1000.0, 0, 'f', 0),
                   { "Position Control", "Attitude Control", "EKF", "Wind" },
-                  "The velocity loop sits between position and attitude: check the estimator's velocity "
-                  "innovations and whether the attitude loop delivered the lean it was asked for before "
-                  "changing MPC_XY_VEL gains.");
+                  "Compare velocity innovations with commanded and measured attitude during peak "
+                  "horizontal tracking errors.");
     }
   }
   if (downStats.valid)
@@ -2502,7 +2755,8 @@ void analyzeMotor(Context& ctx, Section& section)
   addMetric(section, "Output imbalance", imbalance, 0, "us", "highest minus lowest average output");
   addMetric(section, "Motors", static_cast<double>(outputs.size()), 0);
 
-  Severity outcome = gradeAbove(imbalance, 100.0, 200.0);
+  const Severity imbalanceOutcome = gradeAbove(imbalance, 100.0, 200.0);
+  Severity outcome = imbalanceOutcome;
 
   // Thrust distribution: each motor's average as a share of the output
   // range, and how far it sits from the group. On a trimmed airframe they
@@ -2550,13 +2804,13 @@ void analyzeMotor(Context& ctx, Section& section)
     if (consistency != Severity::Ok)
     {
       addFinding(section, consistency, "Motor imbalance",
-                  QString("Motor %1 runs %2 percentage points %3 the others (%4% against a %5% average).")
+                  QString("Motor %1 output was %2 percentage points %3 the group mean (%4% vs %5%).")
                       .arg(worstMotor + 1)
                       .arg(std::abs(worstDeviation), 0, 'f', 1)
                       .arg(worstDeviation > 0 ? "above" : "below")
                       .arg(percentages[worstMotor], 0, 'f', 1)
                       .arg(groupStats.mean, 0, 'f', 1),
-                  QString("per-motor output %1")
+                  QString("deviation limits 5 / 10 points, outputs %1")
                       .arg([&percentages]() {
                         QStringList parts;
                         for (int i = 0; i < percentages.size(); ++i)
@@ -2566,18 +2820,14 @@ void analyzeMotor(Context& ctx, Section& section)
                         return parts.join(", ");
                       }()),
                   { "Airframe", "Attitude", "ESC" },
-                  worstDeviation > 0
-                      ? "That corner is carrying more than its share: check for a heavy or twisted arm, a "
-                        "damaged propeller, or a centre-of-gravity offset towards it."
-                      : "That motor is doing less work than the others: check it and its propeller for "
-                        "degradation, and the arm for a mounting angle error.");
+                  "Compare normalized outputs in steady hover. Verify channel assignment and load distribution.");
       outcome = worse(outcome, consistency);
     }
   }
 
-  if (outcome != Severity::Ok)
+  if (imbalanceOutcome != Severity::Ok)
   {
-    addFinding(section, outcome, "Motor imbalance",
+    addFinding(section, imbalanceOutcome, "Motor imbalance",
                 QString("The hardest-working motor averaged %1 us more than the easiest.").arg(imbalance, 0, 'f', 0),
                 QString("imbalance %1 us across %2 motors").arg(imbalance, 0, 'f', 0).arg(outputs.size()),
                 { "Attitude", "Airframe" },
@@ -2744,7 +2994,7 @@ void analyzeEsc(Context& ctx, Section& section)
       size_t stalled = 0;
       for (size_t i = 0; i < count; ++i)
       {
-        if (ctx.hasFlightWindow() && (esc.rpm.t[i] < ctx.flightStart() || esc.rpm.t[i] > ctx.flightEnd()))
+        if (!ctx.includeTime(esc.rpm.t[i]))
         {
           continue;
         }
@@ -2795,7 +3045,7 @@ void analyzeEsc(Context& ctx, Section& section)
         constexpr double kEscLimit = 90.0;  // typical MOSFET-limited ESC rating
         const double start = inFlight.empty() ? tempStats.min : inFlight.front();
         const double rise = tempStats.max - start;
-        const double minutes = std::max(1.0 / 60.0, (ctx.flightEnd() - ctx.flightStart()) / 60.0);
+        const double minutes = std::max(1.0 / 60.0, (ctx.hasFlightWindow() ? ctx.airborneSeconds() : ctx.duration()) / 60.0);
 
         // Slope over the last fifth of the flight: still climbing there
         // means the flight ended before the ESC found its equilibrium.
@@ -2902,13 +3152,12 @@ void analyzeEsc(Context& ctx, Section& section)
     {
       addFinding(section, balanceOutcome, "Motor imbalance",
                   QString("The fastest and slowest motors differ by %1% in average RPM.").arg(spread, 0, 'f', 1),
-                  QString("mean RPM %1 to %2 across %3 ESCs")
+                  QString("mean RPM %1 to %2 across %3 ESCs, limits 15 / 30%")
                       .arg(groupStats.min, 0, 'f', 0)
                       .arg(groupStats.max, 0, 'f', 0)
                       .arg(meanRpm.size()),
                   { "Airframe", "Attitude" },
-                  "Check propeller pitch and condition, motor mounts, and the centre of gravity - the mixer "
-                  "is holding the vehicle level with unequal thrust.");
+                  "Compare ESC speeds with command and attitude during steady hover. Verify channel mapping.");
     }
   }
 
@@ -2958,8 +3207,26 @@ void analyzeBattery(Context& ctx, Section& section)
                                 { qPrintable(ulog), "/current_a", 1.0 } });
     pack.consumed = ctx.signal(
         { { qPrintable(dataflash), "/CurrTot", 1.0 }, { qPrintable(ulog), "/discharged_mah", 1.0 } });
-    packs.append(pack);
+    pack.voltage = finiteSamples(pack.voltage);
+    pack.current = finiteSamples(pack.current);
+    if (pack.voltage.valid()) packs.append(pack);
   }
+
+  // Weight each consecutive timestamp once for means, but never discard
+  // individual extremes from plots, peak readings or threshold checks.
+  const auto sampleMean = [&](const Signal& signal) {
+    std::vector<double> values;
+    size_t i = 0;
+    while (i < signal.size())
+    {
+      size_t j = i + 1;
+      double sum = signal.v[i];
+      while (j < signal.size() && signal.t[j] == signal.t[i]) sum += signal.v[j++];
+      if (ctx.includeTime(signal.t[i])) values.push_back(sum / double(j - i));
+      i = j;
+    }
+    return statsOf(values);
+  };
 
   if (packs.isEmpty())
   {
@@ -2982,21 +3249,40 @@ void analyzeBattery(Context& ctx, Section& section)
 
     const std::vector<double> inFlight = ctx.inFlight(pack.voltage);
     const Stats stats = statsOf(inFlight);
+    const Stats meanVoltage = sampleMean(pack.voltage);
+    if (!meanVoltage.valid()) continue;
     addMetric(section, prefix + "voltage (start)", inFlight.empty() ? 0.0 : inFlight.front(), 2, "V");
     addMetric(section, prefix + "voltage (minimum)", stats.min, 2, "V");
-    addMetric(section, prefix + "voltage (mean)", stats.mean, 2, "V");
+    addMetric(section, prefix + "voltage (mean)", meanVoltage.mean, 2, "V",
+              QString("%1 time groups. Minima retain all samples.").arg(meanVoltage.count));
 
-    // Sag is measured against the resting voltage at the start of the
-    // flight, which is what the pilot actually had available.
+    // A start-to-minimum change includes normal discharge and load effects.
     const double resting = inFlight.empty() ? stats.max : inFlight.front();
-    const double sag = resting - stats.min;
-    addMetric(section, prefix + "voltage sag", sag, 2, "V", "start of flight to in-flight minimum");
+    double sag = resting - stats.min;
+    if (ctx.hasFlightWindow())
+    {
+      int previousFlight = -1;
+      double initial = 0;
+      sag = 0;
+      for (size_t i = 0; i < pack.voltage.size(); ++i)
+      {
+        const int flight = ctx.flightIndex(pack.voltage.t[i]);
+        if (flight < 0) continue;
+        if (previousFlight != flight) initial = pack.voltage.v[i];
+        previousFlight = flight;
+        sag = std::max(sag, initial - pack.voltage.v[i]);
+      }
+    }
+    addMetric(section, prefix + "max voltage drop", sag, 2, "V", "start to minimum within one interval");
 
     // Per-cell terms, so the limits do not depend on the pack size.
-    const int cells = static_cast<int>(std::max(1.0, std::round(resting / 3.9)));
+    const QString cellKey = QString("BAT%1_N_CELLS").arg(pack.instance + 1);
+    const double configured = ctx.parameter(qPrintable(cellKey), pack.instance == 0 ? ctx.parameter("BAT_N_CELLS") : 0);
+    const bool known = configured >= 1 && configured <= 100 && configured == std::floor(configured);
+    const int cells = known ? int(configured) : int(std::max(1.0, std::round(resting / 3.9)));
     const double sagPerCell = sag / cells;
     const double minPerCell = stats.min / cells;
-    addMetric(section, prefix + "estimated cells", cells, 0, "S");
+    addMetric(section, prefix + (known ? "configured cells" : "estimated cells"), cells, 0, "S", known ? "battery parameter" : "first voltage / 3.9, rounded");
     addMetric(section, prefix + "sag per cell", sagPerCell, 3, "V");
     addMetric(section, prefix + "minimum per cell", minPerCell, 3, "V");
 
@@ -3009,14 +3295,13 @@ void analyzeBattery(Context& ctx, Section& section)
                       .arg(multiple ? QString("Battery %1").arg(pack.instance + 1) : QString("The pack"))
                       .arg(sag, 0, 'f', 2)
                       .arg(sagPerCell, 0, 'f', 2),
-                  QString("%1: resting %2 V, minimum %3 V, %4S pack")
+                  QString("%1: first %2 V, overall minimum %3 V, %4S pack")
                       .arg(pack.voltage.source)
                       .arg(resting, 0, 'f', 2)
                       .arg(stats.min, 0, 'f', 2)
                       .arg(cells),
                   { "Motor", "Power System" },
-                  "Sag that large means high internal resistance - an aged or undersized pack. Check the "
-                  "cells and the connectors before the next flight.");
+                  "Compare the voltage change with current and discharge history before attributing it to internal resistance.");
     }
 
     const Severity depthOutcome = gradeBelow(minPerCell, 3.5, 3.3);
@@ -3037,8 +3322,13 @@ void analyzeBattery(Context& ctx, Section& section)
     if (pack.current.valid())
     {
       const Stats currentStats = statsOf(ctx.inFlight(pack.current));
-      addMetric(section, prefix + "current (mean)", currentStats.mean, 1, "A");
-      addMetric(section, prefix + "current (peak)", currentStats.max, 1, "A");
+      const Stats meanCurrent = sampleMean(pack.current);
+      if (meanCurrent.valid())
+      {
+        addMetric(section, prefix + "current (mean)", meanCurrent.mean, 1, "A",
+                  QString("%1 time groups").arg(meanCurrent.count));
+        addMetric(section, prefix + "current (peak)", currentStats.max, 1, "A");
+      }
       currentSeries.append(seriesFrom(multiple ? QString("battery %1").arg(pack.instance + 1) : QString("current"),
                                       pack.current));
     }
@@ -3049,13 +3339,18 @@ void analyzeBattery(Context& ctx, Section& section)
     voltageSeries.append(
         seriesFrom(multiple ? QString("battery %1").arg(pack.instance + 1) : QString("voltage"), pack.voltage));
 
-    summaries << QString("%1%2S, sag %3 V, minimum %4 V")
+    summaries << QString("%1%2S, max interval drop %3 V, minimum %4 V")
                       .arg(multiple ? QString("battery %1: ").arg(pack.instance + 1) : QString())
                       .arg(cells)
                       .arg(sag, 0, 'f', 2)
                       .arg(stats.min, 0, 'f', 2);
   }
 
+  if (summaries.isEmpty())
+  {
+    section.summary = "No finite voltage sample in the analysis window.";
+    return;
+  }
   addChart(section, "Battery voltage", "V", voltageSeries);
   addChart(section, "Battery current", "A", currentSeries);
   addMetric(section, "Packs logged", static_cast<double>(packs.size()), 0);
@@ -3114,12 +3409,6 @@ void analyzeRc(Context& ctx, Section& section)
   noteSource(section, channel);
   noteSource(section, lostFrames);
 
-  if (!rssi.valid() && !channel.valid())
-  {
-    section.summary = "No RC input topic in this log.";
-    return;
-  }
-
   Severity outcome = Severity::Ok;
   QStringList evidence;
 
@@ -3144,22 +3433,65 @@ void analyzeRc(Context& ctx, Section& section)
     }
   }
 
-  if (channel.valid())
+  const Signal loss = ctx.signal({ { "vehicle_status", "/rc_signal_lost" } });
+  noteSource(section, loss);
+  for (size_t i = 0; i < loss.size(); ++i)
   {
-    // The receiver stops feeding the autopilot before failsafe fires, and
-    // that shows up as a gap in the RC topic.
-    const double gap = longestGap(channel);
+    if (loss.v[i] > 0.5 && ctx.flightIndex(loss.t[i]) >= 0)
+    {
+      outcome = worse(outcome, Severity::Warning);
+      addFinding(section, Severity::Warning, "RC loss flag",
+                 QString("Airborne RC loss flag observed at %1 s.").arg(loss.t[i], 0, 'f', 3),
+                 loss.source, { "Failsafe" }, "Compare the mode history, receiver status and failsafe flag.");
+      break;
+    }
+  }
+  if (channel.size() > 1)
+  {
+    // Compare the largest recording gap with an independent status signal.
+    double gap = 0;
+    double gapStart = 0;
+    for (size_t i = 1; i < channel.size(); ++i)
+    {
+      if (channel.t[i] - channel.t[i - 1] > gap)
+      {
+        gapStart = channel.t[i - 1];
+        gap = channel.t[i] - gapStart;
+      }
+    }
+    const int flight = ctx.flightIndex(gapStart + gap / 2);
+    const QString phase = !ctx.hasFlightWindow() ? "unknown phase" :
+                          flight < 0 ? "outside flight" : QString("flight %1").arg(flight + 1);
+    int observed = 0;
+    int asserted = 0;
+    for (size_t i = 0; i < loss.size(); ++i)
+    {
+      if (loss.t[i] >= gapStart && loss.t[i] <= gapStart + gap && std::isfinite(loss.v[i]))
+      {
+        ++observed;
+        if (loss.v[i] > 0.5) ++asserted;
+      }
+    }
+    const QString corroboration = observed ? QString("RC loss flag set in %1/%2 status samples").arg(asserted).arg(observed)
+                                           : "No corresponding RC status samples";
+    addText(section, "During longest RC gap", corroboration, QString("from %1 s").arg(gapStart, 0, 'f', 3));
     addMetric(section, "Longest RC gap", gap, 2, "s");
     evidence << QString("longest gap %1 s").arg(gap, 0, 'f', 2);
-    const Severity gapOutcome = gradeAbove(gap, 0.5, 1.0);
+    const double nominal = medianInterval(channel);
+    addMetric(section, "Median RC sampling interval", nominal, 3, "s");
+    // At low logging rates the absolute timeout can be one ordinary sample.
+    // Preserve the observation but require two nominal intervals for a warning.
+    const Severity absolute = gradeAbove(gap, 0.5, 1.0);
+    const Severity gapOutcome = absolute != Severity::Ok && asserted == 0 && nominal > 0 && gap < 2 * nominal
+                                    ? Severity::Info : absolute;
     outcome = worse(outcome, gapOutcome);
     if (gapOutcome != Severity::Ok)
     {
-      addFinding(section, gapOutcome, "RC link anomaly",
-                  QString("RC input stopped for %1 s.").arg(gap, 0, 'f', 2),
-                  QString("longest RC gap %1 s").arg(gap, 0, 'f', 2), { "Failsafe" },
-                  "Investigate the receiver link; a gap this long is what the failsafe timeout is there "
-                  "to catch.");
+      addFinding(section, gapOutcome, "RC sample gap",
+                  QString("RC samples are %1 s apart at %2 s (%3).").arg(gap, 0, 'f', 2).arg(gapStart, 0, 'f', 2).arg(phase),
+                  QString("Median %1 s, ratio %2. %3").arg(nominal, 0, 'f', 3)
+                      .arg(nominal > 0 ? number(gap / nominal) : "N/A").arg(corroboration), { "Failsafe" },
+                  "Compare receiver loss flags and logger gaps. A sample gap alone cannot establish radio loss.");
     }
   }
 
@@ -3169,10 +3501,16 @@ void analyzeRc(Context& ctx, Section& section)
     addMetric(section, "Lost frames", stats.max - stats.min, 0);
   }
 
-  addMatrix(section, "RC", "RSSI, channel stream", "minimum RSSI, loss/gap", "threshold / timeout", "Failsafe",
+  if (evidence.isEmpty() && section.findings.isEmpty())
+  {
+    section.summary = "Insufficient RC signal data.";
+    return;
+  }
+  addMatrix(section, "RC", "RSSI, channel stream", "minimum RSSI, loss/gap",
+            "0.5 / 1 s and >= 2 median intervals when known, or loss flag", "Failsafe",
             "RC link anomaly", outcome);
   section.severity = worse(section.severity, outcome);
-  section.summary = evidence.join(", ");
+  section.summary = evidence.isEmpty() ? section.findings.first().detail : evidence.join(", ");
 }
 
 void analyzeTelemetry(Context& ctx, Section& section)
@@ -3250,7 +3588,7 @@ void analyzeTelemetry(Context& ctx, Section& section)
       for (size_t i = 0; i < count; ++i)
       {
         const double time = link.tx.t[i];
-        if (ctx.hasFlightWindow() && (time < ctx.flightStart() || time > ctx.flightEnd()))
+        if (!ctx.includeTime(time))
         {
           continue;
         }
@@ -3357,24 +3695,51 @@ void analyzeCpu(Context& ctx, Section& section)
   }
 
   const Stats stats = statsOf(signal.v);
-  addMetric(section, "CPU load (mean)", stats.mean, 1, "%");
-  addMetric(section, "CPU load (max)", stats.max, 1, "%");
-
-  const Severity outcome = gradeAbove(stats.max, 85.0, 95.0);
+  if (!stats.valid())
+  {
+    section.summary = "No finite CPU load samples.";
+    return;
+  }
+  std::vector<double> airborne;
+  double peakTime = 0;
+  int high = 0;
+  for (size_t i = 0; i < signal.size(); ++i)
+  {
+    const double value = signal.v[i];
+    if (!std::isfinite(value)) continue;
+    if (ctx.flightIndex(signal.t[i]) >= 0) airborne.push_back(value);
+    if (value == stats.max) peakTime = signal.t[i];
+    if (value >= 85) ++high;
+  }
+  addMetric(section, "Whole log mean", stats.mean, 1, "%");
+  addMetric(section, "Whole log peak", stats.max, 1, "%", QString("at %1 s").arg(peakTime, 0, 'f', 2));
+  addText(section, "Samples at or above 85%", QString("%1 / %2").arg(high).arg(stats.count));
+  const Stats flying = statsOf(airborne);
+  if (flying.valid())
+  {
+    addMetric(section, "Airborne P95", percentile(airborne, 0.95), 1, "%");
+    addMetric(section, "Airborne peak", flying.max, 1, "%", QString("%1 samples").arg(flying.count));
+  }
+  const double peak = flying.valid() ? flying.max : stats.max;
+  const QString scope = flying.valid() ? "Airborne" : "Whole log";
+  Severity outcome = gradeAbove(peak, 85.0, 95.0);
+  if (flying.valid() && stats.max >= 85 && stats.max > peak)
+  {
+    addFinding(section, Severity::Info, "CPU peak outside flight",
+               QString("%1% at %2 s").arg(stats.max, 0, 'f', 1).arg(peakTime, 0, 'f', 2),
+               "Retained separately from airborne grading.", { "Scheduler" }, {});
+  }
   if (outcome != Severity::Ok)
   {
-    addFinding(section, outcome, "System anomaly",
-                QString("CPU load peaked at %1%.").arg(stats.max, 0, 'f', 1),
-                QString("mean %1%, max %2%").arg(stats.mean, 0, 'f', 1).arg(stats.max, 0, 'f', 1),
-                { "Scheduler", "Logging" },
-                "Reduce logging rate or disable unused drivers; a saturated CPU starts missing control "
-                "loop deadlines.");
+    addFinding(section, outcome, "CPU load", QString("%1 peak %2%.").arg(scope).arg(peak, 0, 'f', 1),
+               "Warning >= 85%, critical >= 95%", { "Scheduler", "Logging" },
+               "Check load duration and scheduler overruns. Peak load alone cannot confirm missed deadlines.");
   }
-  addChart(section, "CPU load", "%", { seriesFrom("load", signal) }, { 85.0 });
-  addMatrix(section, "CPU", "load", "mean and maximum", "threshold 85 / 95 %", "System, Scheduler", "System anomaly",
-            outcome);
-  section.severity = worse(section.severity, outcome);
-  section.summary = QString("Load mean %1%, peak %2%.").arg(stats.mean, 0, 'f', 1).arg(stats.max, 0, 'f', 1);
+  addChart(section, "CPU load / whole log", "%", { seriesFrom("load", signal) }, { 85.0, 95.0 });
+  addMatrix(section, "CPU", signal.source, scope + " peak", "threshold 85 / 95 %", "Scheduler", "CPU load", outcome);
+  section.severity = outcome;
+  section.summary = QString("%1 peak %2% used for grading. Whole log peak %3% at %4 s.")
+                        .arg(scope).arg(peak, 0, 'f', 1).arg(stats.max, 0, 'f', 1).arg(peakTime, 0, 'f', 2);
 }
 
 void analyzeMemory(Context& ctx, Section& section)
@@ -3532,11 +3897,17 @@ void analyzeFailsafe(Context& ctx, Section& section)
   int failsafeSamples = 0;
   if (failsafeFlag.valid())
   {
-    for (double v : failsafeFlag.v)
+    bool active = false;
+    for (size_t i = 0; i < failsafeFlag.size(); ++i)
     {
-      if (v > 0.5)
+      if (!std::isfinite(failsafeFlag.v[i])) continue;
+      const bool asserted = failsafeFlag.v[i] > 0.5;
+      if (asserted) ++failsafeSamples;
+      if (active != asserted)
       {
-        ++failsafeSamples;
+        addTimeline(section, failsafeFlag.t[i], true, asserted ? "Failsafe active" : "Failsafe cleared",
+                    failsafeFlag.source, asserted ? Severity::Critical : Severity::Info);
+        active = asserted;
       }
     }
     addMetric(section, "Failsafe samples", failsafeSamples, 0, "",
@@ -3571,8 +3942,9 @@ void analyzeFailsafe(Context& ctx, Section& section)
   for (const LogSource::MessageLog& entry : ctx.log().logs())
   {
     const QString text = QString::fromStdString(entry.message);
-    if (text.contains("failsafe", Qt::CaseInsensitive) || text.contains("EKF", Qt::CaseSensitive) ||
-        text.contains("error", Qt::CaseInsensitive) || text.contains("critical", Qt::CaseInsensitive))
+    const bool warning = (entry.level >= '0' && entry.level <= '4') || entry.level == 'W' || entry.level == 'E';
+    if (warning && (text.contains("failsafe", Qt::CaseInsensitive) || text.contains("EKF", Qt::CaseSensitive) ||
+                    text.contains("error", Qt::CaseInsensitive) || text.contains("critical", Qt::CaseInsensitive)))
     {
       messages << QString("%1 s: %2").arg(ctx.toRelative(entry.timestamp), 0, 'f', 1).arg(text);
       addTimeline(section, ctx.toRelative(entry.timestamp), true, text, "text message", Severity::Warning);
@@ -3580,10 +3952,15 @@ void analyzeFailsafe(Context& ctx, Section& section)
   }
 
   const int events = errorList.size() + (failsafeSamples > 0 ? 1 : 0);
+  if (!statsOf(failsafeFlag.v).valid() && !errors.valid() && messages.isEmpty())
+  {
+    section.summary = "No explicit failsafe status or error record available.";
+    return;
+  }
   if (events == 0 && messages.isEmpty())
   {
     section.severity = Severity::Ok;
-    section.summary = "No failsafe or error condition recorded.";
+    section.summary = "No failsafe activation detected by the evaluated checks. Recorder message levels are assessed separately.";
     addMatrix(section, "Failsafe", "error log, failsafe flag", "event count", "any occurrence",
               "RC, Battery, EKF", "Failsafe triggered", Severity::Ok);
     return;
@@ -3593,21 +3970,22 @@ void analyzeFailsafe(Context& ctx, Section& section)
   {
     addText(section, "Error", entry);
   }
-  for (const QString& message : messages.mid(0, 20))
+  for (const QString& message : messages)
   {
     addText(section, "Message", message);
   }
 
   const Severity outcome = errorList.isEmpty() && failsafeSamples == 0 ? Severity::Warning : Severity::Critical;
-  addFinding(section, outcome, "Failsafe triggered",
-              QString("%1 error records and %2 related messages.").arg(errorList.size()).arg(messages.size()),
-              errorList.isEmpty() ? messages.value(0) : errorList.first(), { "RC", "Battery", "EKF" },
-              "Work out which subsystem raised it and whether the trigger was real - a failsafe that "
-              "fires without cause is as dangerous as one that does not fire.");
-  addMatrix(section, "Failsafe", "error log, failsafe flag", "event count", "any occurrence", "RC, Battery, EKF",
-            "Failsafe triggered", outcome);
-  section.severity = worse(section.severity, outcome);
-  section.summary = QString("%1 errors, %2 messages.").arg(errorList.size()).arg(messages.size());
+  const QString title = failsafeSamples ? "Failsafe flag asserted" :
+                        !errorList.isEmpty() ? "Error record" : "Message review";
+  section.summary = QString("Failsafe samples: %1. Error records: %2. Matching messages: %3.")
+      .arg(failsafeFlag.valid() ? QString::number(failsafeSamples) : "N/A").arg(errorList.size()).arg(messages.size());
+  addFinding(section, outcome, title, section.summary,
+             failsafeSamples ? failsafeFlag.source : errorList.isEmpty() ? messages.first() : errorList.first(),
+             { "RC", "Battery", "EKF" }, "Compare status transitions with the original messages and mode history.");
+  addMatrix(section, "Failsafe", "error log, failsafe flag, text", "event count", "flag, error or text match",
+            "RC, Battery, EKF", title, outcome);
+  section.severity = outcome;
 }
 
 void analyzeParameters(Context& ctx, Section& section)
@@ -3659,7 +4037,7 @@ Signal inFlightWindow(const Context& ctx, const Signal& signal)
   windowed.source = signal.source;
   for (size_t i = 0; i < signal.v.size(); ++i)
   {
-    if (signal.t[i] >= ctx.flightStart() && signal.t[i] <= ctx.flightEnd())
+    if (ctx.includeTime(signal.t[i]))
     {
       windowed.t.push_back(signal.t[i]);
       windowed.v.push_back(signal.v[i]);
@@ -3733,7 +4111,7 @@ void analyzeMissionExecution(Context& ctx, Section& section)
       highestReached = std::max(highestReached, seq);
     }
     addMetric(section, "Items reached", static_cast<double>(reachTimes.size()), 0);
-    addMetric(section, "Highest item reached", std::max(highestReached, 0.0), 0);
+    if (highestReached >= 0) addMetric(section, "Highest item reached", highestReached, 0);
   }
 
   // ArduPilot has no "item reached" record, so there the furthest item
@@ -3757,8 +4135,8 @@ void analyzeMissionExecution(Context& ctx, Section& section)
   if (itemCount > 0.0 && furthest >= 0.0)
   {
     completion = 100.0 * (furthest + 1.0) / itemCount;
-    addMetric(section, haveReached ? "Mission completed" : "Mission progressed", completion, 1, "%",
-              haveReached ? "highest item reached out of the mission length"
+    addMetric(section, "Highest index + 1 / maximum length", completion, 1, "%",
+              haveReached ? "index-based estimate across plans, not verified completion"
                           : "highest item started out of the mission length");
   }
 
@@ -3826,7 +4204,18 @@ void analyzeMissionExecution(Context& ctx, Section& section)
   const bool everFinished = finished.valid() && statsOf(finished.v).max > 0.5;
   const bool everFailed = failure.valid() && statsOf(failure.v).max > 0.5;
   const bool everWarned = warning.valid() && statsOf(warning.v).max > 0.5;
-  const bool everInvalid = valid.valid() && !valid.v.empty() && statsOf(valid.v).min < 0.5;
+  bool everInvalid = false;
+  noteSource(section, valid);
+  noteSource(section, total);
+  for (size_t i = 0; i < valid.size(); ++i)
+  {
+    if (valid.v[i] < 0.5 && i < total.size() && total.t[i] == valid.t[i] && total.v[i] > 0)
+    {
+      everInvalid = true;
+      addMetric(section, "First invalid nonempty mission", valid.t[i], 2, "s");
+      break;
+    }
+  }
   if (finished.valid())
   {
     addText(section, "Mission finished", everFinished ? "yes" : "no");
@@ -3844,9 +4233,9 @@ void analyzeMissionExecution(Context& ctx, Section& section)
   if (everInvalid)
   {
     outcome = worse(outcome, Severity::Warning);
-    addFinding(section, Severity::Warning, "Mission rejected",
-                "The navigator marked the loaded mission invalid, so it would not be flown as uploaded.",
-                "mission_result.valid clear", { "Navigation", "Ground Station" },
+    addFinding(section, Severity::Warning, "Invalid mission flag",
+                "At least one nonempty plan was marked invalid. Check for subsequent plan changes.",
+                "mission_result.valid = 0 with seq_total > 0", { "Navigation", "Ground Station" },
                 "Re-upload the mission and check the items the autopilot rejected - usually an unsupported "
                 "command or an item outside the geofence.");
   }
@@ -3864,11 +4253,7 @@ void analyzeMissionExecution(Context& ctx, Section& section)
   // normal way a mission ends - so it is reported, not graded.
   if (!everFinished && completion > 0.0 && completion < 100.0)
   {
-    addText(section, "Execution note",
-            QString("The mission %1 item %2 of %3; the log does not show it running to the end.")
-                .arg(haveReached ? "stopped at" : "got no further than")
-                .arg(furthest, 0, 'f', 0)
-                .arg(itemCount, 0, 'f', 0));
+    addText(section, "Execution note", "Completion unconfirmed. Sequence indices may reset when the plan changes.");
   }
 
   if (flownSeq.valid())
@@ -3893,13 +4278,13 @@ void analyzeMissionExecution(Context& ctx, Section& section)
   }
   else if (itemCount > 0.0 && furthest >= 0.0)
   {
-    section.summary = QString("%1 item %2 of %3 (%4%)%5.")
-                          .arg(haveReached ? "Reached" : "Flew as far as")
+    section.summary = QString("%1 index %2. Maximum plan length %3. Index-based progress %4%%5.")
+                          .arg(haveReached ? "Highest reached" : "Highest started")
                           .arg(furthest, 0, 'f', 0)
                           .arg(itemCount, 0, 'f', 0)
                           .arg(completion, 0, 'f', 0)
                           .arg(everFinished ? "; mission finished"
-                                            : (haveReached ? "; mission not finished" : ""));
+                                            : (haveReached ? "; completion unconfirmed" : ""));
   }
   else
   {
@@ -3958,6 +4343,7 @@ void analyzeGpsTrack(Context& ctx, Section& section)
 
   const size_t count = std::min(lat.v.size(), lon.v.size());
   const auto usable = [&](size_t i) {
+    if (!std::isfinite(lat.v[i]) || !std::isfinite(lon.v[i]) || std::abs(lat.v[i]) > 90 || std::abs(lon.v[i]) > 180) return false;
     if (std::abs(lat.v[i]) < 1e-9 && std::abs(lon.v[i]) < 1e-9)
     {
       return false;  // null island: an uninitialised receiver
@@ -3978,7 +4364,8 @@ void analyzeGpsTrack(Context& ctx, Section& section)
     {
       origin = i;
     }
-    if (previous != SIZE_MAX)
+    if (!ctx.includeTime(lat.t[i])) continue;
+    if (previous != SIZE_MAX && ctx.flightIndex(lat.t[i]) == ctx.flightIndex(lat.t[previous]))
     {
       // Equirectangular approximation - plenty for a flight-sized path.
       const double meanLat = (lat.v[i] + lat.v[previous]) / 2.0 * PI / 180.0;
@@ -3994,6 +4381,12 @@ void analyzeGpsTrack(Context& ctx, Section& section)
       maxFromStart = std::max(maxFromStart, 6371000.0 * std::sqrt(dLat * dLat + dLon * dLon));
     }
     previous = i;
+  }
+
+  if (origin == SIZE_MAX || previous == SIZE_MAX)
+  {
+    section.summary = "No usable position fixes in the analysis window.";
+    return;
   }
 
   // Ground track as a plan view, in metres relative to the first usable

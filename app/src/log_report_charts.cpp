@@ -77,11 +77,13 @@ void drawChart(QPainter& painter, const Chart& chart, const QSize& size)
   {
     for (double v : series.x)
     {
+      if (!std::isfinite(v)) continue;
       xMin = std::min(xMin, v);
       xMax = std::max(xMax, v);
     }
     for (double v : series.y)
     {
+      if (!std::isfinite(v)) continue;
       yMin = std::min(yMin, v);
       yMax = std::max(yMax, v);
     }
@@ -204,6 +206,16 @@ void drawChart(QPainter& painter, const Chart& chart, const QSize& size)
     painter.setFont(font);
   }
 
+  for (const auto& flight : chart.flights)
+  {
+    const double left = std::max(xMin, flight.start);
+    const double right = std::min(xMax, flight.end);
+    if (left < right)
+    {
+      painter.fillRect(QRectF(toScreen(left, yMax), toScreen(right, yMin)), QColor("#e1f2f1"));
+    }
+  }
+
   // --- grid and ticks -----------------------------------------------
   painter.setPen(QPen(QColor(0xcf, 0xd8, 0xdc), 1.0));
   painter.setBrush(Qt::NoBrush);
@@ -263,11 +275,18 @@ void drawChart(QPainter& painter, const Chart& chart, const QSize& size)
     const ChartSeries& series = chart.series[i];
     QPainterPath path;
     const size_t count = std::min(series.x.size(), series.y.size());
+    bool startPath = true;
     for (size_t j = 0; j < count; ++j)
     {
-      const QPointF point = toScreen(series.x[j], series.y[j]);
-      if (j == 0)
+      if (!std::isfinite(series.x[j]) || !std::isfinite(series.y[j]))
       {
+        startPath = true;
+        continue;
+      }
+      const QPointF point = toScreen(series.x[j], series.y[j]);
+      if (startPath)
+      {
+        startPath = false;
         path.moveTo(point);
       }
       else

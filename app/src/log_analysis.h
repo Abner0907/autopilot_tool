@@ -71,6 +71,7 @@ struct Finding
   QString detail;           // what was measured and against which limit
   QString evidence;         // the numbers behind it (report section 50)
   QStringList related;      // components this implicates
+  QString id;
   QString recommendation;   // what to do about it
 };
 
@@ -90,6 +91,13 @@ struct ChartSeries
   ChartStyle style = ChartStyle::Solid;
 };
 
+struct FlightInterval
+{
+  double start;
+  double end;
+  bool landingObserved;
+};
+
 struct Chart
 {
   QString title;
@@ -100,6 +108,7 @@ struct Chart
   // Ground tracks need one metre to be the same length on both axes;
   // everything else is a time series and does not.
   bool equalAxes = false;
+  QVector<FlightInterval> flights;
 };
 
 // One entry of the flight/event timeline. Analyzers push these as they
@@ -126,6 +135,15 @@ struct TextBlock
   QString note;  // where it came from, e.g. "ULog INFO_MULTIPLE"
 };
 
+struct AnalysisTable
+{
+  QString title;
+  QStringList headers;
+  QVector<int> widths;  // percentages
+  QVector<QStringList> rows;
+  QString note;
+};
+
 struct Section
 {
   int number = 0;
@@ -134,6 +152,7 @@ struct Section
   QString summary;
   QStringList sources;  // topics the analyzer actually read
   QVector<Metric> metrics;
+  QVector<AnalysisTable> tables;
   QVector<Finding> findings;
   QVector<MatrixRow> matrix;
   QVector<Chart> charts;
@@ -154,6 +173,8 @@ struct Chapter
 struct Report
 {
   QString fileName;
+  QString sourceSha256;
+  QString analysisVersion;
   QString logFormat;
   QString generated;
   QString vehicle;
@@ -233,13 +254,13 @@ public:
   double parameter(const char* name, double fallback = 0.0) const;
   bool hasParameter(const char* name) const;
 
-  // Time window the vehicle was actually flying, as decided by section 05
-  // (whole log if it could not be determined). Analyzers use it so that
-  // sitting on the bench does not dilute in-flight statistics.
-  void setFlightWindow(double start, double end);
-  bool hasFlightWindow() const { return _flightEnd > _flightStart; }
-  double flightStart() const { return _flightStart; }
-  double flightEnd() const { return _flightEnd; }
+  // Sorted, non-overlapping intervals. An empty list leaves the phase unknown.
+  void addFlight(double start, double end, bool landingObserved);
+  const QVector<FlightInterval>& flights() const { return _flights; }
+  bool hasFlightWindow() const { return !_flights.isEmpty(); }
+  int flightIndex(double time) const;
+  bool includeTime(double time) const { return !hasFlightWindow() || flightIndex(time) >= 0; }
+  double airborneSeconds() const;
   // Values of `signal` restricted to the flight window.
   std::vector<double> inFlight(const Signal& signal) const;
 
@@ -248,8 +269,7 @@ private:
   double _logStartUsec = 0.0;
   double _duration = 0.0;
   bool _dataflash = false;
-  double _flightStart = 0.0;
-  double _flightEnd = 0.0;
+  QVector<FlightInterval> _flights;
 };
 
 // Runs every analyzer over the log and assembles the report.

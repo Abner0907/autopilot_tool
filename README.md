@@ -48,6 +48,47 @@ over the last 1s is also shown. If it exceeds 0.2, the indicator turns
 **yellow** instead of green (still red if stale) to flag an unstable
 reading.
 
+## Offline flight reports
+
+With the desktop app built, run one log per command. The destination must be
+a new PDF path or a new directory under an existing parent. On headless Linux use the Qt
+offscreen platform.
+
+```sh
+QT_QPA_PLATFORM=offscreen ./build/AthenaReport flight.ulg flight-review.pdf
+python3 tools/test_log_report.py
+```
+
+The command uses the same analyzers as the viewer and runs independently
+of the desktop interface. It supports ULog and DataFlash. Encrypted logs that
+require a custom password must be opened in the viewer.
+
+The viewer PDF export and the command above produce one complete English PDF.
+The opening review, subsystem measurements, charts, analysis matrix, event
+timeline and recorder extracts share one contents page and PDF bookmarks.
+The command adds the source hash. For an optional multi-format export, pass
+a new directory name instead of a PDF path to get `report.pdf`,
+`report.docx` and `analysis.json`.
+The English edition replaces fields containing unsupported characters,
+including Chinese recorder text and filenames, with English omission markers.
+Keep the original log for a complete record.
+A warning or critical assessment is a successful export.
+The bundle contains recorder text and hardware identifiers. Review it before
+sharing.
+
+JSON schema 1 includes the original file SHA-256, UTC generation time,
+analysis version, assessed sections, formatted metrics and tables, findings
+and timestamped timeline entries. The numeric section ID is internal.
+Use finding IDs to join evidence within one report. Use the source hash and
+analysis version when comparing runs. Time is in seconds from the earliest
+recorded topic sample, consistent with the viewer.
+
+Generic limits are intended for engineering review. Check the coverage table,
+flight interval source and recorder messages before interpreting findings.
+A recorded mode change alone cannot establish the cause of a return or its
+success. Aircraft-specific limits and operational approval require independent
+validation.
+
 ## Build
 
 Builds on Ubuntu/Linux, Windows, macOS, and Android (Qt 6).

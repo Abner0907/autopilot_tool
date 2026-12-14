@@ -1,12 +1,16 @@
 #include "log_analysis.h"
 
 #include <QDateTime>
+#include <QMap>
+#include <QRegularExpression>
 
 #include <algorithm>
+#include <tuple>
 #include <cctype>
 #include <cmath>
 
 #include "log_analyzers.h"
+#include "athena_version.h"
 
 namespace loganalysis
 {
@@ -47,27 +51,34 @@ Stats statsOf(const std::vector<double>& values)
     return stats;
   }
 
-  stats.count = values.size();
-  stats.min = values.front();
-  stats.max = values.front();
   double sum = 0.0;
   double sumSquares = 0.0;
   for (double v : values)
   {
+    if (!std::isfinite(v))
+    {
+      continue;
+    }
+    if (stats.count++ == 0)
+    {
+      stats.min = stats.max = v;
+    }
     stats.min = std::min(stats.min, v);
     stats.max = std::max(stats.max, v);
     sum += v;
     sumSquares += v * v;
   }
-  stats.mean = sum / static_cast<double>(values.size());
-  stats.rms = std::sqrt(sumSquares / static_cast<double>(values.size()));
-  const double variance = std::max(0.0, sumSquares / static_cast<double>(values.size()) - stats.mean * stats.mean);
+  if (!stats.valid()) return stats;
+  stats.mean = sum / static_cast<double>(stats.count);
+  stats.rms = std::sqrt(sumSquares / static_cast<double>(stats.count));
+  const double variance = std::max(0.0, sumSquares / static_cast<double>(stats.count) - stats.mean * stats.mean);
   stats.stdev = std::sqrt(variance);
   return stats;
 }
 
 double percentile(std::vector<double> values, double fraction)
 {
+  values.erase(std::remove_if(values.begin(), values.end(), [](double v) { return !std::isfinite(v); }), values.end());
   if (values.empty())
   {
     return 0.0;
@@ -118,8 +129,7 @@ Context::Context(const LogSource& log, double logStartUsec) : _log(log), _logSta
       _duration = median;
     }
   }
-  _flightStart = 0.0;
-  _flightEnd = 0.0;
+
 }
 
 namespace
@@ -242,10 +252,29 @@ bool Context::hasParameter(const char* name) const
   return false;
 }
 
-void Context::setFlightWindow(double start, double end)
+void Context::addFlight(double start, double end, bool landingObserved)
 {
-  _flightStart = start;
-  _flightEnd = end;
+  if (end > start && (_flights.isEmpty() || start >= _flights.last().end))
+  {
+    _flights.append({ start, end, landingObserved });
+  }
+}
+
+int Context::flightIndex(double time) const
+{
+  const auto it = std::upper_bound(_flights.cbegin(), _flights.cend(), time,
+                                  [](double t, const FlightInterval& f) { return t < f.end || (t == f.end && !f.landingObserved); });
+  return it != _flights.cend() && time >= it->start ? int(it - _flights.cbegin()) : -1;
+}
+
+double Context::airborneSeconds() const
+{
+  double seconds = 0;
+  for (const auto& flight : _flights)
+  {
+    seconds += flight.end - flight.start;
+  }
+  return seconds;
 }
 
 std::vector<double> Context::inFlight(const Signal& signal) const
@@ -258,20 +287,18 @@ std::vector<double> Context::inFlight(const Signal& signal) const
   out.reserve(signal.v.size());
   for (size_t i = 0; i < signal.v.size() && i < signal.t.size(); ++i)
   {
-    if (signal.t[i] >= _flightStart && signal.t[i] <= _flightEnd)
+    if (includeTime(signal.t[i]))
     {
       out.push_back(signal.v[i]);
     }
   }
-  // A window that catches nothing (sparse topic) is worse than no window.
+  // Retain the whole record for sparse topics with no airborne samples.
   return out.empty() ? signal.v : out;
 }
 
 namespace
 {
-// The report's table of contents, exactly as specified. Sections with no
-// analyzer yet are still listed, and say so - a silently missing section
-// would read as "nothing to report", which is not the same thing.
+// Stable internal IDs keep finding references independent of chapter ordering.
 struct SectionSpec
 {
   int number;
@@ -305,13 +332,11 @@ const SectionSpec kSections[] = {
   { 23, "Position Control", &analyzePositionControl },
   { 24, "Velocity Control", &analyzeVelocityControl },
   { 25, "Motor", &analyzeMotor },
-  { 26, "Actuator", nullptr },
   { 27, "ESC", &analyzeEsc },
   { 28, "Battery", &analyzeBattery },
   { 29, "Power System", &analyzePowerSystem },
   { 30, "RC", &analyzeRc },
   { 31, "Telemetry", &analyzeTelemetry },
-  { 32, "MAVLink", nullptr },
   { 33, "CPU", &analyzeCpu },
   { 34, "Memory", &analyzeMemory },
   { 35, "Scheduler", &analyzeScheduler },
@@ -319,8 +344,7 @@ const SectionSpec kSections[] = {
   { 37, "PX4 Events", &analyzeEvents },
   { 38, "Failsafe", &analyzeFailsafe },
   { 39, "Parameters", &analyzeParameters },
-  { 40, "Geofence", nullptr },
-  { 41, "Navigation", nullptr },
+  { 41, "Return to Launch (RTL)", &analyzeReturn },
   { 42, "Mission (execution)", &analyzeMissionExecution },
   { 43, "Environment", &analyzeEnvironment },
   { 44, "GPS Track", &analyzeGpsTrack },
@@ -330,8 +354,10 @@ const SectionSpec kSections[] = {
   { 48, "Risk", nullptr },          // synthesised below
   { 49, "Recommendation", nullptr },// synthesised below
   { 50, "Evidence", nullptr },      // synthesised below
-  { 51, "Human Diagnosis", nullptr },
-  { 52, "Historical Comparison", nullptr },
+  { 51, "Recorder extracts", nullptr },
+  { 52, "Pitch tracking and event review", &analyzeTrackingReview },
+  { 53, "Energy budget", &analyzeEnergyReview },
+  { 54, "ESC speed comparison", &analyzeRpmReview },
 };
 
 // How the report is presented. Sections keep their own numbering (they
@@ -346,27 +372,28 @@ struct ChapterSpec
 
 const std::initializer_list<ChapterSpec> kChapters = {
   { 0, "Flight Trajectory", {} },   // the headline ground track
-  { 1, "Executive Summary", {} },   // rendered from the findings
+  { 1, "Executive Summary", { 52, 53, 54 } },
   { 2, "Aircraft Configuration", { 1, 2 } },
   { 3, "Firmware Information", { 3 } },
   { 4, "Log Integrity Assessment", { 4 } },
   { 5, "Flight Timeline", {} },     // rendered from the timeline
   { 6, "Flight Phase Analysis", { 5, 6, 7 } },
-  { 7, "Navigation Performance", { 8, 9, 10, 44, 40, 41, 42 } },
+  { 7, "Navigation Performance", { 8, 9, 10, 44, 41, 42 } },
   { 8, "Sensor Health", { 13, 14, 15, 16, 17, 18, 19, 43 } },
   { 9, "State Estimation (EKF)", { 20 } },
   { 10, "Flight Control Performance", { 11, 12, 21, 22, 23, 24 } },
-  { 11, "Actuator & Propulsion", { 25, 26, 27 } },
+  { 11, "Actuator & Propulsion", { 25, 27 } },
   { 12, "Power System", { 28, 29 } },
-  { 13, "Communication System", { 30, 31, 32 } },
+  { 13, "Communication System", { 30, 31 } },
   { 14, "Flight Computer Health", { 33, 34, 35, 36 } },
   { 15, "Event Timeline", { 37, 38 } },
   { 16, "Anomaly Detection", { 45 } },
-  { 17, "Failure Analysis", { 46 } },
-  { 18, "Root Cause Analysis", { 47 } },
+  { 17, "Critical Findings", { 46 } },
+  { 18, "Diagnostic Hypotheses", { 47 } },
   { 19, "Risk Assessment", { 48 } },
   { 20, "Corrective Action", { 49 } },
-  { 21, "Appendix", { 39, 50, 51, 52 } },
+  { 21, "Evidence and Methods", { 39, 50 } },
+  { 22, "Recorder Appendix", { 51 } },
 };
 
 int rankOf(Severity severity)
@@ -420,7 +447,7 @@ void synthesise(Report& report)
         anomalies->findings.append(finding);
       }
     }
-    anomalies->severity = anomalies->findings.isEmpty() ? Severity::Ok : Severity::Warning;
+    anomalies->severity = anomalies->findings.isEmpty() ? (report.okCount ? Severity::Ok : Severity::NoData) : Severity::Warning;
     for (const Finding& finding : anomalies->findings)
     {
       anomalies->severity = worse(anomalies->severity, finding.severity);
@@ -439,9 +466,9 @@ void synthesise(Report& report)
         faults->findings.append(finding);
       }
     }
-    faults->severity = faults->findings.isEmpty() ? Severity::Ok : Severity::Critical;
-    faults->summary = faults->findings.isEmpty() ? "No fault-level condition found."
-                                                  : QString("%1 fault-level conditions.").arg(faults->findings.size());
+    faults->severity = faults->findings.isEmpty() ? Severity::Info : Severity::Critical;
+    faults->summary = faults->findings.isEmpty() ? "No critical finding recorded."
+                                                  : QString("Critical findings: %1.").arg(faults->findings.size());
   }
 
   if (Section* root = sectionByNumber(report, 47))
@@ -461,44 +488,30 @@ void synthesise(Report& report)
     // Ordered most-specific first: the first chain that matches is the
     // one reported, so "vibration -> estimator" wins over "estimator" alone.
     static const Chain kChains[] = {
-      { "vibration", "Estimation", "Vibration is the likely root cause of the estimator anomaly",
-        "High airframe vibration aliases into the accelerometers, which inflates EKF innovations and "
-        "degrades the position/velocity estimate." },
-      { "vibration", "Control", "Vibration is the likely root cause of the control anomaly",
-        "Vibration corrupts the rate estimate the controller closes the loop on, which shows up as "
-        "tracking error before it shows up as an attitude excursion.", true, false },
-      { "GPS", "Estimation", "GPS quality is the likely root cause of the estimator anomaly",
-        "Loss of fix or a degraded solution removes the position aiding the EKF depends on." },
-      { "Voltage sag", "Propulsion", "Power delivery is the likely root cause of the propulsion anomaly",
-        "Voltage collapsing under load limits available thrust, which the mixer answers with more "
-        "output until it saturates." },
-      { "Attitude excursion", "Failsafe", "Loss of control ending in a failsafe",
-        "The vehicle left its commanded attitude and a failsafe followed - the failsafe is the "
-        "consequence, so the attitude excursion is where to start reading." },
-      { "clipping", "Control", "Accelerometer saturation is the likely root cause of the control anomaly",
-        "Clipped accelerometer samples are lost data: the controller and estimator both work from a "
-        "corrupted picture of the airframe for as long as it lasts.", true, false },
-      { "No control margin", "control anomaly", "Saturated actuators are the likely root cause of the control anomaly",
-        "The loop was already demanding everything the mixer could give, so its error is a shortage of "
-        "authority rather than a tuning problem - gains cannot buy thrust that is not there.", true, false },
-      { "Voltage sag", "control anomaly", "Power delivery is the likely root cause of the control anomaly",
-        "Voltage collapsing under load takes away the thrust the controller is asking for, and the loop "
-        "reports the shortfall as tracking error.", true, false },
-      { "Excessive vibration", "Rate control", "Vibration is the likely root cause of the rate loop's error",
-        "The rate loop closes on the gyro signal: vibration in that signal is fed straight back into the "
-        "motors, so the loop chases noise instead of the command.", true, false },
-      { "Control lag", "", "The loop is limited by actuator response, not by its gains",
-        "The response arrives late rather than wrong, which points at motor and ESC response time or at "
-        "gyro filtering, not at the PID values.", true, false },
-      { "Control oscillation", "", "Loop gains are too high for this airframe",
-        "Sustained ringing with real amplitude and no vibration behind it is the classic signature of too "
-        "much P or D in the loop that is ringing.", true, false },
-      { "control anomaly", "", "Control tuning is the remaining explanation",
-        "The loop tracks poorly while vibration, saturation and power delivery are all within limits, "
-        "which leaves the gains themselves - most often set too conservatively for the airframe.", false, true },
-      { "Motor imbalance", "", "Airframe or propulsion asymmetry",
-        "A persistent output imbalance means the airframe needs asymmetric thrust to hold level - a "
-        "bent arm, a damaged propeller, or a centre-of-gravity offset." },
+      { "vibration", "Estimation", "Vibration and estimation error",
+        "Compare vibration peaks with innovation spikes and IMU clipping." },
+      { "vibration", "Control", "Vibration and control error",
+        "Compare the error spectrum with gyro and motor frequencies.", true },
+      { "GPS", "Estimation", "GNSS aiding quality",
+        "Check whether fix degradation preceded the estimator warning." },
+      { "Voltage sag", "Propulsion", "Power delivery",
+        "Compare voltage minima with current and RPM under load." },
+      { "Attitude excursion", "Failsafe", "Attitude and failsafe timing",
+        "Establish the order of the attitude excursion and the failsafe transition." },
+      { "clipping", "Control", "Accelerometer clipping",
+        "Check for coincident clipping and tracking error.", true },
+      { "No control margin", "control anomaly", "Actuator saturation",
+        "Compare tracking error with saturation intervals.", true },
+      { "Voltage sag", "control anomaly", "Voltage under load",
+        "Compare tracking error with voltage minima and demand.", true },
+      { "Control lag", "", "Delayed response",
+        "Check timestamp alignment, filtering and actuator response.", true },
+      { "Control oscillation", "", "Possible periodic tracking error",
+        "Check for a persistent spectral peak during steady commands. Crossings alone cannot identify a gain issue.", true },
+      { "control anomaly", "", "Tracking error",
+        "Compare the command and response by flight mode, including setpoint availability.", false, true },
+      { "Motor imbalance", "", "Uneven motor loading",
+        "Compare RPM in steady hover with manoeuvres. Inspect motor mapping and load distribution." },
     };
 
     bool explainedControl = false;
@@ -518,7 +531,7 @@ void synthesise(Report& report)
       }
       explainedControl = explainedControl || chain.explainsControl;
       Finding finding;
-      finding.severity = Severity::Warning;
+      finding.severity = Severity::Info;
       finding.section = 47;
       finding.title = chain.conclusion;
       finding.detail = chain.explanation;
@@ -526,33 +539,28 @@ void synthesise(Report& report)
       finding.related.removeAll(QString());
       root->findings.append(finding);
     }
-    root->severity = root->findings.isEmpty() ? Severity::Ok : Severity::Warning;
+    root->severity = Severity::Info;
     root->summary = root->findings.isEmpty()
-                        ? "No cross-component causal chain matched; anomalies (if any) look independent."
-                        : "Causal chains linking the anomalies below.";
+                        ? "No diagnostic rule matched."
+                        : "Possible explanations based on finding labels. Timing and causality require independent verification.";
   }
 
   if (Section* risk = sectionByNumber(report, 48))
   {
-    Severity level = Severity::Ok;
-    for (const Finding& finding : report.findings)
-    {
-      level = worse(level, finding.severity);
-    }
+    const Severity level = report.overall;
     risk->severity = level;
     if (level == Severity::Critical)
     {
-      risk->summary = "High: at least one measurement crossed a critical limit. Do not fly again until "
-                      "the findings below are resolved.";
+      risk->summary = "Critical threshold exceeded. Review the affected signals, phase and event timing.";
     }
     else if (level == Severity::Warning)
     {
-      risk->summary = "Medium: measurements outside their normal band. The vehicle flew, but with less "
-                      "margin than it should have.";
+      risk->summary = "Review flagged measurements against the operating conditions and aircraft-specific limits.";
     }
     else
     {
-      risk->summary = "Low: every measurement that could be checked stayed inside its limits.";
+      risk->summary = report.okCount ? "No threshold exceeded in the evaluated sections. Coverage may be partial."
+                                     : "Insufficient measurements for an assessment.";
     }
   }
 
@@ -560,18 +568,18 @@ void synthesise(Report& report)
   {
     for (const Finding& finding : report.findings)
     {
-      if (finding.recommendation.isEmpty())
+      if (finding.recommendation.isEmpty() || finding.severity == Severity::Info)
       {
         continue;
       }
       Finding entry = finding;
       entry.detail = finding.recommendation;
-      entry.section = 49;
+      entry.recommendation.clear();
       recommendations->findings.append(entry);
     }
     recommendations->severity = recommendations->findings.isEmpty() ? Severity::Ok : Severity::Info;
     recommendations->summary = recommendations->findings.isEmpty()
-                                    ? "Nothing to action."
+                                    ? "No flagged finding carries a recommendation."
                                     : QString("%1 actions suggested.").arg(recommendations->findings.size());
   }
 
@@ -584,33 +592,146 @@ void synthesise(Report& report)
         continue;
       }
       Metric metric;
-      metric.name = QString("%1 (section %2)").arg(finding.title).arg(finding.section);
+      metric.name = finding.id + "   " + finding.title;
+      if (const Section* source = sectionByNumber(report, finding.section)) metric.note = source->title;
       metric.value = finding.evidence;
       evidence->metrics.append(metric);
     }
     evidence->severity = evidence->metrics.isEmpty() ? Severity::NoData : Severity::Info;
-    evidence->summary = "Measurements behind every finding above, for independent checking.";
-  }
-
-  if (Section* human = sectionByNumber(report, 51))
-  {
-    human->severity = Severity::NoData;
-    human->summary = "Reserved for the reviewer's own conclusion; this tool does not fill it in.";
-  }
-  if (Section* history = sectionByNumber(report, 52))
-  {
-    history->severity = Severity::NoData;
-    history->summary = "Needs a baseline of previous flights from the same airframe; not available from "
-                        "a single log.";
+    evidence->summary = "Finding IDs link the measurements, diagnostic review and recommended actions.";
+    AnalysisTable methods{ "Analysis scope", { "Method", "Interpretation" }, { 26, 74 }, {}, {} };
+    methods.rows = {
+      { "Time", "Seconds from the earliest topic timestamp. Landing transitions are excluded. Open intervals include the final sample." },
+      { "Flight selection", "Land detector transitions when available. Otherwise motor activity estimates one envelope. Sparse signals without airborne samples may use the whole log." },
+      { "Tracking", "Finite pairs with the most recent command in the same flight. RMSE weights samples equally. Peak times locate individual extremes." },
+      { "Vibration spectrum", "Longest airborne interval when known. Error crossing frequency is a separate screening estimate." },
+      { "Thresholds", "Paired limits list warning then critical. Rules are generic and require aircraft-specific validation." },
+      { "Missing data", "No data means the check could not run. Info is descriptive. Review signal coverage before interpreting OK." }
+    };
+    evidence->tables.append(methods);
   }
 }
 }  // namespace
+
+// Keep recorder-supplied strings out of the English edition when they use
+// unsupported scripts. Keep the original bytes and source digest unchanged.
+static void prepareEnglishEdition(Report& report)
+{
+  static const QRegularExpression unsupported(
+      QStringLiteral(R"([^\x09\x0A\x0D\x20-\x7E°²³µΩΔσπ±×·≈≤≥–—−→←…‘’“”])"));
+  auto clean = [](QString& text) {
+    if (text.contains(unsupported)) text = "[Recorder text omitted in English edition]";
+  };
+  auto list = [&](QStringList& values) { for (auto& v : values) clean(v); };
+  auto chart = [&](Chart& c) {
+    clean(c.title); clean(c.xLabel); clean(c.yLabel);
+    for (auto& s : c.series) clean(s.name);
+  };
+  auto findings = [&](QVector<Finding>& items) {
+    for (auto& f : items)
+    {
+      clean(f.title); clean(f.detail); clean(f.evidence); clean(f.recommendation); list(f.related);
+    }
+  };
+  auto events = [&](QVector<TimelineEntry>& items) {
+    for (auto& e : items) { clean(e.label); clean(e.detail); }
+  };
+  if (report.fileName.contains(unsupported)) report.fileName = "Flight log (original name omitted)";
+  clean(report.vehicle); clean(report.firmware);
+  chart(report.headlineChart);
+  findings(report.findings);
+  events(report.timeline);
+  for (auto& s : report.sections)
+  {
+    clean(s.title); clean(s.summary); list(s.sources);
+    findings(s.findings);
+    events(s.timeline);
+    for (auto& c : s.charts) chart(c);
+    for (auto& m : s.metrics) { clean(m.name); clean(m.value); clean(m.unit); clean(m.note); }
+    for (auto& t : s.tables)
+    {
+      clean(t.title); clean(t.note); list(t.headers);
+      for (auto& row : t.rows) list(row);
+    }
+    for (auto& m : s.matrix)
+    {
+      clean(m.information); clean(m.rawData); clean(m.derivedMetric);
+      clean(m.detection); clean(m.related); clean(m.conclusion);
+    }
+    for (auto& block : s.texts)
+    {
+      clean(block.title);
+      clean(block.note);
+      auto lines = block.text.split('\n');
+      list(lines);
+      block.text = lines.join('\n');
+    }
+  }
+}
+
+// Recorder levels and flight screening grades describe different things.
+// Keep all messages in file order and count repeated reports by producer.
+static void analyzeRecorderMessages(const Context& context, Section& recorder)
+{
+  struct Group
+  {
+    int count = 0;
+    int airborne = 0;
+    double first = 0;
+    double last = 0;
+  };
+  const auto& messages = context.log().logs();
+  recorder.severity = Severity::Info;
+  AnalysisTable extracts{ "Messages in file order", { "Time (s)", "Level", "Message" }, { 12, 15, 73 }, {}, {} };
+  QMap<std::tuple<QString, QString, QString>, Group> groups;
+  int warnings = 0, errors = 0, lost = 0;
+  for (const auto& msg : messages)
+  {
+    const double t = context.toRelative(msg.timestamp);
+    const QString level = LogSource::MessageLog::levelName(msg.level);
+    const QString text = QString::fromStdString(msg.message);
+    extracts.rows.append(QStringList{ QString::number(t, 'f', 3), level, text });
+    if (level == "WARNING") ++warnings;
+    else if (level == "ERROR" || level == "CRITICAL" || level == "ALERT" || level == "EMERGENCY") ++errors;
+    else continue;
+    const int end = text.indexOf(']');
+    const QString module = text.startsWith('[') && end > 1 && end < 64 ? text.mid(1, end - 1) : "Unspecified";
+    const bool commandLoss = text.contains("vehicle_command lost", Qt::CaseInsensitive);
+    if (commandLoss) ++lost;
+    auto& g = groups[{ level, module, commandLoss ? "vehicle_command lost" : "Other messages" }];
+    if (!g.count) g.first = g.last = t;
+    ++g.count;
+    g.first = std::min(t, g.first);
+    g.last = std::max(t, g.last);
+    if (context.flightIndex(t) >= 0) ++g.airborne;
+  }
+  recorder.summary = QString("%1 messages, including %2 at ERROR or higher and %3 at WARNING.")
+                         .arg(messages.size()).arg(errors).arg(warnings);
+  if (lost) recorder.summary += QString(" %1 entries report vehicle_command lost.").arg(lost);
+  if (!extracts.rows.isEmpty()) recorder.tables.append(extracts);
+  if (groups.isEmpty()) return;
+  AnalysisTable counts{ "Recorder warnings and errors by source",
+    { "Level", "Source", "Message group", "Count", "Airborne", "First (s)", "Last (s)" },
+    { 13, 23, 22, 9, 11, 11, 11 }, {},
+    "Levels come from the recorder. Counts include repeated messages from different modules. "
+    "They cannot establish the number of independent faults or whether a command was executed." };
+  for (auto it = groups.cbegin(); it != groups.cend(); ++it)
+  {
+    const auto& g = it.value();
+    QStringList row{ std::get<0>(it.key()), std::get<1>(it.key()), std::get<2>(it.key()) };
+    row << QString::number(g.count) << (context.hasFlightWindow() ? QString::number(g.airborne) : "N/A")
+        << QString::number(g.first, 'f', 3) << QString::number(g.last, 'f', 3);
+    counts.rows.append(row);
+  }
+  recorder.tables.append(counts);
+}
 
 Report analyse(const LogSource& log, double logStartUsec, const QString& fileName)
 {
   Report report;
   report.fileName = fileName;
-  report.generated = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss");
+  report.generated = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+  report.analysisVersion = QString("Athena %1 / screening rules 2.1 / review 3").arg(ATHENA_VERSION);
 
   Context context(log, logStartUsec);
   report.logFormat = context.isDataflash() ? "ArduPilot dataflash (.bin)" : "PX4 ULog (.ulg)";
@@ -624,10 +745,6 @@ Report analyse(const LogSource& log, double logStartUsec, const QString& fileNam
     if (spec.analyzer)
     {
       spec.analyzer(context, section);
-    }
-    else if (section.summary.isEmpty())
-    {
-      section.summary = "No analyzer for this section yet.";
     }
 
     // A section's severity is the worst thing it found, unless the
@@ -643,20 +760,29 @@ Report analyse(const LogSource& log, double logStartUsec, const QString& fileNam
     report.sections.append(section);
   }
 
+  // Keep long raw extracts behind measurements and review actions.
+  Section* recorder = sectionByNumber(report, 51);
+  recorder->texts = std::move(sectionByNumber(report, 3)->texts);
+  analyzeRecorderMessages(context, *recorder);
+
   // Findings from the measuring sections, worst first, before the
   // synthesis sections read them back.
   for (Section& section : report.sections)
   {
+    for (Chart& chart : section.charts)
+    {
+      if (chart.xLabel == "time (s)") chart.flights = context.flights();
+    }
+    int index = 0;
     for (Finding& finding : section.findings)
     {
+      finding.id = QString("F%1-%2").arg(section.number, 2, 10, QChar('0')).arg(++index);
       finding.section = section.number;
       report.findings.append(finding);
     }
   }
   std::stable_sort(report.findings.begin(), report.findings.end(),
                     [](const Finding& a, const Finding& b) { return rankOf(a.severity) < rankOf(b.severity); });
-
-  synthesise(report);
 
   // Chapters, and the timeline the two timeline chapters read from.
   for (const ChapterSpec& spec : kChapters)
@@ -693,6 +819,7 @@ Report analyse(const LogSource& log, double logStartUsec, const QString& fileNam
 
   for (const Section& section : report.sections)
   {
+    if (section.number >= 45) continue;
     switch (section.severity)
     {
       case Severity::Critical: ++report.criticalCount; break;
@@ -703,6 +830,9 @@ Report analyse(const LogSource& log, double logStartUsec, const QString& fileNam
     }
     report.overall = worse(report.overall, section.severity);
   }
+
+  if (!report.okCount && !report.criticalCount && !report.warningCount) report.overall = Severity::NoData;
+  synthesise(report);
 
   if (const Section* vehicle = sectionByNumber(report, 2))
   {
@@ -724,6 +854,7 @@ Report analyse(const LogSource& log, double logStartUsec, const QString& fileNam
       }
     }
   }
+  prepareEnglishEdition(report);
   return report;
 }
 }  // namespace loganalysis

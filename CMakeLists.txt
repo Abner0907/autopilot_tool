@@ -158,6 +158,7 @@ set(ATHENA_SOURCES
     app/src/log_analysis.cpp
     app/src/log_analysis.h
     app/src/log_analyzers.cpp
+    app/src/log_flight_review.cpp
     app/src/log_analyzers.h
     app/src/log_batch_report.cpp
     app/src/log_batch_report.h
@@ -352,6 +353,22 @@ target_link_libraries(Athena PRIVATE
     Qt${QT_VERSION_MAJOR}::Network
     Qt${QT_VERSION_MAJOR}::SerialPort
 )
+
+# The offline exporter has its own entry point and no vehicle connection.
+if(NOT ANDROID)
+    add_executable(AthenaReport
+        app/src/log_report_cli.cpp app/src/log_report.cpp app/src/log_report_charts.cpp
+        app/src/log_analysis.cpp app/src/log_analyzers.cpp app/src/log_flight_review.cpp app/src/flight_modes.cpp
+        app/src/docx_writer.cpp app/src/pdf_outline.cpp
+        app/src/ulog_parser.cpp app/src/ulog_decrypt.cpp app/src/aes256.cpp
+        app/src/dataflash_parser.cpp
+    )
+    target_include_directories(AthenaReport PRIVATE app/src app/include ${ATHENA_GENERATED_DIR})
+    target_link_libraries(AthenaReport PRIVATE Qt${QT_VERSION_MAJOR}::Widgets)
+    if(MSVC AND QT_VERSION_MAJOR EQUAL 5)
+        target_compile_options(AthenaReport PRIVATE /FImsvc_stdext_compat.h)
+    endif()
+endif()
 
 # Joystick support (vehicle_ui's manual control), through SDL2 as
 # QGroundControl does it.

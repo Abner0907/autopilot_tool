@@ -59,6 +59,7 @@ public:
   double contentWidthInches() const;
 
   // level 0 is the document title, 1 and 2 are headings.
+  void addPageBreak() { _body += QStringLiteral("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>"); }
   void addHeading(const QString& text, int level, const QString& colour = QString());
   // Same, but with mixed formatting on one line - a section title
   // followed by its status. Still a real Word heading, so it shows up in
