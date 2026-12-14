@@ -127,8 +127,8 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   // Main 3-zone workspace container.
   auto* workspace = new QWidget(rightPane);
   auto* workspaceLayout = new QVBoxLayout(workspace);
-  workspaceLayout->setContentsMargins(16, 14, 16, 18);
-  workspaceLayout->setSpacing(14);
+  workspaceLayout->setContentsMargins(12, 11, 12, 10);
+  workspaceLayout->setSpacing(6);
 
   // --- Zone 1: TopVehicleBar (Vehicle info + forwarding | Attitude dial) ---
   workspaceLayout->addWidget(buildTopVehicleBar(workspace, stackVertically));
@@ -136,11 +136,11 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   // --- Zone 2: Middle 7:5 grid (Sensors + Params | File Transfer + Motor) ---
   auto* middleRow = new QBoxLayout(rowDirection);
   middleRow->setContentsMargins(0, 0, 0, 0);
-  middleRow->setSpacing(14);
+  middleRow->setSpacing(6);
 
   auto* leftColumn = new QVBoxLayout;
   leftColumn->setContentsMargins(0, 0, 0, 0);
-  leftColumn->setSpacing(14);
+  leftColumn->setSpacing(6);
 
   _statusPanel = new StatusPanel(_receiver, workspace);
   leftColumn->addWidget(AppTheme::makeCard("Raw sensors & GPS", _statusPanel, workspace));
@@ -153,7 +153,7 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
 
   auto* rightColumn = new QVBoxLayout;
   rightColumn->setContentsMargins(0, 0, 0, 0);
-  rightColumn->setSpacing(14);
+  rightColumn->setSpacing(6);
 
   _escFileTransferPanel = new EscFileTransferPanel(_receiver, workspace);
   rightColumn->addWidget(AppTheme::makeCard("MicroSD File Transfer", _escFileTransferPanel, workspace, nullptr,
@@ -169,32 +169,24 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   // --- Zone 3: Bottom 6:6 splitter (MAVLink Shell Console | Preflight Log) ---
   auto* bottomSplitter = new QSplitter(stackVertically ? Qt::Vertical : Qt::Horizontal, workspace);
   bottomSplitter->setChildrenCollapsible(false);
-  bottomSplitter->setHandleWidth(10);
+  bottomSplitter->setHandleWidth(6);
 
-  auto* consoleWrap = new QWidget(bottomSplitter);
-  auto* consoleWrapLayout = new QVBoxLayout(consoleWrap);
-  consoleWrapLayout->setContentsMargins(2, 2, 2, 6);
-  _consolePanel = new ConsolePanel(_receiver, consoleWrap);
-  auto* nshLabel = new QLabel("nsh>", consoleWrap);
+  _consolePanel = new ConsolePanel(_receiver, bottomSplitter);
+  auto* nshLabel = new QLabel("nsh>", bottomSplitter);
   nshLabel->setObjectName("dimLabel");
   QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
   mono.setPointSize(9);
   nshLabel->setFont(mono);
-  consoleWrapLayout->addWidget(AppTheme::makeCard("MAVLink Shell Console", _consolePanel, consoleWrap,
-                                                  makeMonoBadge("SERIAL_CONTROL", consoleWrap), nshLabel));
-  bottomSplitter->addWidget(consoleWrap);
+  bottomSplitter->addWidget(AppTheme::makeCard("MAVLink Shell Console", _consolePanel, bottomSplitter,
+                                               makeMonoBadge("SERIAL_CONTROL", bottomSplitter), nshLabel));
 
-  auto* logWrap = new QWidget(bottomSplitter);
-  auto* logWrapLayout = new QVBoxLayout(logWrap);
-  logWrapLayout->setContentsMargins(2, 2, 2, 6);
-  _statusTextPanel = new StatusTextPanel(_receiver, logWrap);
+  _statusTextPanel = new StatusTextPanel(_receiver, bottomSplitter);
   connect(_statusTextPanel, &StatusTextPanel::criticalCountChanged, this, [this](int count) {
     _criticalPreflightCount = count;
     updateSidebarPreflightCard();
   });
-  logWrapLayout->addWidget(AppTheme::makeCard("Preflight & Diagnostic Log", _statusTextPanel, logWrap,
-                                              _statusTextPanel->statusBadge(), _statusTextPanel->headerControls()));
-  bottomSplitter->addWidget(logWrap);
+  bottomSplitter->addWidget(AppTheme::makeCard("Preflight & Diagnostic Log", _statusTextPanel, bottomSplitter,
+                                               _statusTextPanel->statusBadge(), _statusTextPanel->headerControls()));
 
   bottomSplitter->setStretchFactor(0, 1);
   bottomSplitter->setStretchFactor(1, 1);
@@ -420,16 +412,14 @@ QWidget* MainWindow::buildTopVehicleBar(QWidget* parent, bool stackVertically)
 {
   auto* container = new QWidget(parent);
   auto* row = new QBoxLayout(stackVertically ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight, container);
-  row->setContentsMargins(2, 2, 2, 6);
-  row->setSpacing(14);
+  row->setContentsMargins(0, 0, 0, 0);
+  row->setSpacing(6);
 
   // Left card: vehicle identity, connect/disconnect actions, UUID + link
   // status, and UDP forwarding bar.
-  auto* infoCard = new QFrame(container);
-  infoCard->setObjectName("card");
-  AppTheme::applyCardShadow(infoCard);
+  auto* infoCard = AppTheme::createCardFrame(container);
   auto* infoLayout = new QVBoxLayout(infoCard);
-  infoLayout->setContentsMargins(16, 12, 16, 12);
+  infoLayout->setContentsMargins(20, 15, 20, 19);
   infoLayout->setSpacing(9);
 
   // Row 1: Firmware Version | Mode + Connect / Disconnect buttons.
@@ -519,11 +509,9 @@ QWidget* MainWindow::buildTopVehicleBar(QWidget* parent, bool stackVertically)
   row->addWidget(infoCard, /*stretch=*/9);
 
   // Right card: Attitude dial + telemetry readout (10-click unlock preserved).
-  auto* attCard = new QFrame(container);
-  attCard->setObjectName("card");
-  AppTheme::applyCardShadow(attCard);
+  auto* attCard = AppTheme::createCardFrame(container);
   auto* attLayout = new QVBoxLayout(attCard);
-  attLayout->setContentsMargins(14, 10, 14, 10);
+  attLayout->setContentsMargins(18, 13, 18, 17);
   attLayout->setSpacing(0);
 
   _attitudeIndicator = new AttitudeIndicator(_receiver, attCard);

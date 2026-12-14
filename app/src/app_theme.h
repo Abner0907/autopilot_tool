@@ -21,14 +21,15 @@ QString styleSheet();
 
 void apply(QWidget* root);
 
-// Wraps `content` in a Figma-style white rounded card (#ffffff, 1px #e2e6ef,
-// radius 16px) with an elevated drop shadow, bold title header, and optional
-// right-side badge/widget.
+// Creates an elevated white rounded card (#ffffff, radius 15px) with a
+// lightweight QPainter-rendered drop shadow (no QGraphicsEffect, so it stays
+// fast and glitch-free inside QGraphicsProxyWidget / Windows scaling).
+QFrame* createCardFrame(QWidget* parent);
+
+// Wraps `content` in a Figma-style elevated white rounded card with a bold
+// title header and optional right-side badge/widget.
 QFrame* makeCard(const QString& title, QWidget* content, QWidget* parent, QWidget* titleBadge = nullptr,
                  QWidget* headerRight = nullptr, bool showHeaderDivider = true);
-
-// Applies a consistent elevated drop shadow to a module card (#card).
-void applyCardShadow(QWidget* card);
 
 // Re-evaluates Qt stylesheet rules after a dynamic property changes.
 void repolish(QWidget* widget);

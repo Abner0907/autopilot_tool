@@ -2,10 +2,12 @@
 
 #include <QColor>
 #include <QFrame>
-#include <QGraphicsDropShadowEffect>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPainter>
 #include <QPalette>
+#include <QPen>
+#include <QRectF>
 #include <QStyle>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -122,9 +124,8 @@ QFrame#topHeader {
 
 /* ---- White rounded cards ---- */
 QFrame#card {
-  background: #ffffff;
-  border: 1px solid #e2e6ef;
-  border-radius: 16px;
+  background: transparent;
+  border: none;
 }
 QFrame#cardHeaderDivider {
   background: #ebeff6;
@@ -611,28 +612,80 @@ void AppTheme::repolish(QWidget* widget)
   widget->update();
 }
 
-void AppTheme::applyCardShadow(QWidget* card)
+namespace
 {
-  if (!card)
+// Lightweight elevated card container painted directly with QPainter.
+// Avoids QGraphicsDropShadowEffect completely: QGraphicsEffect inside
+// ScreenScaling's QGraphicsProxyWidget causes heavy CPU blur overhead and
+// partial/missing widget repaints on Windows.
+class ShadowCardFrame : public QFrame
+{
+public:
+  static constexpr int kPadLeft = 4;
+  static constexpr int kPadTop = 3;
+  static constexpr int kPadRight = 4;
+  static constexpr int kPadBottom = 7;
+
+  explicit ShadowCardFrame(QWidget* parent = nullptr) : QFrame(parent)
   {
-    return;
+    setObjectName("card");
+    setAttribute(Qt::WA_StyledBackground, false);
   }
-  auto* shadow = new QGraphicsDropShadowEffect(card);
-  shadow->setBlurRadius(20);
-  shadow->setOffset(0, 4);
-  shadow->setColor(QColor(15, 23, 42, 48));
-  card->setGraphicsEffect(shadow);
+
+protected:
+  void paintEvent(QPaintEvent*) override
+  {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing, true);
+
+    const QRectF cardRect =
+        QRectF(rect()).adjusted(kPadLeft + 0.5, kPadTop + 0.5, -(kPadRight + 0.5), -(kPadBottom + 0.5));
+    constexpr qreal kRadius = 15.0;
+
+    // 4-layer soft elevation shadow (bottom-weighted, crisp edge separation).
+    struct ShadowLayer
+    {
+      qreal spread;
+      qreal dy;
+      int alpha;
+    };
+    static constexpr ShadowLayer kLayers[] = {
+      { 3.5, 4.5, 10 },
+      { 2.2, 3.2, 18 },
+      { 1.1, 2.0, 26 },
+      { 0.3, 1.0, 32 },
+    };
+
+    p.setPen(Qt::NoPen);
+    for (const ShadowLayer& layer : kLayers)
+    {
+      QRectF sr = cardRect.adjusted(-layer.spread, -layer.spread * 0.4 + layer.dy, layer.spread,
+                                    layer.spread * 0.7 + layer.dy);
+      p.setBrush(QColor(15, 23, 42, layer.alpha));
+      p.drawRoundedRect(sr, kRadius + layer.spread * 0.5, kRadius + layer.spread * 0.5);
+    }
+
+    // Crisp white card surface + subtle slate hairline border.
+    p.setBrush(QColor(255, 255, 255));
+    p.setPen(QPen(QColor(0xd5, 0xdb, 0xe6), 1.0));
+    p.drawRoundedRect(cardRect, kRadius, kRadius);
+  }
+};
+}  // namespace
+
+QFrame* AppTheme::createCardFrame(QWidget* parent)
+{
+  return new ShadowCardFrame(parent);
 }
 
 QFrame* AppTheme::makeCard(const QString& title, QWidget* content, QWidget* parent, QWidget* titleBadge,
                            QWidget* headerRight, bool showHeaderDivider)
 {
-  auto* frame = new QFrame(parent);
-  frame->setObjectName("card");
-  applyCardShadow(frame);
+  auto* frame = createCardFrame(parent);
 
   auto* layout = new QVBoxLayout(frame);
-  layout->setContentsMargins(16, 12, 16, 14);
+  layout->setContentsMargins(16 + ShadowCardFrame::kPadLeft, 12 + ShadowCardFrame::kPadTop,
+                             16 + ShadowCardFrame::kPadRight, 14 + ShadowCardFrame::kPadBottom);
   layout->setSpacing(10);
 
   auto* head = new QHBoxLayout;
