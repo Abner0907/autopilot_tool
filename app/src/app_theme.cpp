@@ -14,9 +14,11 @@
 
 namespace
 {
+AppTheme::BackgroundPreset g_activePreset = AppTheme::BackgroundPreset::MintSage;
+
 const char* const kLightThemeQss = R"QSS(
 QWidget#athenaRoot {
-  background: rgba(241, 241, 241, 255);
+  background: __CANVAS__;
   color: #151e23;
 }
 
@@ -26,7 +28,7 @@ QLabel {
   background: transparent;
 }
 QLabel#pageTitle {
-  color: #000000;
+  color: __HEADER_TEXT__;
   font-size: 18px;
   font-weight: 700;
 }
@@ -45,16 +47,17 @@ QLabel#dimLabel {
   font-size: 11px;
 }
 QLabel#monoBadge {
-  color: #1b59f8;
-  background: #f2f7ff;
+  color: __ACCENT__;
+  background: __ACCENT_SOFT__;
   border-radius: 9px;
   padding: 2px 9px;
   font-size: 11px;
   font-weight: 600;
 }
 QLabel#subtleBadge {
-  color: #6b7280;
-  background: #f4f5f9;
+  color: #4b5563;
+  background: rgba(255, 255, 255, 215);
+  border: 1px solid __DIVIDER__;
   border-radius: 9px;
   padding: 2px 9px;
   font-size: 11px;
@@ -63,63 +66,68 @@ QLabel#subtleBadge {
 
 /* ---- Left persistent sidebar (BenchSidebar) ---- */
 QFrame#benchSidebar {
-  background: #ffffff;
-  border-right: 1px solid #c9ced8;
+  background: __SIDEBAR_BG__;
+  border-right: 1px solid __DIVIDER__;
 }
 QLabel#sidebarBrand {
-  color: #151e23;
+  color: __SIDEBAR_TEXT__;
   font-size: 15px;
   font-weight: 700;
 }
 QLabel#sidebarSub {
-  color: #7b8494;
+  color: __SIDEBAR_MUTED__;
   font-size: 11px;
   font-weight: 500;
 }
 QLabel#sidebarGroup {
-  color: #8b95a5;
+  color: __SIDEBAR_MUTED__;
   font-size: 10px;
   font-weight: 700;
   padding-left: 10px;
 }
 QPushButton#sidebarToggle {
-  background: #f5f6fa;
-  border: 1px solid #eff0f6;
+  background: __SIDEBAR_HOVER__;
+  border: 1px solid __DIVIDER__;
   border-radius: 8px;
   padding: 4px;
 }
 QPushButton#sidebarToggle:hover {
-  background: #eef2ff;
-  border-color: #d6e4ff;
+  background: __ACCENT_SOFT__;
+  border-color: __ACCENT_SOFT_BORDER__;
 }
 QPushButton#navItem {
   background: transparent;
   border: none;
   border-radius: 11px;
-  color: #4b5563;
+  color: __SIDEBAR_NAV_TEXT__;
   font-size: 13px;
   font-weight: 600;
   padding: 9px 12px;
   text-align: left;
 }
 QPushButton#navItem:hover {
-  background: #f5f6fa;
-  color: #000000;
+  background: __SIDEBAR_HOVER__;
+  color: __SIDEBAR_TEXT__;
 }
 QPushButton#navItem[active="true"] {
-  background: rgba(27, 89, 248, 25);
-  color: #1b59f8;
+  background: __ACCENT_SOFT__;
+  color: __ACCENT__;
 }
 QFrame#sidebarStatusCard {
-  background: #f9fafe;
-  border: 1px solid #cfd5e2;
+  background: __SIDEBAR_STATUS_BG__;
+  border: 1px solid __DIVIDER__;
   border-radius: 14px;
 }
 
 /* ---- Top header bar ---- */
 QFrame#topHeader {
-  background: rgba(241, 241, 241, 255);
-  border-bottom: 1px solid #c9ced8;
+  background: __HEADER_BG__;
+  border-bottom: 1px solid __DIVIDER__;
+}
+QFrame#themeSwitcher {
+  background: rgba(255, 255, 255, 235);
+  border: 1px solid __DIVIDER__;
+  border-radius: 13px;
 }
 
 /* ---- White rounded cards ---- */
@@ -132,7 +140,7 @@ QFrame#cardHeaderDivider {
   border: none;
 }
 QFrame#subCard {
-  background: #f9fafe;
+  background: __SUBCARD__;
   border: 1px solid #e5e9f2;
   border-radius: 12px;
 }
@@ -155,12 +163,12 @@ QLabel#metricCaption {
   font-weight: 500;
 }
 QLabel#metricValueBlue {
-  color: #1b59f8;
+  color: __ACCENT__;
   font-size: 15px;
   font-weight: 700;
 }
 QLabel#uuidValue {
-  color: #1b59f8;
+  color: __ACCENT__;
   font-size: 12px;
   font-weight: 700;
 }
@@ -190,17 +198,17 @@ QPushButton:disabled {
 }
 
 QPushButton#primary {
-  background: #1b59f8;
-  border: 1px solid #1b59f8;
+  background: __ACCENT__;
+  border: 1px solid __ACCENT__;
   color: #ffffff;
 }
 QPushButton#primary:hover {
-  background: #1447cc;
-  border-color: #1447cc;
+  background: __ACCENT_HOVER__;
+  border-color: __ACCENT_HOVER__;
   color: #ffffff;
 }
 QPushButton#primary:pressed {
-  background: #103bb0;
+  background: __ACCENT_HOVER__;
 }
 QPushButton#primary:disabled {
   background: #dbe6ff;
@@ -209,13 +217,13 @@ QPushButton#primary:disabled {
 }
 
 QPushButton#softPrimary {
-  background: #eef3ff;
-  border: 1px solid #d6e4ff;
-  color: #1b59f8;
+  background: __ACCENT_SOFT__;
+  border: 1px solid __ACCENT_SOFT_BORDER__;
+  color: __ACCENT__;
 }
 QPushButton#softPrimary:hover {
-  background: #1b59f8;
-  border-color: #1b59f8;
+  background: __ACCENT__;
+  border-color: __ACCENT__;
   color: #ffffff;
 }
 QPushButton#softPrimary:disabled {
@@ -294,7 +302,7 @@ QPushButton#filterTab:hover {
   background: #ebedf5;
 }
 QPushButton#filterTab[active="true"] {
-  background: #1b59f8;
+  background: __ACCENT__;
   color: #ffffff;
 }
 
@@ -391,8 +399,8 @@ QCheckBox::indicator:hover {
   border-color: #1b59f8;
 }
 QCheckBox::indicator:checked {
-  background: #1b59f8;
-  border-color: #1b59f8;
+  background: __ACCENT__;
+  border-color: __ACCENT__;
   image: url(:/icons/check.png);
 }
 QCheckBox#dangerCheck::indicator:checked {
@@ -411,12 +419,12 @@ QSlider::groove:horizontal {
   border-radius: 3px;
 }
 QSlider::sub-page:horizontal {
-  background: #1b59f8;
+  background: __ACCENT__;
   border-radius: 3px;
 }
 QSlider::handle:horizontal {
   background: #ffffff;
-  border: 2px solid #1b59f8;
+  border: 2px solid __ACCENT__;
   width: 14px;
   height: 14px;
   margin: -5px 0;
@@ -448,7 +456,7 @@ QProgressBar {
   max-height: 22px;
 }
 QProgressBar::chunk {
-  background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #4c82fb, stop:1 #1b59f8);
+  background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 __ACCENT__, stop:1 __ACCENT_HOVER__);
   border-radius: 9px;
 }
 
@@ -566,19 +574,105 @@ QScrollBar::add-page, QScrollBar::sub-page {
 )QSS";
 }  // namespace
 
-QPalette AppTheme::lightPalette()
+const QVector<AppTheme::PresetInfo>& AppTheme::presets()
 {
+  static const QVector<PresetInfo> kPresets = {
+    { BackgroundPreset::MintSage, "mint_sage", "Mint Tech (科技薄荷绿 · 默认)",
+      "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #cfece0, stop:1 #b5dfd0)", "#c3e6d8",
+      "qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #d8f1e7, stop:1 #c4e6d9)", "#0b2e23",
+      "#eef9f4", "#0c2b21", "#4b7466", "#255244", "#dff2ea", "#e2f5ec",
+      "#10b981", "#a3d3c0", "#a9d6c4", "#eef8f4",
+      "#0b875b", "#086a47", "#daf4e9", "#a7e3cb", false },
+
+    { BackgroundPreset::CyberBlue, "cyber_blue", "Cyber Blue (赛博科技蓝)",
+      "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #cadcf8, stop:1 #b0cbf5)", "#bdd4f6",
+      "qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #d5e4fb, stop:1 #bfd6f8)", "#0e2246",
+      "#eff5ff", "#0f2347", "#536e96", "#2a4570", "#dfebff", "#e2edff",
+      "#2563eb", "#a7c3ee", "#adc7ee", "#eef4ff",
+      "#1b59f8", "#1342be", "#e0ebff", "#b8d0ff", false },
+
+    { BackgroundPreset::CarbonObsidian, "carbon_obsidian", "Carbon Obsidian (暗夜曜石科技)",
+      "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #1e293b, stop:1 #0f172a)", "#172033",
+      "qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #1e293b, stop:1 #162033)", "#f1f5f9",
+      "#162032", "#f1f5f9", "#94a3b8", "#cbd5e1", "#243249", "#1e2c42",
+      "#1e293b", "#334155", "#475569", "#f2f6fc",
+      "#0284c7", "#0369a1", "#e0f2fe", "#7dd3fc", true },
+
+    { BackgroundPreset::QuantumViolet, "quantum_violet", "Quantum Violet (量子星云紫)",
+      "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #d7cef7, stop:1 #c1b3f2)", "#ccc0f5",
+      "qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #dfd8fa, stop:1 #cec2f6)", "#211542",
+      "#f5f2ff", "#221642", "#6c5d94", "#3d2e6b", "#e9e3fc", "#ece6fd",
+      "#7c3aed", "#b9aae8", "#bfb2ea", "#f4f1fd",
+      "#6d28d9", "#541db0", "#ede9fe", "#c4b5fd", false },
+
+    { BackgroundPreset::DeepTeal, "deep_teal", "Deep Teal (深海激光青)",
+      "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #143c44, stop:1 #0a242b)", "#0f3038",
+      "qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #153f47, stop:1 #0e2e36)", "#ecfeff",
+      "#0e2e36", "#ecfeff", "#8ec5cc", "#c7ebef", "#184650", "#143b44",
+      "#0d9488", "#235761", "#2c6670", "#eff9fa",
+      "#0d9488", "#0f766e", "#ccfbf1", "#5eead4", true },
+
+    { BackgroundPreset::TitaniumGray, "titanium_gray", "Titanium Gray (钛金工业灰)",
+      "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #d1d8e2, stop:1 #bcc6d4)", "#c6cfdc",
+      "qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #dae0e8, stop:1 #c8d1dd)", "#151e23",
+      "#f1f4f8", "#151e23", "#5c6778", "#334155", "#e2e7ef", "#e6ebf2",
+      "#64748b", "#aeb9c9", "#b5c0cf", "#f3f6fa",
+      "#2563eb", "#1d4ed8", "#dbeafe", "#93c5fd", false },
+
+    { BackgroundPreset::ChampagneGold, "champagne_gold", "Champagne Gold (土豪金)",
+      "qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #f3e4bc, stop:1 #e5cc90)", "#ecd8a6",
+      "qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #f7ebd0, stop:1 #ebd7a5)", "#3b2806",
+      "#fdf9ee", "#3b2806", "#8c6d2e", "#5e4512", "#f6ebd0", "#f8eed6",
+      "#d4a017", "#dac187", "#dfc892", "#fcf8ee",
+      "#b8860b", "#966b07", "#f8ebd0", "#e6cb8c", false },
+  };
+  return kPresets;
+}
+
+const AppTheme::PresetInfo& AppTheme::presetInfo(BackgroundPreset preset)
+{
+  const auto& list = presets();
+  for (const PresetInfo& info : list)
+  {
+    if (info.preset == preset)
+    {
+      return info;
+    }
+  }
+  return list.first();
+}
+
+AppTheme::BackgroundPreset AppTheme::presetFromId(const QString& id)
+{
+  for (const PresetInfo& info : presets())
+  {
+    if (id == QLatin1String(info.id))
+    {
+      return info.preset;
+    }
+  }
+  return BackgroundPreset::MintSage;
+}
+
+QString AppTheme::presetId(BackgroundPreset preset)
+{
+  return QString::fromLatin1(presetInfo(preset).id);
+}
+
+QPalette AppTheme::lightPalette(BackgroundPreset preset)
+{
+  const PresetInfo& info = presetInfo(preset);
   QPalette p;
-  p.setColor(QPalette::Window, QColor(241, 241, 241));
+  p.setColor(QPalette::Window, QColor(info.windowColorHex));
   p.setColor(QPalette::WindowText, QColor("#151e23"));
   p.setColor(QPalette::Base, QColor("#ffffff"));
-  p.setColor(QPalette::AlternateBase, QColor("#f9fafe"));
+  p.setColor(QPalette::AlternateBase, QColor(info.subCardHex));
   p.setColor(QPalette::Text, QColor("#151e23"));
   p.setColor(QPalette::Button, QColor("#ffffff"));
   p.setColor(QPalette::ButtonText, QColor("#151e23"));
-  p.setColor(QPalette::Highlight, QColor("#1b59f8"));
+  p.setColor(QPalette::Highlight, QColor(info.accentHex));
   p.setColor(QPalette::HighlightedText, Qt::white);
-  p.setColor(QPalette::Link, QColor("#1b59f8"));
+  p.setColor(QPalette::Link, QColor(info.accentHex));
 #if QT_VERSION >= QT_VERSION_CHECK(5, 12, 0)
   p.setColor(QPalette::PlaceholderText, QColor("#9ca3af"));
 #endif
@@ -588,17 +682,36 @@ QPalette AppTheme::lightPalette()
   return p;
 }
 
-QString AppTheme::styleSheet()
+QString AppTheme::styleSheet(BackgroundPreset preset)
 {
-  return QString::fromUtf8(kLightThemeQss);
+  const PresetInfo& info = presetInfo(preset);
+  QString qss = QString::fromUtf8(kLightThemeQss);
+  qss.replace(QStringLiteral("__CANVAS__"), QLatin1String(info.canvasBg));
+  qss.replace(QStringLiteral("__HEADER_BG__"), QLatin1String(info.headerBg));
+  qss.replace(QStringLiteral("__HEADER_TEXT__"), QLatin1String(info.headerTextHex));
+  qss.replace(QStringLiteral("__SIDEBAR_BG__"), QLatin1String(info.sidebarBg));
+  qss.replace(QStringLiteral("__SIDEBAR_TEXT__"), QLatin1String(info.sidebarTextHex));
+  qss.replace(QStringLiteral("__SIDEBAR_MUTED__"), QLatin1String(info.sidebarMutedHex));
+  qss.replace(QStringLiteral("__SIDEBAR_NAV_TEXT__"), QLatin1String(info.sidebarNavTextHex));
+  qss.replace(QStringLiteral("__SIDEBAR_HOVER__"), QLatin1String(info.sidebarHoverBg));
+  qss.replace(QStringLiteral("__SIDEBAR_STATUS_BG__"), QLatin1String(info.sidebarStatusBg));
+  qss.replace(QStringLiteral("__DIVIDER__"), QLatin1String(info.dividerHex));
+  qss.replace(QStringLiteral("__SUBCARD__"), QLatin1String(info.subCardHex));
+  qss.replace(QStringLiteral("__ACCENT__"), QLatin1String(info.accentHex));
+  qss.replace(QStringLiteral("__ACCENT_HOVER__"), QLatin1String(info.accentHoverHex));
+  qss.replace(QStringLiteral("__ACCENT_SOFT__"), QLatin1String(info.accentSoftBg));
+  qss.replace(QStringLiteral("__ACCENT_SOFT_BORDER__"), QLatin1String(info.accentSoftBorder));
+  return qss;
 }
 
-void AppTheme::apply(QWidget* root)
+void AppTheme::apply(QWidget* root, BackgroundPreset preset)
 {
+  g_activePreset = preset;
   root->setObjectName("athenaRoot");
   root->setAutoFillBackground(true);
-  root->setPalette(lightPalette());
-  root->setStyleSheet(styleSheet());
+  root->setPalette(lightPalette(preset));
+  root->setStyleSheet(styleSheet(preset));
+  root->update();
 }
 
 void AppTheme::repolish(QWidget* widget)
@@ -650,10 +763,10 @@ protected:
       int alpha;
     };
     static constexpr ShadowLayer kLayers[] = {
-      { 3.5, 4.5, 10 },
-      { 2.2, 3.2, 18 },
-      { 1.1, 2.0, 26 },
-      { 0.3, 1.0, 32 },
+      { 3.5, 4.0, 4 },
+      { 2.2, 2.8, 8 },
+      { 1.1, 1.8, 12 },
+      { 0.3, 0.8, 16 },
     };
 
     p.setPen(Qt::NoPen);
@@ -665,9 +778,10 @@ protected:
       p.drawRoundedRect(sr, kRadius + layer.spread * 0.5, kRadius + layer.spread * 0.5);
     }
 
-    // Crisp white card surface + subtle slate hairline border.
+    // Crisp white card surface + subtle theme-harmonized hairline border.
+    const AppTheme::PresetInfo& info = AppTheme::presetInfo(g_activePreset);
     p.setBrush(QColor(255, 255, 255));
-    p.setPen(QPen(QColor(0xd5, 0xdb, 0xe6), 1.0));
+    p.setPen(QPen(QColor(info.cardBorderHex), 1.0));
     p.drawRoundedRect(cardRect, kRadius, kRadius);
   }
 };

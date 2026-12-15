@@ -5,6 +5,7 @@
 #include <QMainWindow>
 #include <memory>
 
+#include "app_theme.h"
 #include "mavlink_link.h"
 #include "mavlink_forwarder.h"
 #include "mavlink_receiver.h"
@@ -67,6 +68,8 @@ private:
   QWidget* buildTopVehicleBar(QWidget* parent, bool stackVertically);
   QWidget* buildForwardingRow(QWidget* parent);
   void setSidebarCollapsed(bool collapsed);
+  void applyThemePreset(AppTheme::BackgroundPreset preset, bool persist = true);
+  void updateThemeSwatchStyles();
   void updateConnectionChrome(bool connected, const QString& statusText, const QString& colorHint = QString());
   void updateSidebarPreflightCard();
 
@@ -88,6 +91,9 @@ private:
   QPushButton* _disconnectButton;
 
   // Persistent Figma BenchSidebar controls.
+  QWidget* _centralRoot = nullptr;
+  AppTheme::BackgroundPreset _themePreset = AppTheme::BackgroundPreset::MintSage;
+  QList<QPushButton*> _themeSwatchButtons;
   QFrame* _sidebarFrame = nullptr;
   QWidget* _sidebarBrandText = nullptr;
   QLabel* _sidebarGroupLabel = nullptr;

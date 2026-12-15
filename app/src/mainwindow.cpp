@@ -32,6 +32,7 @@ namespace
 constexpr char kForwardAddressKey[] = "forwarding/address";
 constexpr char kForwardPortKey[] = "forwarding/port";
 constexpr char kForwardEnabledKey[] = "forwarding/enabled";
+constexpr char kThemePresetKey[] = "ui/themePreset";
 
 QSettings appSettings()
 {
@@ -100,7 +101,9 @@ MainWindow::MainWindow(std::unique_ptr<MavlinkLink> link, QWidget* parent)
   _vehicleParamMetadata = new VehicleParamMetadata(_receiver, this);
 
   auto* central = new QWidget(this);
-  AppTheme::apply(central);
+  _centralRoot = central;
+  _themePreset = AppTheme::presetFromId(appSettings().value(kThemePresetKey, "mint_sage").toString());
+  AppTheme::apply(central, _themePreset);
 
   const bool stackVertically = ScreenScaling::preferVerticalStacking();
   const QBoxLayout::Direction rowDirection =
@@ -397,6 +400,32 @@ QWidget* MainWindow::buildTopHeader(QWidget* parent)
 
   layout->addStretch(1);
 
+  // Popular background color preset switcher (persisted in QSettings).
+  auto* themeBar = new QFrame(header);
+  themeBar->setObjectName("themeSwitcher");
+  auto* themeLayout = new QHBoxLayout(themeBar);
+  themeLayout->setContentsMargins(10, 4, 10, 4);
+  themeLayout->setSpacing(6);
+
+  auto* themeCaption = new QLabel("Theme", themeBar);
+  themeCaption->setObjectName("dimLabel");
+  themeLayout->addWidget(themeCaption);
+
+  _themeSwatchButtons.clear();
+  for (const AppTheme::PresetInfo& info : AppTheme::presets())
+  {
+    auto* swatch = new QPushButton(themeBar);
+    swatch->setFixedSize(16, 16);
+    swatch->setCursor(Qt::PointingHandCursor);
+    swatch->setToolTip(QString::fromUtf8(info.label));
+    const AppTheme::BackgroundPreset preset = info.preset;
+    connect(swatch, &QPushButton::clicked, this, [this, preset]() { applyThemePreset(preset); });
+    themeLayout->addWidget(swatch);
+    _themeSwatchButtons.append(swatch);
+  }
+  updateThemeSwatchStyles();
+  layout->addWidget(themeBar);
+
   _headerConnPill = new QLabel("Offline", header);
   _headerConnPill->setStyleSheet(AppTheme::connectionPillStyle(false));
   layout->addWidget(_headerConnPill);
@@ -406,6 +435,41 @@ QWidget* MainWindow::buildTopHeader(QWidget* parent)
   layout->addWidget(versionChip);
 
   return header;
+}
+
+void MainWindow::applyThemePreset(AppTheme::BackgroundPreset preset, bool persist)
+{
+  _themePreset = preset;
+  if (persist)
+  {
+    appSettings().setValue(kThemePresetKey, AppTheme::presetId(preset));
+  }
+  if (_centralRoot)
+  {
+    AppTheme::apply(_centralRoot, preset);
+    for (QFrame* card : _centralRoot->findChildren<QFrame*>("card"))
+    {
+      card->update();
+    }
+  }
+  updateSidebarPreflightCard();
+  updateThemeSwatchStyles();
+}
+
+void MainWindow::updateThemeSwatchStyles()
+{
+  const auto& list = AppTheme::presets();
+  for (int i = 0; i < _themeSwatchButtons.size() && i < list.size(); ++i)
+  {
+    const AppTheme::PresetInfo& info = list[i];
+    const bool selected = (info.preset == _themePreset);
+    _themeSwatchButtons[i]->setStyleSheet(
+        QStringLiteral("QPushButton { background: %1; border: %2px solid %3; border-radius: 8px; padding: 0px; }"
+                       "QPushButton:hover { border: 2px solid #1b59f8; }")
+            .arg(QLatin1String(info.swatchHex))
+            .arg(selected ? 2 : 1)
+            .arg(selected ? QStringLiteral("#1b59f8") : QStringLiteral("#9ca3af")));
+  }
 }
 
 QWidget* MainWindow::buildTopVehicleBar(QWidget* parent, bool stackVertically)
@@ -711,6 +775,11 @@ void MainWindow::updateSidebarPreflightCard()
     return;
   }
 
+  const AppTheme::PresetInfo& info = AppTheme::presetInfo(_themePreset);
+  const QString detailColor = info.darkChrome ? QStringLiteral("#94a3b8") : QStringLiteral("#6b7280");
+  const QString idleTitleColor = info.darkChrome ? QStringLiteral("#f1f5f9") : QStringLiteral("#151e23");
+  _sidebarStatusDetail->setStyleSheet(QStringLiteral("font-size: 11px; color: %1;").arg(detailColor));
+
   if (_criticalPreflightCount > 0)
   {
     _sidebarStatusTitle->setText(QString("Preflight Alerts (%1)").arg(_criticalPreflightCount));
@@ -726,7 +795,7 @@ void MainWindow::updateSidebarPreflightCard()
   else
   {
     _sidebarStatusTitle->setText("Waiting for Link");
-    _sidebarStatusTitle->setStyleSheet("font-size: 12px; font-weight: 700; color: #151e23;");
+    _sidebarStatusTitle->setStyleSheet(QStringLiteral("font-size: 12px; font-weight: 700; color: %1;").arg(idleTitleColor));
     _sidebarStatusDetail->setText("Click Connect... to open a serial, UDP, or TCP link.");
   }
 }
