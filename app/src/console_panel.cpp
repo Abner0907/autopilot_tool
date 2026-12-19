@@ -9,6 +9,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -70,7 +71,8 @@ ConsolePanel::ConsolePanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget
   grid->setHorizontalSpacing(6);
   grid->setVerticalSpacing(6);
   addQuickCommandButton(grid, 0, 0, "Bootloader Update", "bl_update /etc/extras/bootloader.bin");
-  addQuickCommandButton(grid, 0, 1, "Parameter Reset", "param reset_all");
+  auto* paramResetButton = addQuickCommandButton(grid, 0, 1, "Parameter Reset", QString());
+  paramResetButton->setToolTip("param reset_all");
   auto* escIdConfigButton = addQuickCommandButton(grid, 0, 2, "ESC ID Config", QString());
   auto* escVersionButton = addQuickCommandButton(grid, 0, 3, "ESC Version", QString());
 
@@ -87,6 +89,36 @@ ConsolePanel::ConsolePanel(MavlinkReceiver* receiver, QWidget* parent) : QWidget
   addQuickCommandButton(grid, 3, 0, "Px4io Status", "px4io status");
   auto* gpsVersionButton = addQuickCommandButton(grid, 3, 1, "Gps Version", QString());
   layout->addLayout(grid);
+
+  // Parameter Reset wipes all vehicle parameters to defaults, so require
+  // three explicit confirmations (defaulting to Cancel each time) before
+  // sending `param reset_all`.
+  connect(paramResetButton, &QPushButton::clicked, this, [this]() {
+    const QString prompts[3] = {
+      QStringLiteral("Warning: Executing \"param reset_all\" will reset ALL vehicle parameters to defaults, and all "
+                     "current parameters and calibrations will be lost.\n\n"
+                     "Are you sure you want to continue? (Confirmation 1 of 3)"),
+      QStringLiteral("Second Confirmation: Parameter reset cannot be undone. All existing vehicle parameters will be "
+                     "permanently lost and reset.\n\n"
+                     "Do you still want to reset all parameters? (Confirmation 2 of 3)"),
+      QStringLiteral("Final Confirmation: Clicking Yes will immediately send \"param reset_all\" to the vehicle and "
+                     "lose all current parameters.\n\n"
+                     "Confirm final execution? (Confirmation 3 of 3)"),
+    };
+
+    for (int step = 0; step < 3; ++step)
+    {
+      const QMessageBox::StandardButton reply = QMessageBox::warning(
+          this, QStringLiteral("Parameter Reset Confirmation (%1/3)").arg(step + 1), prompts[step],
+          QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+      if (reply != QMessageBox::Yes)
+      {
+        return;
+      }
+    }
+
+    sendCommand("param reset_all");
+  });
 
   // Same command as "Gps Status", but only its "u-blox firmware version"/
   // "u-blox protocol version" lines are worth surfacing on their own.
