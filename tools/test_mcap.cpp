@@ -51,11 +51,14 @@ const std::vector<double>& field(const LogSource::Timeseries& ts, const std::str
       return col.second;
   throw std::runtime_error("Missing " + name);
 }
-void expectError(const QString& path, const char* reason, const McapParser::Progress& progress = {})
+void expectError(const QString& path, const char* reason, const McapParser::Progress& progress = {},
+                 bool allowIncomplete = false)
 {
   try
   {
-    McapParser log(path, {}, progress);
+    McapParser::Options options;
+    options.allowIncomplete = allowIncomplete;
+    McapParser log(path, options, progress);
   }
   catch (const std::runtime_error& e)
   {
@@ -106,6 +109,20 @@ int main()
     expectError(path, "Truncated");
     write(file, wrap(data).chopped(1));
     expectError(path, "footer");
+    McapParser::Options recover;
+    recover.allowIncomplete = true;
+    require(McapParser(path, recover).incomplete(), "damaged footer must be reported");
+    write(file, wrap(chunk(1)).chopped(50));
+    expectError(path, "checksum", {}, true);
+    write(file, wrap(channels).chopped(50));
+    expectError(path, "No MCAP messages", {}, true);
+    write(file, wrap(data).chopped(50) + QByteArray(5, 'x'));
+    bool incomplete = false;
+    require(McapParser::catalog(path, &incomplete).size() == 2 && incomplete, "unfinished channel list");
+    require(McapParser(path, recover).info().at("MCAP skipped tail bytes") == "5", "short record header");
+    write(file, wrap(data));
+    require(McapParser::catalog(path, &incomplete).isEmpty() && !incomplete, "normal file after recovery");
+    require(!McapParser(path, recover).incomplete(), "complete file must stay complete");
     // Camera messages may be interleaved, out of order and outside the
     // numeric topic filter. Verify exact offsets before and after sorting.
     const auto schema = record(3, le<quint16>(8) + text("foxglove.CompressedImage") +
@@ -133,6 +150,27 @@ int main()
       McapParser logged(path, {{"/vio/pose"}, true});
       require(logged.cameras().at("/cam0/image").front().usec == 1000, "camera log time");
       require(McapParser(path, {{}, false, false}).cameras().empty(), "disabled camera indexing");
+    }
+    // An interrupted recorder can end at a complete chunk boundary (before
+    // its MessageIndex), or during the next record. Keep all valid frames.
+    for (bool chunked : {false, true})
+    {
+      const auto block = record(6, QByteArray(16, 0) + le<quint64>(images.size()) + le<quint32>(0) +
+                                      text("") + le<quint64>(images.size()) + images);
+      const auto complete = wrap(data + (chunked ? block : images)).chopped(50); // No DataEnd or footer.
+      for (const auto& tail : {QByteArray(), block.chopped(7)})
+      {
+        write(file, complete + tail);
+        expectError(path, "footer");
+        McapParser recovered(path, recover);
+        require(recovered.incomplete() && recovered.info().at("MCAP DataEnd") == "Missing" &&
+                    recovered.info().at("MCAP skipped tail bytes") == std::to_string(tail.size()),
+                "missing footer diagnostics");
+        const auto& frames = recovered.cameras().at("/cam0/image");
+        require(frames.size() == 2 && McapImageReader(path).imageBytes(frames.back()) == "abc",
+                "playback of unfinished file");
+        require(file.seek(0) && file.readAll() == complete + tail, "recovery modified source");
+      }
     }
     // Continuity must inspect all channels in file order, including when
     // playback indexing is disabled and Plot only imports the IMU.

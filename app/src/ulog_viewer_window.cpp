@@ -303,7 +303,8 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   calibrate->hide();
   calibrate->setToolTip("Open the current MCAP in VIO Calibration");
   connect(&calibration::Launcher::instance(), &calibration::Launcher::unlocked, this, [this] {
-    _calibrationButton->setVisible(_parser && _sourceFormat == "MCAP");
+    _calibrationButton->setVisible(_parser && _sourceFormat == "MCAP" &&
+                                   !static_cast<const McapParser*>(_parser.get())->incomplete());
   });
   connect(calibrate, &QPushButton::clicked, this, [this] {
     if (_parser && _sourceFormat == "MCAP")
@@ -974,6 +975,7 @@ void ULogViewerWindow::loadFile(const QString& path, bool chooseTopics)
                              .arg(_sourceFormat)
                              .arg(e.what()));
     _fileLabel->setText("No file loaded.");
+    _fileLabel->setToolTip({});
     _loadedPath.clear();
     _exportCsvButton->setEnabled(false);
     _fileWasEncrypted = false;
@@ -1024,6 +1026,7 @@ void ULogViewerWindow::loadFile(const QString& path, bool chooseTopics)
   _replayPanel->setTrack(&_replayTrack);
 
   _fileLabel->setText(QFileInfo(path).fileName());
+  _fileLabel->setToolTip({});
   _loadedPath = path;
   _exportCsvButton->setEnabled(true);
   // The button goes green while an encrypted log is open: nothing else on
@@ -1043,12 +1046,17 @@ void ULogViewerWindow::loadFile(const QString& path, bool chooseTopics)
       setPlotsUnderReplay(false);
     _tabs->setCurrentIndex(0);
     const auto* recording = static_cast<const McapParser*>(_parser.get());
+    if (recording->incomplete())
+    {
+      _fileLabel->setText("Incomplete  ·  " + QFileInfo(path).fileName());
+      _fileLabel->setToolTip("Read-only recovery. The recording may end early. See Info for details.");
+    }
     _cameras->setLog(recording, path, quint64(_logStartUsec));
     _showVideo->setVisible(_cameras->available());
     _health->setLog(recording, quint64(_logStartUsec));
     _showHealth->show();
 #if ATHENA_ENABLE_VIO_CALIBRATION
-    _calibrationButton->setVisible(calibration::Launcher::instance().isUnlocked());
+    _calibrationButton->setVisible(!recording->incomplete() && calibration::Launcher::instance().isUnlocked());
 #endif
     _showHealth->setChecked(showHealth);
   }

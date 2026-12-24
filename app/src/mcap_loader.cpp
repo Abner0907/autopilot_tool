@@ -24,7 +24,7 @@ namespace
 {
 bool choose(QWidget* parent, const QString& path, McapParser::Options& options, bool& showHealth)
 {
-  const auto catalog = McapParser::catalog(path);
+  const auto catalog = McapParser::catalog(path, &options.allowIncomplete);
   QDialog dialog(parent);
   dialog.setWindowTitle("Open MCAP - " + QFileInfo(path).fileName());
   auto* layout = new QVBoxLayout(&dialog);
@@ -62,6 +62,9 @@ bool choose(QWidget* parent, const QString& path, McapParser::Options& options, 
           ? "No topic summary. Channels will be discovered while loading."
           : "JSON numeric fields are plotted. Octopus stereo annotations provide frame match counts. Other encodings provide timing only.",
       &dialog);
+  if (options.allowIncomplete)
+    hint->setText("Incomplete recording. Athena will read complete records only. "
+                  "The last part may be missing. The original file will stay unchanged.");
   hint->setWordWrap(true);
   layout->addWidget(hint);
   auto* buttons = new QDialogButtonBox(QDialogButtonBox::Open | QDialogButtonBox::Cancel, &dialog);
@@ -133,6 +136,7 @@ std::unique_ptr<LogSource> loadMcap(QWidget* parent, const QString& path, bool c
   try
   {
     McapParser::Options options;
+    options.allowIncomplete = true; // Direct open skips the topic picker.
     if (chooseTopics && !choose(parent, path, options, showHealth))
       return {};
     QProgressDialog dialog("Reading " + QFileInfo(path).fileName(), "Cancel", 0, 100, parent);

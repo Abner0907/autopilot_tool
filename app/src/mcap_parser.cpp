@@ -82,27 +82,35 @@ struct Record
   int op;
   quint64 size;
 };
-Record next(QFile& file, qint64 end)
+// Only an unfinished final record can be skipped. Do not resynchronise
+// past damaged records or suppress decompression / checksum failures.
+Record next(QFile& file, qint64 end, bool allowTail = false)
 {
+  if (allowTail && end - file.pos() < 9)
+    return {-1, 0};
   check(end - file.pos() >= 9);
   const auto header = read(file, 9);
   Cursor c(header);
   Record r{c.get<quint8>(), c.get<quint64>()};
+  if (allowTail && r.size > quint64(end - file.pos()))
+    return {-1, 0};
   check(r.size <= quint64(end - file.pos()));
   return r;
 }
 
-quint64 openFile(QFile& file)
+quint64 openFile(QFile& file, bool* incomplete = nullptr)
 {
   check(file.open(QIODevice::ReadOnly), "Cannot open MCAP.");
   check(file.size() >= 45 && read(file, 8) == magic, "Invalid MCAP header.");
   check(file.seek(file.size() - 37));
   const auto footer = read(file, 37);
   Cursor c(footer);
-  check(c.get<quint8>() == Footer && c.get<quint64>() == 20 && footer.endsWith(magic),
-        "Incomplete MCAP footer. Check that recording has finished.");
+  const bool complete = c.get<quint8>() == Footer && c.get<quint64>() == 20 && footer.endsWith(magic);
+  check(complete || incomplete, "Incomplete MCAP footer. Check that recording has finished.");
+  if (incomplete)
+    *incomplete = !complete;
   check(file.seek(8));
-  return c.get<quint64>();
+  return complete ? c.get<quint64>() : 0;
 }
 
 quint32 crc32(const QByteArray& data)
@@ -369,18 +377,24 @@ bool McapParser::matches(const QByteArray& prefix)
   return prefix.startsWith(magic);
 }
 
-QMap<QString, QString> McapParser::catalog(const QString& path)
+QMap<QString, QString> McapParser::catalog(const QString& path, bool* incomplete)
 {
   QFile file(path);
-  const auto start = openFile(file);
-  const auto end = file.size() - 37;
-  // No summary: the streaming reader will discover channels as it goes.
-  if (!start || start >= quint64(end) || !file.seek(qint64(start)))
+  const auto start = openFile(file, incomplete);
+  const bool prefix = incomplete && *incomplete;
+  // Octopus declares channels before the first chunk. Bound this synchronous
+  // probe and defer the full scan to the cancellable import worker.
+  const auto end = prefix ? file.size() : file.size() - 37;
+  if (!prefix && (!start || start >= quint64(end) || !file.seek(qint64(start))))
     return {};
   QMap<QString, QString> result;
   while (file.pos() < end)
   {
-    const auto r = next(file, end);
+    const auto r = next(file, end, prefix);
+    if (prefix && (r.op != Header && r.op != Schema && r.op != Channel))
+      break;
+    if (prefix && quint64(file.pos()) + r.size > (4ULL << 20))
+      break;
     if (r.op != Channel)
     {
       check(file.seek(file.pos() + qint64(r.size)));
@@ -400,8 +414,9 @@ McapParser::McapParser(const QString& path, const Options& options, const Progre
 {
   _continuity.settings = options.continuity;
   QFile file(path);
-  openFile(file);
-  const qint64 end = file.size() - 37;
+  openFile(file, options.allowIncomplete ? &_incomplete : nullptr);
+  const qint64 end = file.size() - (_incomplete ? 0 : 37);
+  qint64 ignoredTail = 0;
   std::map<quint16, QString> schemas;
   std::map<quint16, ChannelInfo> channels;
   std::map<QString, Topic> topics;
@@ -518,7 +533,13 @@ McapParser::McapParser(const QString& path, const Options& options, const Progre
   {
     update();
     const bool first = file.pos() == 8;
-    const auto r = next(file, end);
+    const auto begin = file.pos();
+    const auto r = next(file, end, _incomplete);
+    if (r.op == -1)
+    {
+      ignoredTail = end - begin;
+      break;
+    }
     check(!first || r.op == Header, "Missing MCAP header record.");
     if (r.op == DataEnd)
     {
@@ -549,7 +570,13 @@ McapParser::McapParser(const QString& path, const Options& options, const Progre
     else
       check(file.seek(file.pos() + qint64(r.size)));
   }
-  check(finished, "Missing MCAP DataEnd.");
+  check(finished || _incomplete, "Missing MCAP DataEnd.");
+  if (_incomplete)
+  {
+    _info["MCAP recovery"] = "Incomplete file. Read-only scan of complete records. Recording may end early.";
+    _info["MCAP skipped tail bytes"] = std::to_string(ignoredTail);
+    _info["MCAP DataEnd"] = finished ? "Present" : "Missing";
+  }
   check(messages != 0, "No MCAP messages found in the selected topics.");
   _continuity.finish();
   for (auto& item : topics)
@@ -586,7 +613,10 @@ const McapParser::Frame* McapParser::nearest(const Frames& frames, quint64 usec,
 
 McapImageReader::McapImageReader(const QString& path) : _file(path)
 {
-  openFile(_file);
+  // Image offsets come from the parser, including its recovered frame index.
+  // The footer is irrelevant to a bounded read of one of those frames.
+  bool incomplete = false;
+  openFile(_file, &incomplete);
 }
 
 QByteArray McapImageReader::imageBytes(const McapParser::Frame& frame)

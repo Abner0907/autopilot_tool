@@ -39,10 +39,12 @@ public:
     bool useLogTime = false;
     bool indexImages = true; // independent of the numeric topic selection
     continuity::Settings continuity;
+    bool allowIncomplete = false; // Log Viewer only. Calibration and batch jobs stay strict.
   };
   using Progress = std::function<bool(int)>; // false cancels the load
   static bool matches(const QByteArray& prefix);
-  static QMap<QString, QString> catalog(const QString& path);
+  static QMap<QString, QString> catalog(const QString& path, bool* incomplete = nullptr);
+  bool incomplete() const { return _incomplete; }
   explicit McapParser(const QString& path, const Options& options, const Progress& progress = {});
 
   const std::map<std::string, Timeseries>& timeseries() const override { return _series; }
@@ -51,6 +53,7 @@ public:
   const std::vector<MessageLog>& logs() const override { return _logs; }
 
 private:
+  bool _incomplete = false;
   continuity::Report _continuity;
   Cameras _cameras;
   std::map<std::string, Timeseries> _series;

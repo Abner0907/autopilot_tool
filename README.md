@@ -415,6 +415,12 @@ arrays use WXYZ, except Octopus `/slam/frontend_stats/vio/q` which uses
 XYZW. Explicit `_xyzw` and `_wxyz` suffixes specify the order. Missing or
 zero quaternions produce no angle sample. Raw components remain available.
 
+Log Viewer opens recordings with a missing footer in read-only recovery mode.
+**Incomplete** marks the file. See **Info** for skipped tail bytes. Athena
+uses complete records only, checks chunk decoding and available chunk CRCs,
+and leaves the source file untouched. A missing tail can hide lost samples.
+Calibration and batch reports still require a completed file.
+
 The reader streams MCAP v0, including uncompressed, Zstd and LZ4 chunks.
 Install `libzstd-dev` and `liblz4-dev` before configuring CMake on Ubuntu
 to enable both codecs. Numeric and boolean JSON fields become curves.
