@@ -1,3 +1,7 @@
+#include "calibration_feature.h"
+#if ATHENA_ENABLE_VIO_CALIBRATION
+#include "calibration/launcher.h"
+#endif
 #include "mainwindow.h"
 
 #include "app_theme.h"
@@ -284,6 +288,9 @@ QWidget* MainWindow::buildSidebar(QWidget* parent)
     { "Parameter Viewer", ":/icons/nav_params.png", false, &MainWindow::onOpenParameterViewerClicked },
     { "Log Download", ":/icons/nav_logs.png", false, &MainWindow::onOpenLogDownloadClicked },
     { "Log Viewer", ":/icons/nav_ulog.png", false, &MainWindow::onOpenULogViewerClicked },
+#if ATHENA_ENABLE_VIO_CALIBRATION
+    { "VIO Calibration", ":/icons/nav_ulog.png", false, &MainWindow::onCalibrationClicked },
+#endif
     { "Firmware Upgrade", ":/icons/nav_firmware.png", false, &MainWindow::onOpenFirmwareUpgradeClicked },
   };
 
@@ -313,6 +320,14 @@ QWidget* MainWindow::buildSidebar(QWidget* parent)
         activateWindow();
       });
     }
+#if ATHENA_ENABLE_VIO_CALIBRATION
+    if (item.slot == &MainWindow::onCalibrationClicked)
+    {
+      auto& launcher = calibration::Launcher::instance();
+      btn->setVisible(launcher.isUnlocked());
+      connect(&launcher, &calibration::Launcher::unlocked, btn, &QWidget::show);
+    }
+#endif
     layout->addWidget(btn);
     _sidebarNavButtons.append(btn);
     _sidebarNavLabels.append(QString::fromLatin1(item.label));
@@ -432,6 +447,18 @@ QWidget* MainWindow::buildTopHeader(QWidget* parent)
 
   auto* versionChip = new QLabel(QLatin1String(ATHENA_VERSION), header);
   versionChip->setObjectName("subtleBadge");
+#if ATHENA_ENABLE_VIO_CALIBRATION
+  auto& launcher = calibration::Launcher::instance();
+  launcher.watchVersion(versionChip, this);
+  if (!_sidebarFrame)
+  {
+    auto* shortcut = new QPushButton("VIO Calibration", header);
+    shortcut->setVisible(launcher.isUnlocked());
+    connect(&launcher, &calibration::Launcher::unlocked, shortcut, &QWidget::show);
+    connect(shortcut, &QPushButton::clicked, this, &MainWindow::onCalibrationClicked);
+    layout->addWidget(shortcut);
+  }
+#endif
   layout->addWidget(versionChip);
 
   return header;
@@ -985,6 +1012,13 @@ void MainWindow::onOpenLogDownloadClicked()
   _logDownloadWindow->show();
   _logDownloadWindow->raise();
   _logDownloadWindow->activateWindow();
+}
+
+void MainWindow::onCalibrationClicked()
+{
+#if ATHENA_ENABLE_VIO_CALIBRATION
+  calibration::Launcher::instance().open();
+#endif
 }
 
 void MainWindow::onOpenULogViewerClicked()

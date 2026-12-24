@@ -1,3 +1,8 @@
+#include "calibration_feature.h"
+#if ATHENA_ENABLE_VIO_CALIBRATION
+#include "calibration/launcher.h"
+#include "athena_version.h"
+#endif
 #include "ulog_viewer_window.h"
 
 #include "continuity_panel.h"
@@ -291,6 +296,21 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   _showVideo->setToolTip("Show or hide the camera panel below the plots");
   _showVideo->hide();
   topRow->addWidget(_showVideo);
+#if ATHENA_ENABLE_VIO_CALIBRATION
+  auto* calibrate = new QPushButton("Calibrate…", this);
+  _calibrationButton = calibrate;
+  calibrate->setObjectName("mcapCalibration");
+  calibrate->hide();
+  calibrate->setToolTip("Open the current MCAP in VIO Calibration");
+  connect(&calibration::Launcher::instance(), &calibration::Launcher::unlocked, this, [this] {
+    _calibrationButton->setVisible(_parser && _sourceFormat == "MCAP");
+  });
+  connect(calibrate, &QPushButton::clicked, this, [this] {
+    if (_parser && _sourceFormat == "MCAP")
+      calibration::Launcher::instance().open(_loadedPath);
+  });
+  topRow->addWidget(calibrate);
+#endif
   _showHealth = new QCheckBox("VIO health", this);
   _showHealth->setObjectName("showVioHealth");
   _showHealth->setToolTip("Follow the MCAP playhead with VIO, stereo and filter diagnostics");
@@ -321,6 +341,16 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   _fileLabel = new QLabel("No file loaded.", this);
   _fileLabel->installEventFilter(this);  // hidden Properties tab - eventFilter()
   topRow->addWidget(_fileLabel, /*stretch=*/1);
+#if ATHENA_ENABLE_VIO_CALIBRATION
+  // A directly opened MCAP has no Vehicle Inspector header.
+  if (!parent)
+  {
+    auto* version = new QLabel(QLatin1String(ATHENA_VERSION), this);
+    version->setObjectName("subtleBadge");
+    calibration::Launcher::instance().watchVersion(version, this);
+    topRow->addWidget(version);
+  }
+#endif
   outerLayout->addLayout(topRow);
 
   auto* tabs = new QTabWidget(this);
@@ -868,6 +898,9 @@ void ULogViewerWindow::loadFile(const QString& path, bool chooseTopics)
     _tabs->setTabVisible(_tabs->indexOf(_paramTab), !mcap);
   _showHealth->setChecked(false);
   _showHealth->hide();
+#if ATHENA_ENABLE_VIO_CALIBRATION
+  _calibrationButton->hide();
+#endif
   _health->setLog(nullptr, 0);
   _showVideo->setChecked(false);
   _showVideo->hide();
@@ -1014,6 +1047,9 @@ void ULogViewerWindow::loadFile(const QString& path, bool chooseTopics)
     _showVideo->setVisible(_cameras->available());
     _health->setLog(recording, quint64(_logStartUsec));
     _showHealth->show();
+#if ATHENA_ENABLE_VIO_CALIBRATION
+    _calibrationButton->setVisible(calibration::Launcher::instance().isUnlocked());
+#endif
     _showHealth->setChecked(showHealth);
   }
   refresh3DViews();

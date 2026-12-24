@@ -38,6 +38,7 @@ public:
     QSet<QString> topics; // empty = all, including late channel definitions
     bool useLogTime = false;
     bool indexImages = true; // independent of the numeric topic selection
+    continuity::Settings continuity;
   };
   using Progress = std::function<bool(int)>; // false cancels the load
   static bool matches(const QByteArray& prefix);

@@ -1,3 +1,7 @@
+#include "calibration_feature.h"
+#if ATHENA_ENABLE_VIO_CALIBRATION
+#include "calibration/launcher.h"
+#endif
 #include <QApplication>
 #include <QIcon>
 #include <QTimer>
@@ -19,6 +23,19 @@ int main(int argc, char* argv[])
   ScreenScaling::applyApplicationScaling(app);
 
   const auto args = app.arguments();
+#if ATHENA_ENABLE_VIO_CALIBRATION
+  if (args.value(1) == "--calibrate")
+  {
+    // Keep offline startup, but require the same gesture as the sidebar.
+    MainWindow window(nullptr);
+    auto& launcher = calibration::Launcher::instance();
+    QObject::connect(&launcher, &calibration::Launcher::unlocked, &window,
+                     [path = args.value(2)] { calibration::Launcher::instance().open(path); });
+    ScreenScaling::fitContentToWindow(&window, 900, 700);
+    window.show();
+    return app.exec();
+  }
+#endif
   if ((args.size() == 2 && args[1].endsWith(".mcap", Qt::CaseInsensitive)) ||
       (args.size() == 3 && args[1] == "--plot"))
   {

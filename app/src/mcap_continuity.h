@@ -46,9 +46,16 @@ struct Stream
 
 // File-order diagnostics use log time for the common axis, even when the
 // plotter is using publish time or has imported only a subset of the topics.
+struct Settings
+{
+  QString imuTopic = "/imu/data";
+  double imuHz = 0, cameraHz = 0, imuGap = 0, cameraGap = 0;
+};
+
 class Report
 {
 public:
+  Settings settings;
   void channel(const QString& topic);
   bool observes(const QString& topic) const { return _streams.count(topic) != 0; }
   void message(const QString& topic, quint64 log, quint32 seq, const QJsonDocument& doc);

@@ -609,6 +609,98 @@ every mouse move), and dense curves are drawn with a **1px cosmetic pen**
 and antialiasing off, which keeps Qt on its fast raster path. Together
 these took a 6-curve / 700k-sample view from ~46 ms to ~1.4 ms per frame.
 
+## VIO Calibration
+
+Athena hides **VIO Calibration** and the MCAP **Calibrate…** shortcut
+until the top-right version badge is clicked ten times in succession and
+the password is accepted. Unlocking lasts until Athena exits. A directly
+opened MCAP has its own version badge. The standalone AthenaCalibration
+executable remains independent. The same unlock is required when starting
+offline with `build/Athena --calibrate [file.mcap]`.
+A session directory containing one MCAP also works. Opening the workspace
+does not connect to a vehicle. It has its own window, log and worker.
+Log Viewer keeps its current plots, playback position and visibility settings.
+
+The desktop build adds a sibling executable, **AthenaCalibration**, when
+Eigen3, yaml-cpp, nlohmann_json, Qt Widgets and OpenCV 4 (including aruco)
+are available. Disable it with `-DATHENA_ENABLE_VIO_CALIBRATION=OFF`.
+Mobile builds omit it. Athena and Log Viewer do not link the calibration
+solver. The standalone build needs neither the flight application nor a device.
+
+```sh
+cmake -S calibration -B build-calibration -DCMAKE_BUILD_TYPE=Release
+cmake --build build-calibration --target AthenaCalibration --parallel 4
+build-calibration/AthenaCalibration [recording.mcap]
+```
+
+The executable includes the solver, detector, reports and preset resources.
+It starts a copy of itself for isolated, cancellable work. No Python runtime,
+solver checkout, code generator or external calibration installation is used.
+Keep the executable name. Install the native shared libraries and Qt plugins
+(including offscreen for workers) on the destination. The x86-64 build
+uses the original solver's x86-64-v3 CPU target. See [native engine](calibration/README.md).
+
+1. **Continuity** opens first. Browse to a recording or folder and check the
+   streams, gaps and sequence events. The default chart reuses Athena's MCAP
+   parser. **Timing tools** contains thresholds, CSV/PNG exports and Log Viewer.
+   Use **Scan quality windows** beside the CSI selector. Check each proposed
+   interval and select **Apply windows** once. **Review windows** reopens
+   the last scan. Use **Options** for a fresh scan or a joint-only scan.
+2. **IMU Allan** uses its own stationary MCAP. Select the IMU topic, plot
+   and inflation factors. Analyze writes a PNG. Save calibration also
+   requests the selected YAML outputs and prompts before writing them.
+   Motion prevents noise calibration writes. Use a long stationary recording.
+3. **Stereo cameras** supports per-camera models, corner preview, window
+   scans, inspection of shared support, standalone calibration and
+   **Run stereo + IMU**. Scan on load applies when loading from either
+   calibration tab. The combined run scans missing windows automatically.
+   DMA stereo and joint intervals can differ. Windows use seconds relative
+   to MCAP start. After scanning, drag the edges on either stage's chart
+   or edit From and To directly. Reset clears that stage's endpoints for a
+   standalone whole-recording run. **Results** groups diagnostics and reports.
+4. **Camera-IMU** accepts a stereo result or an external chain. Verify the
+   IMU YAML, time estimation and stereo refinement settings before running.
+   The two stages share the recording, slots, target, output prefix, pixel
+   sigma, tolerance and reporting options. Sampling rates are separate.
+   Only fresh results that pass the quality gates advance to the next step.
+   Diagnostics reads the solver audit and checks its digest. Quality warnings
+   remain in the log. Change the output name to keep multiple runs.
+5. **Apply to config** accepts a single chain or two disjoint stereo
+   Camera-IMU chains. Check the first chain's slot order. Use **New or existing**
+   to choose a YAML path. **Review and save** checks the proposal before
+   creating or updating the rig. Partial rigs are drafts. Import both pairs
+   to complete a fresh rig. See [rig import](calibration/README.md#rig-import).
+   No calibration run deploys anything. A quality override cannot override
+   a mixed clock or mismatched camera identities.
+6. **Rig 3D View** uses the selected rig YAML and RFU body axes. The camera
+   centres and rotations come from the transforms. Housings and the mounting
+   plate are schematic. Drag to orbit, right-drag to pan and scroll to zoom.
+   Select a camera for mounting angles, lens, relative pair and IMU geometry.
+   Coverage uses the calibrated lens models sampled on a 0.5 degree sphere.
+
+7. **Setup** groups the AprilGrid, output folder, sampling options and presets. Save paths to retain custom target,
+   IMU and rig YAML selections.
+
+Use Ctrl+1 through Ctrl+7 to switch tabs. Stop cancels active computation.
+A stopped solver may leave partial files. Re-run before using a result.
+The default result directory is `<recording stem>_athena` beside the MCAP.
+A verified detection cache is reused only for matching inputs.
+
+### Regression with Octopus CSI01 and CSI23
+
+The opt-in test runs the same Qt job as the desktop window. Supply two
+moving AprilGrid recordings, a rig with two stereo pairs and an existing
+output parent. It uses a new subdirectory and a copy of the rig. The test
+checks timing, midpoint detections, independent windows, solver gates, PDFs,
+diagnostics, CSV/PNG exports, motion rejection and configuration import.
+
+```sh
+cmake --build build --target CalibrationTest --parallel
+build/CalibrationTest ./calibration /path/to/csi01.mcap /path/to/csi23.mcap /tmp
+```
+
+Append `01` or `23` to run one pair and its single-pair import separately.
+
 ## CI
 
 GitHub Actions (`.github/workflows/build.yml`) builds Ubuntu, Windows, macOS,

@@ -9,6 +9,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QMessageBox>
+#include <QMenu>
 #include <QPainter>
 #include <QPushButton>
 #include <QSaveFile>
@@ -313,7 +314,7 @@ public:
   }
 };
 
-ContinuityPanel::ContinuityPanel(QWidget* parent) : QWidget(parent)
+ContinuityPanel::ContinuityPanel(QWidget* parent, QMenu* exports) : QWidget(parent)
 {
   auto* layout = new QVBoxLayout(this);
   auto* toolbar = new QHBoxLayout;
@@ -328,8 +329,21 @@ ContinuityPanel::ContinuityPanel(QWidget* parent) : QWidget(parent)
   _longest = new QPushButton("Longest gap", this);
   _csv = new QPushButton("Events CSV...", this);
   _png = new QPushButton("Save PNG...", this);
-  for (auto* button : {_full, _longest, _csv, _png})
-    toolbar->addWidget(button);
+  toolbar->addWidget(_full);
+  toolbar->addWidget(_longest);
+  if (exports)
+    exports->addSeparator();
+  for (auto* button : {_csv, _png})
+  {
+    if (!exports)
+      toolbar->addWidget(button);
+    else
+    {
+      button->hide();
+      auto* item = exports->addAction(button->text(), button, &QPushButton::click);
+      connect(exports, &QMenu::aboutToShow, button, [item, button] { item->setEnabled(button->isEnabled()); });
+    }
+  }
   layout->addLayout(toolbar);
 
   _summary = new QTableWidget(0, 13, this);

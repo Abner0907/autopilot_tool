@@ -231,6 +231,7 @@ private:
   ULogPlotTabs* _plotTabs;
   McapCameraPanel* _cameras;
   QCheckBox* _showVideo;
+  QPushButton* _calibrationButton = nullptr;
   QCheckBox* _showHealth;
   VioHealthPanel* _health;
   // The whole plot pane - curve tree and plots - can be shown under the

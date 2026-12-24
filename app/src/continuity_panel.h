@@ -5,6 +5,7 @@
 class QComboBox;
 class QTableWidget;
 class QTableView;
+class QMenu;
 class QLabel;
 class QPushButton;
 class TimingChart;
@@ -14,7 +15,7 @@ namespace continuity { class Report; }
 class ContinuityPanel : public QWidget
 {
 public:
-  explicit ContinuityPanel(QWidget* parent);
+  explicit ContinuityPanel(QWidget* parent, QMenu* exports = nullptr);
   void setReport(const continuity::Report* report, const QString& path);
 
 private:

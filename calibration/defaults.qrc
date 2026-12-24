@@ -1,0 +1,7 @@
+<RCC><qresource prefix="/">
+<file>config/april_6x6.yaml</file>
+<file>config/april_6x6_big.yaml</file>
+<file>config/imu_calibration.yaml</file>
+<file>config/imu_icm42688.yaml</file>
+<file>config/octopus_rig.yaml</file>
+</qresource></RCC>

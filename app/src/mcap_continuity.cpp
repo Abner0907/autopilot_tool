@@ -54,7 +54,7 @@ double percentile(const std::vector<double>& sorted, double fraction)
   return sorted[i] + (sorted[size_t(std::ceil(position))] - sorted[i]) * (position - i);
 }
 
-void analyze(Stream& s)
+void analyze(Stream& s, const Settings& opt)
 {
   auto& rows = s.samples;
   const int n = int(rows.size());
@@ -84,7 +84,11 @@ void analyze(Stream& s)
   }
   intervals.erase(intervals.begin(), std::upper_bound(intervals.begin(), intervals.end(), 0.));
   s.period = s.imu ? percentile(intervals, .5) : 1000. / 30.;
-  s.limit = 1.5 * s.period;
+  const double hz = s.imu ? opt.imuHz : opt.cameraHz;
+  const double gap = s.imu ? opt.imuGap : opt.cameraGap;
+  if (hz > 0)
+    s.period = 1000. / hz;
+  s.limit = gap > 0 ? gap : 1.5 * s.period;
 
   int frozenEnd = 0;
   for (int i = 0; i < n; ++i)
@@ -207,7 +211,7 @@ void Report::channel(const QString& topic)
 {
   static const QRegularExpression camera("^/cam([0-9]+)/image$");
   const auto match = camera.match(topic);
-  if (topic != "/imu/data" && !match.hasMatch())
+  if (topic != settings.imuTopic && !match.hasMatch())
     return;
   if (_limited)
     return;
@@ -220,7 +224,7 @@ void Report::channel(const QString& topic)
   }
   auto& stream = _streams[topic];
   stream.topic = topic;
-  stream.imu = topic == "/imu/data";
+  stream.imu = topic == settings.imuTopic;
   stream.label = stream.imu ? "IMU" : "CSI" + match.captured(1);
   stream.counter = stream.imu ? "seq" : "unavailable";
 }
@@ -298,7 +302,7 @@ void Report::finish()
         break;
       }
     }
-    analyze(s);
+    analyze(s, settings);
   }
   _ids.clear();
   if (!any)

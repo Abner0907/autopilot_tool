@@ -398,6 +398,7 @@ QMap<QString, QString> McapParser::catalog(const QString& path)
 
 McapParser::McapParser(const QString& path, const Options& options, const Progress& progress)
 {
+  _continuity.settings = options.continuity;
   QFile file(path);
   openFile(file);
   const qint64 end = file.size() - 37;

@@ -57,6 +57,7 @@ private slots:
   void updateForwardingStats();
 
 private:
+  void onCalibrationClicked();
   void setLink(std::unique_ptr<MavlinkLink> link);
   void setConnectButtonsForLink(bool connected);
   // Everything the vehicle sends and everything we send it is copied to

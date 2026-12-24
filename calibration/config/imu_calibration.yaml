@@ -1,0 +1,8 @@
+# Octopus On-Board IMU Bias & Scale Calibration
+# Kept separate from octopus_rig.yaml so rig/camera imports never overwrite IMU calibration.
+# Model: a_corr = accel_scale * (a_raw - accel_offset), g_corr = g_raw - gyro_offset
+accel_offset: [0.018794, -0.116159, 0.011811]  # [m/s^2]
+accel_scale: [1.001516, 1.001492, 0.997690]   # [1]
+gyro_offset: [-0.007137, -0.031005, 0.004229]   # [rad/s]
+calibration_temp_c: 36.16
+calibration_time: "1970-01-01 01:09:41"

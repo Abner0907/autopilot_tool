@@ -1,0 +1,7 @@
+# AprilGrid calibration target (Kalibr format).
+# Measure your printed board with calipers before trusting tagSize: printers scale!
+target_type: 'aprilgrid'
+tagCols: 6
+tagRows: 6
+tagSize: 0.022      # edge-to-edge black square size of one tag [m]
+tagSpacing: 0.3     # gap between tags as a fraction of tagSize

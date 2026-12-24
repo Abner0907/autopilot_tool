@@ -1,0 +1,2 @@
+#pragma once
+#cmakedefine01 ATHENA_ENABLE_VIO_CALIBRATION
