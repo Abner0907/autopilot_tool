@@ -154,6 +154,7 @@ signals:
   // setViewXRange(), so the grid can broadcast without feedback loops.
   void viewXRangeChangedByUser(double xMin, double xMax);
   void trackerMovedByUser(double t);
+  void timeClicked(double t);
   void splitRequested(Qt::Orientation orientation);
   void closeRequested();
   // "Fill the grid with me", or "put me back" when already filling it.

@@ -1,10 +1,8 @@
 #include "ulog_parser.h"
+#include "quaternion_euler.h"
 
 #include <cstdio>
-#include <cmath>
-#include "math_constants.h"
 #include <functional>
-#include <limits>
 
 namespace
 {
@@ -36,41 +34,6 @@ enum class MsgType : uint8_t
   LoggingTagged = 'C',
   FlagBits = 'B',
 };
-
-// Ported verbatim in behaviour from PlotJuggler's DataLoadULog
-// ulog_parser.cpp: [w,x,y,z] quaternion -> roll/pitch/yaw in radians.
-struct RPY
-{
-  double roll;
-  double pitch;
-  double yaw;
-};
-
-RPY quaternionToRPY(double w, double x, double y, double z)
-{
-  RPY rpy;
-  const double norm2 = w * w + x * x + y * y + z * z;
-  if (std::abs(norm2 - 1.0) > std::numeric_limits<double>::epsilon() && norm2 > 0.0)
-  {
-    const double mult = 1.0 / std::sqrt(norm2);
-    w *= mult;
-    x *= mult;
-    y *= mult;
-    z *= mult;
-  }
-
-  const double sinr_cosp = 2 * (w * x + y * z);
-  const double cosr_cosp = 1 - 2 * (x * x + y * y);
-  rpy.roll = std::atan2(sinr_cosp, cosr_cosp);
-
-  const double sinp = 2 * (w * y - z * x);
-  rpy.pitch = (std::abs(sinp) >= 1) ? std::copysign(HALF_PI, sinp) : std::asin(sinp);
-
-  const double siny_cosp = 2 * (w * z + x * y);
-  const double cosy_cosp = 1 - 2 * (y * y + z * z);
-  rpy.yaw = std::atan2(siny_cosp, cosy_cosp);
-  return rpy;
-}
 
 bool startsWith(const std::string& s, const char* prefix)
 {
@@ -295,12 +258,12 @@ void ULogParser::addEulerAngleData(Timeseries& ts)
     }
   }
 
-  const RPY rpy = quaternionToRPY(ts.data[q + 0].second.back(), ts.data[q + 1].second.back(),
-                                   ts.data[q + 2].second.back(), ts.data[q + 3].second.back());
-  constexpr double kRadToDeg = 57.29577951308232;
-  ts.data[e + 0].second.push_back(kRadToDeg * rpy.roll);
-  ts.data[e + 1].second.push_back(kRadToDeg * rpy.pitch);
-  ts.data[e + 2].second.push_back(kRadToDeg * rpy.yaw);
+  const auto rpy = attitude::quaternionToEulerDegrees(
+      ts.data[q].second.back(), ts.data[q + 1].second.back(),
+      ts.data[q + 2].second.back(), ts.data[q + 3].second.back());
+  ts.data[e + 0].second.push_back(rpy.roll);
+  ts.data[e + 1].second.push_back(rpy.pitch);
+  ts.data[e + 2].second.push_back(rpy.yaw);
 }
 
 const char* ULogParser::parseSimpleDataMessage(Timeseries& ts, const Format& format, const char* message,

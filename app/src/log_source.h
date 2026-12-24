@@ -10,7 +10,8 @@
 //
 // The viewer only ever needs four things out of a log - the timeseries to
 // plot, the logged parameters, the file's info properties and its textual
-// messages - so both supported formats expose exactly that:
+// messages - so the supported formats expose exactly that:
+//   - MCAP (.mcap)                   -> McapParser
 //   - PX4 ULog (.ulg)                  -> ULogParser
 //   - ArduPilot dataflash (.bin/.BIN)  -> DataflashParser
 class LogSource

@@ -1,5 +1,10 @@
 #include "ulog_viewer_window.h"
 
+#include "continuity_panel.h"
+#include "mcap_loader.h"
+#include "vio_health_panel.h"
+#include "mcap_camera_panel.h"
+#include "mcap_parser.h"
 #include "screen_scaling.h"
 #include "ulog_plot_grid.h"
 #include "ulog_plot_tabs.h"
@@ -272,7 +277,7 @@ QMimeData* ULogCurveTree::mimeData(const QList<QTreeWidgetItem*> items) const
 
 ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
 {
-  setWindowTitle("ULog Viewer");
+  setWindowTitle("Log Viewer - ULog / DataFlash / TLog / MCAP");
   setWindowFlag(Qt::Window);
 
   auto* outerLayout = new QVBoxLayout(this);
@@ -281,6 +286,16 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   _openButton = new QPushButton("Open Log File...", this);
   connect(_openButton, &QPushButton::clicked, this, &ULogViewerWindow::onOpenFileClicked);
   topRow->addWidget(_openButton);
+  _showVideo = new QCheckBox("Show video", this);
+  _showVideo->setObjectName("showCameraVideo");
+  _showVideo->setToolTip("Show or hide the camera panel below the plots");
+  _showVideo->hide();
+  topRow->addWidget(_showVideo);
+  _showHealth = new QCheckBox("VIO health", this);
+  _showHealth->setObjectName("showVioHealth");
+  _showHealth->setToolTip("Follow the MCAP playhead with VIO, stereo and filter diagnostics");
+  _showHealth->hide();
+  topRow->addWidget(_showHealth);
 
   // Next to Open rather than buried in the Plot tab: exporting is
   // something done to the whole log, and it has to be reachable from
@@ -428,8 +443,40 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   plotToolbar->addWidget(loadLayoutButton);
   rightLayout->addLayout(plotToolbar);
 
-  _plotTabs = new ULogPlotTabs(rightPane);
-  rightLayout->addWidget(_plotTabs, /*stretch=*/1);
+  _health = new VioHealthPanel(rightPane);
+  rightLayout->addWidget(_health);
+  auto* timeline = new QSplitter(Qt::Vertical, rightPane);
+  timeline->setChildrenCollapsible(false);
+  _plotTabs = new ULogPlotTabs(timeline);
+  _cameras = new McapCameraPanel(timeline);
+  timeline->addWidget(_plotTabs);
+  timeline->addWidget(_cameras);
+  timeline->setSizes({390, 250});
+  rightLayout->addWidget(timeline, /*stretch=*/1);
+  auto updatePanels = [this] {
+    _health->setVisible(_showHealth->isChecked());
+    _cameras->setPanels(_showVideo->isChecked(), _showHealth->isChecked());
+    if (_showHealth->isChecked())
+      _health->setTime(_cameras->presentedTime());
+  };
+  connect(_showVideo, &QCheckBox::toggled, this, updatePanels);
+  connect(_showHealth, &QCheckBox::toggled, this, updatePanels);
+  connect(_cameras, &McapCameraPanel::hideRequested, this, [this] { _showVideo->setChecked(false); });
+  connect(_plotTabs, &ULogPlotTabs::timeSelected, _cameras, &McapCameraPanel::plotTime);
+  connect(_cameras, &McapCameraPanel::timeChanged, this, [this](double seconds, bool visible) {
+    if (visible && _showHealth->isChecked())
+      _health->setTime(seconds);
+    for (int i = 0; i < _plotTabs->tabCount(); ++i)
+    {
+      if (auto* grid = _plotTabs->gridAt(i))
+        for (auto* plot : grid->plots())
+        {
+          plot->setReplayMarker(seconds, visible);
+          if (!plot->isXYPlot())
+            plot->setTrackerTime(seconds, visible);
+        }
+    }
+  });
 
   splitter->addWidget(rightPane);
   splitter->setStretchFactor(0, 0);
@@ -590,6 +637,11 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   infoTabLayout->addWidget(_infoTable);
   tabs->addTab(infoTab, "Info");
 
+  // MCAP has its own Properties page. The existing flight parameter
+  // page and its visibility setting are independent of the MCAP page.
+  _continuity = new ContinuityPanel(this);
+  _continuity->hide();
+
   // --- Properties tab (hidden until unlocked) -------------------------
   // Built up front but deliberately not added to the tab bar: it only
   // appears after the file-name label of a loaded log is clicked
@@ -677,7 +729,7 @@ void ULogViewerWindow::onOpenFileClicked()
 {
   const QString path =
       QFileDialog::getOpenFileName(this, "Open log file", QString(),
-                                   "Flight logs (*.ulg *.bin *.BIN *.tlog);;PX4 ULog (*.ulg);;"
+                                   "Flight logs (*.ulg *.bin *.BIN *.tlog *.mcap *.MCAP);;MCAP (*.mcap *.MCAP);;PX4 ULog (*.ulg);;"
                                    "ArduPilot dataflash (*.bin *.BIN);;MAVLink telemetry (*.tlog);;All files (*)");
   if (path.isEmpty())
   {
@@ -759,20 +811,32 @@ QByteArray ULogViewerWindow::decryptLogFile(const QByteArray& fileBytes, const Q
   return plain;
 }
 
-void ULogViewerWindow::loadFile(const QString& path)
+void ULogViewerWindow::loadFile(const QString& path, bool chooseTopics)
 {
+  _cameras->pause();
   QFile file(path);
   if (!file.open(QIODevice::ReadOnly))
   {
     QMessageBox::warning(this, "Open Failed", "Could not open file:\n" + path);
     return;
   }
-  QByteArray bytes = file.readAll();
+  // Large MCAPs can exceed QByteArray limits. Finish the import before
+  // retiring the previous log so cancellation leaves every plot intact.
+  std::unique_ptr<LogSource> mcap;
+  bool showHealth = false;
+  if (McapParser::matches(file.peek(8)) || path.endsWith(".mcap", Qt::CaseInsensitive))
+  {
+    file.close();
+    mcap = loadMcap(this, path, chooseTopics, showHealth);
+    if (!mcap)
+      return;
+  }
+  QByteArray bytes = mcap ? QByteArray() : file.readAll();
 
   // A log written by firmware built with PX4_LOG_AES_KEY is still called
   // .ulg but holds an AES-256-CTR stream; it is decrypted here so that
   // everything downstream sees an ordinary ULog.
-  _fileWasEncrypted = ulogdecrypt::isEncrypted(bytes.constData(), static_cast<size_t>(bytes.size()));
+  _fileWasEncrypted = !mcap && ulogdecrypt::isEncrypted(bytes.constData(), static_cast<size_t>(bytes.size()));
   if (_fileWasEncrypted)
   {
     bytes = decryptLogFile(bytes, path);
@@ -786,12 +850,28 @@ void ULogViewerWindow::loadFile(const QString& path)
 
   _fileBytes.assign(bytes.begin(), bytes.end());
 
-  // Keep the plot layout across the load: the cached ULogCurveData belong
-  // to the parser that is about to go away, so the plots have to be torn
-  // down, but the arrangement and the curve names are re-applied against
-  // the new log once it is open. Switching logs to compare the same
-  // signals is the common case, and rebuilding the plots by hand each
-  // time is the tedious part of it.
+  // MCAP imports have succeeded by this point. Preserve the tab and split
+  // arrangement, but start every recording without curves or video.
+  if (mcap)
+  {
+    for (int i = 0; i < _plotTabs->tabCount(); ++i)
+      _plotTabs->gridAt(i)->clearAllCurves();
+    for (const auto& open : _plot3DViews)
+      if (open.window)
+        open.window->close();
+    _plot3DViews.clear();
+  }
+  _continuity->setReport(nullptr, {});
+  if (_tabs->indexOf(_continuity) >= 0)
+    _tabs->removeTab(_tabs->indexOf(_continuity));
+  if (_tabs->indexOf(_paramTab) >= 0)
+    _tabs->setTabVisible(_tabs->indexOf(_paramTab), !mcap);
+  _showHealth->setChecked(false);
+  _showHealth->hide();
+  _health->setLog(nullptr, 0);
+  _showVideo->setChecked(false);
+  _showVideo->hide();
+  _cameras->setLog(nullptr, {}, 0);
   const QJsonArray previousLayout = captureLayout();
   _plotTabs->resetToSingleTab();
   _curveCache.clear();
@@ -817,18 +897,22 @@ void ULogViewerWindow::loadFile(const QString& path)
   // The format is decided by the file's magic bytes rather than its
   // extension - ArduPilot logs come off the SD card as .BIN, but also as
   // .bin/.log copies, and a mis-named file should still open.
-  const bool isDataflash = DataflashParser::looksLikeDataflash(_fileBytes.data(), _fileBytes.size());
+  const bool isDataflash = !mcap && DataflashParser::looksLikeDataflash(_fileBytes.data(), _fileBytes.size());
   // A telemetry log has no magic number - it starts with a timestamp - so
   // it is recognised by that timestamp being a plausible one followed by a
   // MAVLink start byte.
-  const bool isTelemetry = !isDataflash && TlogParser::looksLikeTlog(_fileBytes.data(), _fileBytes.size());
-  _sourceFormat = isDataflash ? "dataflash" : (isTelemetry ? "telemetry" : "ULog");
+  const bool isTelemetry = !mcap && !isDataflash && TlogParser::looksLikeTlog(_fileBytes.data(), _fileBytes.size());
+  _sourceFormat = mcap ? "MCAP" : isDataflash ? "dataflash" : (isTelemetry ? "telemetry" : "ULog");
   try
   {
     // parseData=true: the Plot tab needs the actual timeseries. The
     // expensive part of a large log was never parsing (~60ms for 25MB)
     // but drawing every sample - see ULogPlotWidget::decimate().
-    if (isDataflash)
+    if (mcap)
+    {
+      _parser = std::move(mcap);
+    }
+    else if (isDataflash)
     {
       _parser = std::make_unique<DataflashParser>(_fileBytes.data(), _fileBytes.size(), /*parseData=*/true);
     }
@@ -915,12 +999,23 @@ void ULogViewerWindow::loadFile(const QString& path)
   _openButton->setStyleSheet(_fileWasEncrypted ? encryptedOpenButtonStyle() : QString());
   _openButton->setToolTip(_fileWasEncrypted ? "This log was encrypted (AES-256-CTR) and was decrypted on open."
                                             : QString());
+  _curveSearch->clear();
   populateCurveTree();
-  // Derived curves and 3D windows describe signals, not one file's copy
-  // of them, so they are rebuilt against the log just opened rather than
-  // left behind with the one that is gone.
-  restoreComputedCurves();
+  if (_sourceFormat != "MCAP")
+    restoreComputedCurves();
   applyLayout(previousLayout, /*refit=*/true);
+  if (_sourceFormat == "MCAP")
+  {
+    if (_replayPanel->showsPlots())
+      setPlotsUnderReplay(false);
+    _tabs->setCurrentIndex(0);
+    const auto* recording = static_cast<const McapParser*>(_parser.get());
+    _cameras->setLog(recording, path, quint64(_logStartUsec));
+    _showVideo->setVisible(_cameras->available());
+    _health->setLog(recording, quint64(_logStartUsec));
+    _showHealth->show();
+    _showHealth->setChecked(showHealth);
+  }
   refresh3DViews();
   populateInfo();
   populateParameters();
@@ -1219,36 +1314,29 @@ std::shared_ptr<const ULogCurveData> ULogViewerWindow::curveData(const QString& 
     return derived;
   }
 
-  // Split "<topic>/<field>" back apart at the first '/' - topic names
-  // themselves never contain one (multi-instance topics use ".NN").
-  const int slash = curveName.indexOf('/');
-  if (slash <= 0)
-  {
-    return nullptr;
-  }
-  const std::string topic = curveName.left(slash).toStdString();
-  const std::string field = curveName.mid(slash).toStdString();
-
-  const auto tsIt = _parser->timeseries().find(topic);
-  if (tsIt == _parser->timeseries().end())
-  {
-    return nullptr;
-  }
-  const LogSource::Timeseries& ts = tsIt->second;
-
+  // Both topic and field can contain slashes, e.g. /vio/pose/pose/position/x.
+  const auto& series = _parser->timeseries();
+  const LogSource::Timeseries* sourceSeries = nullptr;
   const std::vector<double>* values = nullptr;
-  for (const auto& column : ts.data)
+  for (int slash = curveName.lastIndexOf('/'); slash > 0 && !values; slash = curveName.lastIndexOf('/', slash - 1))
   {
-    if (column.first == field)
+    const auto topic = series.find(curveName.left(slash).toStdString());
+    if (topic == series.end())
+      continue;
+    const auto field = curveName.mid(slash).toStdString();
+    for (const auto& column : topic->second.data)
     {
-      values = &column.second;
-      break;
+      if (column.first == field)
+      {
+        sourceSeries = &topic->second;
+        values = &column.second;
+        break;
+      }
     }
   }
-  if (!values || values->empty() || ts.timestamps.empty())
-  {
+  if (!values || values->empty() || sourceSeries->timestamps.empty())
     return nullptr;
-  }
+  const auto& ts = *sourceSeries;
 
   auto data = std::make_shared<ULogCurveData>();
   const size_t count = std::min(values->size(), ts.timestamps.size());
@@ -2089,14 +2177,18 @@ bool ULogViewerWindow::eventFilter(QObject* watched, QEvent* event)
       (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick))
   {
     const auto* mouseEvent = static_cast<QMouseEvent*>(event);
-    if (mouseEvent->button() == Qt::LeftButton && _parser && _tabs->indexOf(_paramTab) < 0)
+    QWidget* properties = _sourceFormat == "MCAP" ? static_cast<QWidget*>(_continuity) : _paramTab;
+    if (mouseEvent->button() == Qt::LeftButton && _parser && _tabs->indexOf(properties) < 0 &&
+        ++_fileLabelClicks >= kPropertiesUnlockClicks)
     {
-      if (++_fileLabelClicks >= kPropertiesUnlockClicks)
+      if (properties == _continuity)
       {
-        const int index = _tabs->indexOf(_infoTable->parentWidget()) + 1;
-        _tabs->insertTab(index, _paramTab, "Properties");
-        _tabs->setCurrentWidget(_paramTab);
+        const auto* recording = static_cast<const McapParser*>(_parser.get());
+        _continuity->setReport(&recording->continuityReport(), _loadedPath);
       }
+      const int index = _tabs->indexOf(_infoTable->parentWidget()) + 1;
+      _tabs->insertTab(index, properties, "Properties");
+      _tabs->setCurrentWidget(properties);
     }
   }
 
@@ -2421,6 +2513,13 @@ void ULogViewerWindow::populateAnalysis()
   // which a telemetry log has - it carries what was downlinked, at a few
   // Hz, under MAVLink's names. Running them anyway would produce a report
   // of nothing but "no data", which reads as a finding about the flight.
+  if (_sourceFormat == "MCAP")
+  {
+    _reportView->setPlainText("Use Plot for MCAP signals and Info for import details. "
+                              "The onboard flight checks require a ULog or DataFlash log.");
+    _reportSummaryLabel->setText("MCAP - no onboard flight analysis.");
+    return;
+  }
   if (_sourceFormat == "telemetry")
   {
     _report = loganalysis::Report();
@@ -2469,13 +2568,10 @@ logcsv::Selection ULogViewerWindow::selectedTopicsForCsv() const
     {
       continue;
     }
-    const int slash = curveName.indexOf('/');
-    if (slash <= 0)
-    {
+    if (!item->parent())
       continue;
-    }
-    const QString topic = curveName.left(slash);
-    const QString field = curveName.mid(slash);
+    const QString topic = item->parent()->text(0);
+    const QString field = curveName.mid(topic.size());
 
     auto existing = selection.topics.find(topic);
     if (existing == selection.topics.end())
@@ -2663,7 +2759,7 @@ void ULogViewerWindow::onExportFolderPlotsClicked()
   if (logs.isEmpty())
   {
     QMessageBox::warning(this, "No Logs Found",
-                         QString("No .ulg, .bin or .tlog files in:\n%1").arg(folder));
+                         QString("No .ulg, .bin, .tlog or .mcap files in:\n%1").arg(folder));
     return;
   }
 

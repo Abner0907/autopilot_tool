@@ -34,7 +34,11 @@ void ULogPlotGrid::registerPlot(ULogPlotWidget* plot)
   connect(plot, &ULogPlotWidget::viewXRangeChangedByUser, this,
           [this, plot](double xMin, double xMax) { broadcastXRange(plot, xMin, xMax); });
   connect(plot, &ULogPlotWidget::trackerMovedByUser, this,
-          [this, plot](double t) { broadcastTracker(plot, t); });
+          [this, plot](double t) {
+            broadcastTracker(plot, t);
+            emit timeSelected(t, false);
+          });
+  connect(plot, &ULogPlotWidget::timeClicked, this, [this](double t) { emit timeSelected(t, true); });
   connect(plot, &ULogPlotWidget::splitRequested, this,
           [this, plot](Qt::Orientation o) { splitPlot(plot, o); });
   connect(plot, &ULogPlotWidget::closeRequested, this, [this, plot]() { closePlot(plot); });

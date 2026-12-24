@@ -48,6 +48,7 @@ public:
   void resetToSinglePlot();
 
 signals:
+  void timeSelected(double seconds, bool clicked);
   // Forwarded from whichever plot was dropped on, with that plot as the
   // target, so the window can look the names up and add them.
   void curvesDropped(ULogPlotWidget* target, const QStringList& curveNames);

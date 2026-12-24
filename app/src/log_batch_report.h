@@ -84,7 +84,7 @@ struct Result
 };
 
 // The log files directly inside `folder` (not its subfolders), sorted by
-// name. Recognised by extension - .ulg, .bin/.BIN, .tlog - since the
+// name. Recognised by extension - .ulg, .bin/.BIN, .tlog, .mcap - since the
 // point is to pick candidates without reading every file in the folder.
 QStringList findLogFiles(const QString& folder);
 

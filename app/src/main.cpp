@@ -1,5 +1,7 @@
 #include <QApplication>
 #include <QIcon>
+#include <QTimer>
+#include "ulog_viewer_window.h"
 
 #include "connect_dialog.h"
 #include "mainwindow.h"
@@ -15,6 +17,16 @@ int main(int argc, char* argv[])
   // from the application font when they are created. A no-op on a normal
   // desktop screen, and on a screen it can't measure.
   ScreenScaling::applyApplicationScaling(app);
+
+  const auto args = app.arguments();
+  if ((args.size() == 2 && args[1].endsWith(".mcap", Qt::CaseInsensitive)) ||
+      (args.size() == 3 && args[1] == "--plot"))
+  {
+    ULogViewerWindow viewer;
+    viewer.show();
+    QTimer::singleShot(0, &viewer, [&viewer, args] { viewer.loadFile(args.last(), false); });
+    return app.exec();
+  }
 
   ConnectDialog dialog;
   if (dialog.exec() != QDialog::Accepted)

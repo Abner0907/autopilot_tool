@@ -21,6 +21,7 @@
 #include "dataflash_parser.h"
 #include "log_analysis.h"
 #include "log_report_charts.h"
+#include "mcap_parser.h"
 #include "tlog_parser.h"
 #include "ulog_decrypt.h"
 #include "ulog_parser.h"
@@ -43,6 +44,18 @@ std::unique_ptr<LogSource> openLog(const QString& path, std::vector<char>& bytes
   {
     *error = "could not be opened";
     return nullptr;
+  }
+  if (McapParser::matches(file.peek(8)) || path.endsWith(".mcap", Qt::CaseInsensitive))
+  {
+    try
+    {
+      return std::make_unique<McapParser>(path, McapParser::Options{{}, false, false});
+    }
+    catch (const std::exception& e)
+    {
+      *error = QString::fromUtf8(e.what());
+      return nullptr;
+    }
   }
   QByteArray raw = file.readAll();
   file.close();
@@ -422,7 +435,7 @@ QFont pageFont(double points, bool bold = false)
 
 QStringList findLogFiles(const QString& folder)
 {
-  static const QStringList kSuffixes = { "ulg", "bin", "tlog" };
+  static const QStringList kSuffixes = { "ulg", "bin", "tlog", "mcap" };
 
   QStringList paths;
   const QFileInfoList entries = QDir(folder).entryInfoList(QDir::Files | QDir::Readable, QDir::Name);

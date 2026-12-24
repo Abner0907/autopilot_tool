@@ -1211,7 +1211,7 @@ void ULogPlotWidget::paintEvent(QPaintEvent*)
 
     // A small tab at the top carrying the time, so the marker says what
     // it is even in a plot the reader has just glanced at.
-    const QString label = QString::number(_replayTime, 'f', 1) + " s";
+    const QString label = QString::number(_replayTime, 'f', 3) + " s";
     const QFontMetrics metrics(p.font());
     // Inside the canvas: the top margin is only a few pixels, so a tab
     // above it would be clipped by the widget edge.
@@ -1594,6 +1594,9 @@ void ULogPlotWidget::mouseReleaseEvent(QMouseEvent* event)
 
     if (r.width() < 5 || r.height() < 5)
     {
+      const auto canvas = canvasRect();
+      if (!_isXY && r.width() < 5 && r.height() < 5 && canvas.contains(event->pos()))
+        emit timeClicked(pixelToX(event->pos().x(), canvas));
       return;  // a click, not a drag
     }
     const QRectF canvas = canvasRect();

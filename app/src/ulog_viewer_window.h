@@ -25,8 +25,12 @@ class QTableWidget;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QCheckBox;
 class ULogPlotGrid;
 class ULogPlotTabs;
+class McapCameraPanel;
+class VioHealthPanel;
+class ContinuityPanel;
 class ULogReplayPanel;
 class QTextBrowser;
 class QComboBox;
@@ -57,7 +61,7 @@ private:
 };
 
 // Standalone flight-log viewer, for PX4 ULog (.ulg), ArduPilot dataflash
-// (.bin) and QGroundControl telemetry (.tlog) files. All three arrive here
+// (.bin), QGroundControl telemetry (.tlog) and MCAP (.mcap). All arrive here
 // as a LogSource, so the tabs never have to know which one they are
 // showing - a tlog plots, maps and replays exactly as a flight log does,
 // only from what was downlinked rather than from what was logged onboard.
@@ -77,6 +81,7 @@ class ULogViewerWindow : public QWidget
   Q_OBJECT
 public:
   explicit ULogViewerWindow(QWidget* parent = nullptr);
+  void loadFile(const QString& path, bool chooseTopics = true);
 
 private slots:
   void onOpenFileClicked();
@@ -110,7 +115,6 @@ protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-  void loadFile(const QString& path);
   // Turns an encrypted .ulg back into a plain one, asking for the key the
   // firmware was built with unless one that fits is already known. Returns
   // an empty array when the user cancels or the file cannot be read.
@@ -225,6 +229,10 @@ private:
   // can be rebuilt for the new one - see restoreComputedCurves().
   QStringList _computedCurves;
   ULogPlotTabs* _plotTabs;
+  McapCameraPanel* _cameras;
+  QCheckBox* _showVideo;
+  QCheckBox* _showHealth;
+  VioHealthPanel* _health;
   // The whole plot pane - curve tree and plots - can be shown under the
   // replay instead of in the Plot tab. These remember where it belongs
   // and stand in while it is away.
@@ -240,6 +248,7 @@ private:
   // label has been clicked kPropertiesUnlockClicks times.
   static constexpr int kPropertiesUnlockClicks = 10;
   QTabWidget* _tabs;
+  ContinuityPanel* _continuity;
   QWidget* _paramTab;
   QTableWidget* _paramTable;
   QLineEdit* _paramSearch;
@@ -285,10 +294,9 @@ private:
   QLabel* _reportSummaryLabel;
   loganalysis::Report _report;
 
-  // A ULogParser (.ulg), a DataflashParser (.bin) or a TlogParser
-  // (.tlog), picked from the file's leading bytes in loadFile().
+  // Selected by loadFile() from the file signature.
   std::unique_ptr<LogSource> _parser;
-  // Which of the three it was, for the messages that have to name the
+  // Format name, for the messages that have to name the
   // format ("Failed to parse ... file").
   QString _sourceFormat = "ULog";
   // Full path of the open log. The label only holds the file name, and

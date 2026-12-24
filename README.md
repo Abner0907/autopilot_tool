@@ -386,9 +386,133 @@ as "N% - X.X KB/s", the speed averaged over a ~500ms window (matching
 `mavftp_gui.py`'s update interval) rather than jittering per ~90-byte
 `LOG_DATA` packet.
 
-## ULog Viewer
+## Log Viewer
 
-The "ULog Viewer..." button opens a window for browsing and plotting a
+### MCAP plots
+
+Use **Open without connection → Log Viewer → Open Log File…**. Choose an
+MCAP file, select topics and choose publish time (default, falling back to
+log time for a zero timestamp) or log time. Files without a channel summary
+load all topics. To skip the connection and topic dialogs, run
+`./build/Athena recording.mcap` or `./build/Athena --plot recording.mcap`.
+
+Search the Plot tree and double-click or drag fields onto a plot. For
+Octopus logs, try `/imu/data/gyro_rads[0]`, `/vio/odom/velocity[2]` or
+`/vio/pose/pose/position/x`. Each MCAP opens with empty plots and
+video hidden. The tab and split arrangement is preserved. Use **Load Layout**
+to explicitly restore a saved selection of curves.
+Use Split for separate axes or select X, Y and Z and press **3D Plot**.
+Each topic includes `_mcap/sequence` and `_mcap/dt_ms` (signed interval in
+file order before sorting by the chosen clock). The first interval is NaN.
+The shared plot axis uses seconds relative to the earliest selected sample,
+with timestamps stored in microseconds.
+
+Search for `euler` to plot `roll_deg`, `pitch_deg` and `yaw_deg` in degrees
+using the ULog convention (intrinsic ZYX). Octopus exposes these under
+`/vio/pose/pose/orientation_euler` and `/slam/frontend_stats/vio/q_euler`.
+JSON quaternion objects use named components. Four-element `q` and `q_d`
+arrays use WXYZ, except Octopus `/slam/frontend_stats/vio/q` which uses
+XYZW. Explicit `_xyzw` and `_wxyz` suffixes specify the order. Missing or
+zero quaternions produce no angle sample. Raw components remain available.
+
+The reader streams MCAP v0, including uncompressed, Zstd and LZ4 chunks.
+Install `libzstd-dev` and `liblz4-dev` before configuring CMake on Ubuntu
+to enable both codecs. Numeric and boolean JSON fields become curves.
+Camera image metadata and Octopus stereo HUD counts are plottable.
+Other image annotations and non-JSON
+encodings (including CDR and Protobuf) have timing only. Check **Info**
+for skipped data. Payloads over 8 MiB after image removal, arrays over
+64 elements, nesting beyond 16 levels and fields beyond 512 columns per
+topic are skipped. Records and decompressed chunks are limited to 256 MiB.
+Select fewer topics if the 64 million numeric cell limit is reached.
+Run `cmake --build build --target McapTest && ./build/McapTest` to test.
+
+#### VIO health
+
+Check **Show VIO health during playback** on import to include the VIO
+topics, or toggle **VIO health** next to **Show video** after loading.
+Both start off for each file. The panel shares the plot cursor and Play,
+seek and speed controls with video. It also works without image indexing.
+If you imported only unrelated topics, reopen with the health option checked.
+
+- The panel uses the last sample at or before the playhead. Odometry
+  and stereo annotations expire after 100 ms, frontend stats after 1.5 s.
+  These are display limits for Octopus logs. A stale odometry stream
+  clears the score and control state even when stats keep arriving.
+- Score, flags and output validity come from `/vio/odom`. **Healthy**
+  uses a recorded boolean if present. **Yes (derived)** requires an
+  initialized, valid estimate and control with original reference, no IMU
+  coast, score ≥ 70 and zero flags. Reported quarantine, calibration shift
+  or loss of tracking overrides this derived result. Missing inputs may
+  leave the result blank. This is a replay aid, not a control signal.
+- **Frame** uses the Octopus HUD in `/stereo0/annotations` and
+  `/stereo1/annotations`. **Stats** indicates fallback to
+  `/slam/frontend_stats`. Quarantine and keypoint counts always use
+  frontend statistics. Their age is in the Filter header.
+- Position covariance shows recorded XYZ standard deviations and their
+  squares. The off-diagonal entries cannot be inferred. ESKF, IEKF and
+  FEJ require explicit enable fields in odometry or frontend `vio`, such
+  as `fej_enabled`, `fej/enabled` or `use_fej`. **Not logged** means the
+  loaded fields provide no switch state.
+
+#### Properties → Continuity
+
+Opening an MCAP keeps **Plot** empty and **Properties** hidden. Left-click
+the loaded file name ten times to open the IMU and camera summary. Each
+new MCAP starts with the tab hidden and the click count reset.
+Continuity checks the entire recording in file order,
+including unchecked sensor topics, independently of video playback. It
+uses the Octopus JSON fields on `/imu/data` and `/camN/image`. Non-JSON
+camera topics only have recorder timing and sequence information.
+
+- Choose **IMU**, **All cameras** or a CSI stream. Click an event to zoom
+  to its interval. Use the mouse wheel, **Longest gap** and **Full range**
+  to navigate. **Events CSV** exports all events for the selected streams.
+  **Save PNG** exports the current chart range.
+- Times are relative to the earliest MCAP log timestamp, independently
+  of the Plot time axis. An interval uses two valid `mono_ns` values or
+  falls back to two log timestamps. The IMU period is the median positive
+  interval. Cameras use 30 Hz. A gap exceeds 1.5 periods. A short interval
+  is less than half a period.
+- Camera sequence priority is DMA FSYNC, pulse ID, frame sequence, then
+  recorder sequence. One source is used per camera. Missing IDs may
+  overlap estimated time slots. Recorder IDs cannot prove sensor delivery.
+  Camera coverage is compared with other cameras, excluding IMU pre-roll.
+- IMU checks include invalid axes, the ICM 0x6868 pattern and runs of at
+  least 40 identical six-axis samples. The check does not decode pixels.
+  Above 2 million sensor messages or 256 sensor streams the page reports
+  the limit instead of displaying partial results.
+
+#### Synchronized cameras
+
+Leave **Sync camera images** checked to index the JSON
+`foxglove.CompressedImage` streams (JPEG and PNG), even when selecting
+only numeric topics such as `/imu/data`. Use **Show video** above the plots
+to toggle the panel, or **Hide video** beside the playback controls to
+pause and close it. Reopening the panel keeps the current time and camera
+selection within a recording. Drag the horizontal divider to adjust the panel height.
+
+- Hover over a time plot to preview. Click to pin the red marker and pause.
+  Enable **Follow hover** to resume previewing. Rectangle zoom and Ctrl-pan
+  still work. XY plots have no time axis and cannot seek the cameras.
+- Select the camera grid, a pair, an individual image or a stereo match
+  stream. Double-click a tile for a larger view, then double-click to return.
+- Use Play, speed, the slider or the seconds input to move the plot marker.
+  The step buttons use the first displayed camera’s actual timestamps.
+  The player can skip frames to keep up with the requested speed.
+- Each header shows the MCAP sequence number and the signed frame time
+  minus the marker time. The nearest frame is chosen independently for
+  each topic on the same publish/log clock as the plots. A gap over 50 ms
+  shows a missing-frame message. This does not estimate exposure times
+  or correct hardware clock offsets.
+
+Keep the MCAP file available during playback. Images are read on demand
+from file offsets or cached chunks (32 MiB cache), with a 32 MiB payload
+and 32 megapixel limit per image. The index is capped at four million frames.
+
+### ULog
+
+The "Log Viewer" button opens a window for browsing and plotting a
 `.ulg` file already on disk (typically one just fetched via Log
 Download...). Parsing is done by `app/src/ulog_parser.{h,cpp}`, a port of
 PlotJuggler's `DataLoadULog` plugin

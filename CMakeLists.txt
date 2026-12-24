@@ -214,6 +214,14 @@ set(ATHENA_SOURCES
     app/src/udp_link.h
     app/src/tcp_link.cpp
     app/src/tcp_link.h
+    app/src/mcap_camera_panel.cpp
+    app/src/mcap_camera_panel.h
+    app/src/vio_health_panel.cpp
+    app/src/vio_health_panel.h
+    app/src/continuity_panel.cpp
+    app/src/continuity_panel.h
+    app/src/mcap_loader.cpp
+    app/src/mcap_loader.h
     app/src/tlog_parser.cpp
     app/src/tlog_parser.h
     app/src/aes256.cpp
@@ -329,6 +337,31 @@ target_include_directories(xz_embedded PUBLIC ${CMAKE_SOURCE_DIR}/third_party/xz
 target_compile_definitions(xz_embedded PUBLIC XZ_USE_CRC64)
 set_target_properties(xz_embedded PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(Athena PRIVATE xz_embedded)
+
+# Stream MCAP independently of the widget layer. Keep uncompressed logs
+# available on targets without system compression libraries.
+add_library(athena_mcap STATIC app/src/mcap_parser.cpp app/src/mcap_parser.h
+    app/src/mcap_continuity.cpp app/src/mcap_continuity.h)
+target_link_libraries(athena_mcap PUBLIC Qt${QT_VERSION_MAJOR}::Core)
+target_include_directories(athena_mcap PUBLIC app/src)
+target_link_libraries(Athena PRIVATE athena_mcap)
+function(athena_mcap_codec name header lib)
+    find_path(ATHENA_${name}_INCLUDE_DIR ${header})
+    find_library(ATHENA_${name}_LIBRARY NAMES ${lib} lib${lib})
+    if(ATHENA_${name}_INCLUDE_DIR AND ATHENA_${name}_LIBRARY)
+        target_include_directories(athena_mcap PRIVATE ${ATHENA_${name}_INCLUDE_DIR})
+        target_link_libraries(athena_mcap PRIVATE ${ATHENA_${name}_LIBRARY})
+        target_compile_definitions(athena_mcap PRIVATE ATHENA_HAS_${name})
+    else()
+        message(STATUS "MCAP ${name} decompression unavailable")
+    endif()
+endfunction()
+athena_mcap_codec(ZSTD zstd.h zstd)
+athena_mcap_codec(LZ4 lz4frame.h lz4)
+if(NOT ANDROID)
+    add_executable(McapTest EXCLUDE_FROM_ALL tools/test_mcap.cpp)
+    target_link_libraries(McapTest PRIVATE athena_mcap)
+endif()
 
 target_include_directories(Athena PRIVATE
     ${CMAKE_SOURCE_DIR}/app/include

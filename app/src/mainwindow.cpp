@@ -283,7 +283,7 @@ QWidget* MainWindow::buildSidebar(QWidget* parent)
     { "MAVLink Inspector", ":/icons/nav_mavlink.png", false, &MainWindow::onOpenInspectorClicked },
     { "Parameter Viewer", ":/icons/nav_params.png", false, &MainWindow::onOpenParameterViewerClicked },
     { "Log Download", ":/icons/nav_logs.png", false, &MainWindow::onOpenLogDownloadClicked },
-    { "ULog Viewer", ":/icons/nav_ulog.png", false, &MainWindow::onOpenULogViewerClicked },
+    { "Log Viewer", ":/icons/nav_ulog.png", false, &MainWindow::onOpenULogViewerClicked },
     { "Firmware Upgrade", ":/icons/nav_firmware.png", false, &MainWindow::onOpenFirmwareUpgradeClicked },
   };
 

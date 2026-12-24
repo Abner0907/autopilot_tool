@@ -35,6 +35,7 @@ ULogPlotTabs::ULogPlotTabs(QWidget* parent) : QWidget(parent)
 ULogPlotGrid* ULogPlotTabs::addTab(const QString& name)
 {
   auto* grid = new ULogPlotGrid(this);
+  connect(grid, &ULogPlotGrid::timeSelected, this, &ULogPlotTabs::timeSelected);
   connect(grid, &ULogPlotGrid::curvesDropped, this,
           [this](ULogPlotWidget* target, const QStringList& names) { emit curvesDropped(target, names); });
   connect(grid, &ULogPlotGrid::xyCurveDropped, this,
