@@ -111,8 +111,8 @@ cmake --build build -j$(sysctl -n hw.ncpu)
 
 ### Windows
 
-Install Qt5 (5.15+, with the SerialPort module) and CMake, then from a
-Qt-enabled command prompt:
+Install Qt 6 with SerialPort and CMake. CI uses Qt 6.6.1 for MSVC x64.
+Run these commands in a Qt-enabled command prompt.
 
 ```bat
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -712,8 +712,10 @@ Append `01` or `23` to run one pair and its single-pair import separately.
 GitHub Actions (`.github/workflows/build.yml`) builds Ubuntu, Windows, macOS,
 and Android debug APKs on pushes to master, version tags, and pull requests.
 
-Both Windows Qt builds require VIO Calibration. Extract the entire ZIP
-before launching Athena. Keep AthenaCalibration.exe, the DLLs and the
+Windows CI builds only Qt 6 and requires VIO Calibration. Extract the
+entire `Athena-<version>-windows.zip` archive (for example,
+`Athena-v1.66.005-windows.zip`) before launching Athena.
+Keep AthenaCalibration.exe, the DLLs and the
 platforms folder beside Athena.exe. CI builds the native dependencies
 from the pinned vcpkg revision and the manifest in .github/windows,
 tests the ten-click dialog, then runs the worker from the extracted ZIP

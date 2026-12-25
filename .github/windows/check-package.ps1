@@ -1,7 +1,7 @@
 param([Parameter(Mandatory)][string] $PackageDir)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path $PackageDir).Path
-foreach ($name in 'Athena.exe', 'AthenaCalibration.exe', 'platforms/qwindows.dll', 'platforms/qoffscreen.dll') {
+foreach ($name in 'Athena.exe', 'AthenaCalibration.exe', 'Qt6Core.dll', 'platforms/qwindows.dll', 'platforms/qoffscreen.dll') {
     if (!(Test-Path -LiteralPath "$root/$name" -PathType Leaf)) { throw "Missing $name" }
 }
 

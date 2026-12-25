@@ -201,36 +201,16 @@ jobs:
     env:
       VCPKG_COMMIT: ef7dbf94b9198bc58f45951adcf1f041fcbc5ea0
       VCPKG_DISABLE_METRICS: "1"
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: qt5
-            qt_version: "5.15.2"
-            qt_arch: "win64_msvc2019_64"
-            qt_modules: ""
-            # No `modules:` needed: unlike Qt6, QtSerialPort for Qt 5.15.2
-            # Windows isn't a separate addon module at all - it's one of the
-            # base package's own archives (`aqt list-qt windows desktop
-            # --archives 5.15.2 win64_msvc2019_64` lists qtserialport
-            # alongside qtbase, qtdeclarative, etc.), installed automatically.
-            # Requesting it via `modules:` was asking aqt for something that
-            # was never an installable module, hence "package not found".
-          - label: qt6
-            qt_version: "6.6.1"
-            qt_arch: "win64_msvc2019_64"
-            # Qt6 did split QtSerialPort out into a separate addon module,
-            # so it does need to be requested explicitly here.
-            qt_modules: "qtserialport"
+      WINDOWS_PACKAGE: Athena-${{ needs.version.outputs.version }}-windows
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Qt
+      - name: Install Qt 6
         uses: jurplel/install-qt-action@v4
         with:
-          version: ${{ matrix.qt_version }}
-          arch: ${{ matrix.qt_arch }}
-          modules: ${{ matrix.qt_modules }}
+          version: "6.6.1"
+          arch: win64_msvc2019_64
+          modules: qtserialport
 
       - name: Check out pinned vcpkg
         uses: actions/checkout@v4
@@ -241,16 +221,63 @@ jobs:
           persist-credentials: false
 
       - name: Cache native dependencies
-        uses: actions/cache@v4
+        id: native-cache
+        uses: actions/cache/restore@v4
         with:
-          path: ~/AppData/Local/vcpkg/archives
-          key: windows-2022-x64-${{ env.VCPKG_COMMIT }}-${{ hashFiles('.github/windows/vcpkg.json') }}
+          path: |
+            ~/AppData/Local/vcpkg/archives
+            .vcpkg/downloads/opencv-opencv-*.tar.gz
+          key: windows-2022-x64-v2-${{ env.VCPKG_COMMIT }}-${{ hashFiles('.github/windows/vcpkg.json') }}
+
+      # GitHub's /archive endpoint can return 429 before redirecting to codeload.
+      - name: Seed vcpkg with verified OpenCV source
+        shell: bash
+        run: |
+          set -euo pipefail
+          port=.vcpkg/ports/opencv4
+          version=$(awk -F '"' '/"version":/ {print $4; exit}' "$port/vcpkg.json")
+          hash=$(awk '$1 == "SHA512" {print $2; exit}' "$port/portfile.cmake" | tr -d '\r')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$hash" =~ ^[[:xdigit:]]{128}$ ]]
+          mkdir -p .vcpkg/downloads
+          archive=".vcpkg/downloads/opencv-opencv-$version.tar.gz"
+          verify() { printf '%s  %s\n' "$hash" "$1" | sha512sum --check --status; }
+          if [[ -f "$archive" ]] && verify "$archive"; then
+            echo "Using cached OpenCV $version source"
+            exit 0
+          fi
+          rm -f "$archive"
+          if curl -fsSL --retry 4 --retry-max-time 300 --connect-timeout 15 --max-time 240 \
+              "https://codeload.github.com/opencv/opencv/tar.gz/refs/tags/$version" -o "$archive.part"; then
+            verify "$archive.part" || { echo "::error::OpenCV SHA512 mismatch"; exit 1; }
+            mv "$archive.part" "$archive"
+          else
+            echo "::warning::OpenCV prefetch failed. Falling back to vcpkg's own downloader."
+          fi
 
       - name: Install calibration and MCAP dependencies
         run: |
           .\.vcpkg\bootstrap-vcpkg.bat -disableMetrics
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          .\.vcpkg\vcpkg.exe install --triplet x64-windows "--x-manifest-root=$pwd/.github/windows" "--x-install-root=$pwd/.vcpkg/installed"
+          $log = Join-Path $env:RUNNER_TEMP 'athena-vcpkg.log'
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            .\.vcpkg\vcpkg.exe install --triplet x64-windows "--downloads-root=$pwd/.vcpkg/downloads" `
+              "--x-manifest-root=$pwd/.github/windows" "--x-install-root=$pwd/.vcpkg/installed" 2>&1 | Tee-Object -FilePath $log
+            $rc = $LASTEXITCODE
+            if ($rc -eq 0) { break }
+            if ($attempt -eq 3 -or !(Select-String -Path $log -Pattern 'status code (429|502|503|504)' -Quiet)) { exit $rc }
+            Write-Warning "Transient dependency download error. Retrying after $($attempt * 30) seconds."
+            Start-Sleep -Seconds ($attempt * 30)
+          }
+
+      # Preserve the expensive OpenCV build even if a later application step fails.
+      - name: Save native dependencies
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/AppData/Local/vcpkg/archives
+            .vcpkg/downloads/opencv-opencv-*.tar.gz
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
 
       - name: Configure with mandatory VIO Calibration
         run: >-
@@ -287,7 +314,7 @@ jobs:
       - name: Zip and verify the extracted distribution
         timeout-minutes: 3
         run: |
-          $zip = "Athena-${{ needs.version.outputs.version }}-windows-${{ matrix.label }}.zip"
+          $zip = "$env:WINDOWS_PACKAGE.zip"
           Compress-Archive -Path build/Release/* -DestinationPath $zip
           Expand-Archive $zip -DestinationPath package-test
           ./.github/windows/check-package.ps1 -PackageDir package-test
@@ -295,8 +322,9 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Athena-windows-${{ matrix.label }}_${{ needs.version.outputs.version }}
-          path: Athena-${{ needs.version.outputs.version }}-windows-${{ matrix.label }}.zip
+          name: ${{ env.WINDOWS_PACKAGE }}
+          path: ${{ env.WINDOWS_PACKAGE }}.zip
+          if-no-files-found: error
 
   android:
     # Qt 6.6 was built with Android NDK r25b.  Keeping that NDK version
@@ -454,8 +482,7 @@ jobs:
             artifacts/Athena-ubuntu_${{ needs.version.outputs.version }}/*
             artifacts/Athena-macos_${{ needs.version.outputs.version }}/*
             artifacts/Athena-macos-dmg_${{ needs.version.outputs.version }}/*
-            artifacts/Athena-windows-qt5_${{ needs.version.outputs.version }}/*
-            artifacts/Athena-windows-qt6_${{ needs.version.outputs.version }}/*
+            artifacts/Athena-${{ needs.version.outputs.version }}-windows/*.zip
             artifacts/Athena-android-arm64-v8a_${{ needs.version.outputs.version }}/*
             artifacts/Athena-android-armeabi-v7a_${{ needs.version.outputs.version }}/*
         env:
