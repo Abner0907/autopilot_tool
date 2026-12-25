@@ -628,7 +628,7 @@ does not connect to a vehicle. It has its own window, log and worker.
 Log Viewer keeps its current plots, playback position and visibility settings.
 
 The desktop build adds a sibling executable, **AthenaCalibration**, when
-Eigen3, yaml-cpp, nlohmann_json, Qt Widgets and OpenCV 4 (including aruco)
+Eigen3, yaml-cpp, nlohmann_json, Qt Widgets and OpenCV 4.6 (contrib aruco) or 4.7+ (objdetect)
 are available. Disable it with `-DATHENA_ENABLE_VIO_CALIBRATION=OFF`.
 Mobile builds omit it. Athena and Log Viewer do not link the calibration
 solver. The standalone build needs neither the flight application nor a device.
@@ -643,8 +643,8 @@ The executable includes the solver, detector, reports and preset resources.
 It starts a copy of itself for isolated, cancellable work. No Python runtime,
 solver checkout, code generator or external calibration installation is used.
 Keep the executable name. Install the native shared libraries and Qt plugins
-(including offscreen for workers) on the destination. The x86-64 build
-uses the original solver's x86-64-v3 CPU target. See [native engine](calibration/README.md).
+(including offscreen for workers) on the destination. The GCC and Clang x86-64 builds
+use the original solver's x86-64-v3 CPU target. See [native engine](calibration/README.md).
 
 1. **Continuity** opens first. Browse to a recording or folder and check the
    streams, gaps and sequence events. The default chart reuses Athena's MCAP
@@ -710,7 +710,22 @@ Append `01` or `23` to run one pair and its single-pair import separately.
 ## CI
 
 GitHub Actions (`.github/workflows/build.yml`) builds Ubuntu, Windows, macOS,
-and an Android arm64-v8a debug APK on every push/PR.
+and Android debug APKs on pushes to master, version tags, and pull requests.
+
+Both Windows Qt builds require VIO Calibration. Extract the entire ZIP
+before launching Athena. Keep AthenaCalibration.exe, the DLLs and the
+platforms folder beside Athena.exe. CI builds the native dependencies
+from the pinned vcpkg revision and the manifest in .github/windows,
+tests the ten-click dialog, then runs the worker from the extracted ZIP
+with development paths removed. For a strict local build with Qt Test,
+pass `-DATHENA_REQUIRE_VIO_CALIBRATION=ON`.
+
+The macOS job targets Apple Silicon on macos-15. Once retry-macos.yml is
+on the default branch, a first-attempt Build failure with an unassigned
+hosted Mac and the matching GitHub annotation triggers one job retry.
+It needs Actions write and Checks read permissions. Compilation, packaging
+and signing failures remain visible. If automatic retries are unavailable,
+use Re-run jobs on the macOS job in GitHub Actions.
 
 ## Third-party
 

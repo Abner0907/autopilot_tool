@@ -51,7 +51,7 @@ jobs:
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DATHENA_VERSION=${{ needs.version.outputs.version }}
 
       - name: Build
-        run: cmake --build build --config Release -j$(nproc)
+        run: cmake --build build --config Release --parallel "$(nproc)"
 
       # Without this, build/Athena only runs on machines that
       # already have the same Qt5 libraries installed - it's dynamically
@@ -81,8 +81,9 @@ jobs:
           VERSION="${{ needs.version.outputs.version }}" ./linuxdeployqt-continuous-x86_64.AppImage --appimage-extract-and-run \
             build/Athena -appimage -unsupported-allow-new-glibc
 
-          appimage=$(ls Athena-*.AppImage | head -n 1)
-          test -n "$appimage"
+          images=(Athena-*.AppImage)
+          appimage="${images[0]}"
+          test -f "$appimage"
           target="Athena-${{ needs.version.outputs.version }}-ubuntu-x86_64.AppImage"
           if [ "$appimage" != "$target" ]; then
             mv "$appimage" "$target"
@@ -96,25 +97,27 @@ jobs:
 
   macos:
     needs: version
-    runs-on: macos-latest
+    # Pin Apple Silicon. Retry hosted scheduling failures separately.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Qt5
-        run: brew install qt@5
+        run: |
+          brew install qt@5 || { sleep 15 && brew install qt@5; }
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix qt@5)" -DATHENA_VERSION=${{ needs.version.outputs.version }}
 
       - name: Build
-        run: cmake --build build --config Release -j$(sysctl -n hw.ncpu)
+        run: cmake --build build --config Release --parallel 2
 
       # Copies the Qt frameworks/plugins the app links against into the
       # bundle and rewrites the binary's load paths to point at them.
       # Without this the .app only runs on a machine that already has this
       # exact Homebrew Qt installed.
       - name: Bundle Qt frameworks with macdeployqt
-        run: $(brew --prefix qt@5)/bin/macdeployqt build/Athena.app -verbose=1
+        run: '"$(brew --prefix qt@5)/bin/macdeployqt" build/Athena.app -verbose=1'
 
       # Ad-hoc signature (`-s -`), no Apple account required - mirroring the
       # mavftp reference build's codesign_identity=None, which likewise
@@ -194,7 +197,10 @@ jobs:
 
   windows:
     needs: version
-    runs-on: windows-latest
+    runs-on: windows-2022
+    env:
+      VCPKG_COMMIT: ef7dbf94b9198bc58f45951adcf1f041fcbc5ea0
+      VCPKG_DISABLE_METRICS: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -226,27 +232,65 @@ jobs:
           arch: ${{ matrix.qt_arch }}
           modules: ${{ matrix.qt_modules }}
 
-      # The version is quoted: this step runs under PowerShell, which splits an
-      # unquoted argument on its own rules before cmake ever sees it.
-      - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DATHENA_VERSION=${{ needs.version.outputs.version }}"
+      - name: Check out pinned vcpkg
+        uses: actions/checkout@v4
+        with:
+          repository: microsoft/vcpkg
+          ref: ${{ env.VCPKG_COMMIT }}
+          path: .vcpkg
+          persist-credentials: false
+
+      - name: Cache native dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/vcpkg/archives
+          key: windows-2022-x64-${{ env.VCPKG_COMMIT }}-${{ hashFiles('.github/windows/vcpkg.json') }}
+
+      - name: Install calibration and MCAP dependencies
+        run: |
+          .\.vcpkg\bootstrap-vcpkg.bat -disableMetrics
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\.vcpkg\vcpkg.exe install --triplet x64-windows "--x-manifest-root=$pwd/.github/windows" "--x-install-root=$pwd/.vcpkg/installed"
+
+      - name: Configure with mandatory VIO Calibration
+        run: >-
+          cmake -S . -B build -A x64
+          "-DCMAKE_TOOLCHAIN_FILE=$pwd/.vcpkg/scripts/buildsystems/vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=x64-windows -DVCPKG_MANIFEST_MODE=OFF
+          -DVCPKG_APPLOCAL_DEPS=ON -DATHENA_REQUIRE_VIO_CALIBRATION=ON
+          "-DATHENA_VERSION=${{ needs.version.outputs.version }}"
 
       - name: Build
-        run: cmake --build build --config Release
+        run: cmake --build build --config Release --target Athena AthenaReport CalibrationLauncherTest --parallel 3
 
-      # --compiler-runtime bundles the MSVC redistributable DLLs
-      # (vcruntime140.dll, msvcp140.dll, ...) alongside the Qt DLLs -
-      # without it, windeployqt only copies Qt's own DLLs, and the exe still
-      # fails to launch on a machine without the Visual C++ Redistributable
-      # installed (which most end-user machines won't have).
-      - name: Deploy Qt runtime
-        run: windeployqt --release --compiler-runtime build\Release\Athena.exe
+      - name: Test ten-click password prompt
+        timeout-minutes: 2
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: .\build\tests\Release\CalibrationLauncherTest.exe
 
-      # A single zip (rather than the raw build\Release\ folder) so it's a
-      # proper one-file downloadable asset for both the workflow artifact
-      # and, on a tagged push, the GitHub Release.
-      - name: Zip build for distribution
-        run: Compress-Archive -Path build\Release\* -DestinationPath "Athena-${{ needs.version.outputs.version }}-windows-${{ matrix.label }}.zip"
+      - name: Deploy Qt and calibration runtime
+        run: |
+          foreach ($exe in 'Athena', 'AthenaCalibration', 'AthenaReport') {
+            windeployqt --release --compiler-runtime "build/Release/$exe.exe"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          # Workers select offscreen even on a desktop.
+          $plugins = qmake -query QT_INSTALL_PLUGINS
+          Copy-Item "$plugins/platforms/qoffscreen.dll" build/Release/platforms/ -Force
+          # vcomp is the MSVC OpenMP runtime and is not a Qt dependency.
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $omp = Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.OpenMP/vcomp140.dll" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$omp) { throw 'No x64 MSVC OpenMP runtime found' }
+          Copy-Item $omp.FullName build/Release/ -Force
+
+      - name: Zip and verify the extracted distribution
+        timeout-minutes: 3
+        run: |
+          $zip = "Athena-${{ needs.version.outputs.version }}-windows-${{ matrix.label }}.zip"
+          Compress-Archive -Path build/Release/* -DestinationPath $zip
+          Expand-Archive $zip -DestinationPath package-test
+          ./.github/windows/check-package.ps1 -PackageDir package-test
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -403,11 +447,8 @@ jobs:
           path: artifacts
 
       - name: Create release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
-          # The DMG is best-effort (see the macOS job's "Create DMG" step) -
-          # don't fail the whole release if that glob ends up matching
-          # nothing.
           fail_on_unmatched_files: false
           files: |
             artifacts/Athena-ubuntu_${{ needs.version.outputs.version }}/*

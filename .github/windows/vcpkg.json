@@ -1,0 +1,12 @@
+{
+  "name": "athena-windows-deps",
+  "version-string": "1",
+  "dependencies": [
+    "eigen3", "yaml-cpp", "nlohmann-json", "zstd", "lz4", "sdl2",
+    {
+      "name": "opencv4",
+      "default-features": false,
+      "features": ["calib3d", "jpeg", "png"]
+    }
+  ]
+}

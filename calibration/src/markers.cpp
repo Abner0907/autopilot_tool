@@ -7,7 +7,12 @@
 // candidate grouping and cell voting rules on OpenCV 4.6. Only the
 // single-dictionary, non-inverted, no-pyramid path is used.
 #include <array>
+#include <opencv2/core/version.hpp>
+#if CV_VERSION_MAJOR == 4 && CV_VERSION_MINOR < 7
 #include <opencv2/aruco.hpp>
+#else
+#include <opencv2/objdetect/aruco_detector.hpp>
+#endif
 #include <opencv2/imgproc.hpp>
 namespace markers
 {

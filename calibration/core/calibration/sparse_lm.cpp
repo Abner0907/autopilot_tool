@@ -368,7 +368,7 @@ FastLinearization LinearizeFast(const HessianPattern& pattern,
             const int pos = pattern.FindPos(c_hi, c_lo);
             const double contrib = weight * dot;
 #ifdef _OPENMP
-#pragma omp atomic update
+#pragma omp atomic
 #endif
             shared_h[pos] += contrib;
           }
@@ -605,9 +605,9 @@ MatX Problem::Covariance(const std::vector<Block*>& blocks) {
     const VecX column = solver.solve(unit);
     if (!column.allFinite()) {
 #ifdef _OPENMP
-#pragma omp atomic write
+#pragma omp critical(athena_covariance_error)
 #endif
-      ok = false;
+      { ok = false; }
       continue;
     }
     for (int i = 0; i < nw; ++i) covariance(i, j) = column(wanted[i]);

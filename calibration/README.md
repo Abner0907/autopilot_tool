@@ -10,7 +10,7 @@ build-calibration/AthenaCalibration
 
 The standalone build uses the Qt window and native MCAP continuity sources
 from the same source tree. It requires C++17, CMake 3.16+, Qt 5.15 Widgets or Qt 6,
-Eigen 3, nlohmann_json, yaml-cpp, OpenCV 4 with contrib aruco.
+Eigen 3, nlohmann_json, yaml-cpp, OpenCV 4.6 with contrib aruco or OpenCV 4.7+ with objdetect.
 OpenMP accelerates detection and fitting. Zstd/LZ4 optionally support
 compressed log viewing. The solver consumes the original uncompressed JSON
 MCAP capture format. Tested on Linux, Qt 5.15 and OpenCV 4.6.
