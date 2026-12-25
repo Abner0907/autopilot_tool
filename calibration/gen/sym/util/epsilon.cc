@@ -6,6 +6,5 @@
 
 #include <sym/util/epsilon.h>
 
-// Explicit instantiation
-template const double sym::kDefaultEpsilon<double>;
-template const float sym::kDefaultEpsilon<float>;
+static_assert(sym::kDefaultEpsilond == 10.0 * std::numeric_limits<double>::epsilon());
+static_assert(sym::kDefaultEpsilonf == 10.0f * std::numeric_limits<float>::epsilon());

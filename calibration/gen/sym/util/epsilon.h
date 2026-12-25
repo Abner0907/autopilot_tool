@@ -27,12 +27,9 @@ namespace sym {
  * For more information on epsilons and how to use them, see
  * symforce/notebooks/epsilon_sandbox.ipynb
  */
+// Keep the initializer visible for constant evaluation on MSVC.
 template <typename Scalar>
-constexpr Scalar kDefaultEpsilon = Scalar(10.0) * std::numeric_limits<Scalar>::epsilon();
-
-// Explicit instantiation to reduce duplicate instantiation
-extern template const double kDefaultEpsilon<double>;
-extern template const float kDefaultEpsilon<float>;
+inline constexpr Scalar kDefaultEpsilon = Scalar(10.0) * std::numeric_limits<Scalar>::epsilon();
 
 // Shorthand for scalar types
 constexpr double kDefaultEpsilond = kDefaultEpsilon<double>;
