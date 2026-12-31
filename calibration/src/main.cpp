@@ -1,6 +1,7 @@
 #include "calibration/window.h"
 #include "native.h"
 #include <QApplication>
+#include <QIcon>
 #include <QMessageBox>
 #ifdef _OPENMP
 #include <omp.h>
@@ -30,6 +31,8 @@ int main(int argc, char** argv)
   }
   QApplication app(argc, argv);
   app.setApplicationName("AthenaCalibration");
+  app.setDesktopFileName("Athena");
+  app.setWindowIcon(QIcon(":/icon_auto.png"));
   try
   {
     calibration::openWindow(app.arguments().value(1));

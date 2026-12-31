@@ -1,4 +1,5 @@
 #pragma once
+#include <QCache>
 #include <QCryptographicHash>
 #include <QFile>
 #include <QSaveFile>
@@ -7,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include <numeric>
 #include <opencv2/core.hpp>
@@ -75,6 +77,9 @@ struct Image
   Ns stamp, edge = 0, seq = -1;
   qint64 offset = 0;
   int size = 0;
+  // For compressed frames offset is relative to the decoded chunk.
+  qint64 chunkOffset = 0;
+  int chunkBytes = 0;
 };
 struct Sample
 {
@@ -114,6 +119,10 @@ struct Recording
   J timing(J range, bool joint) const;
   cv::Mat gray(const Image&) const;
   const Image* nearest(int c, Ns stamp, Ns limit) const;
+
+private:
+  mutable std::mutex chunkMutex;
+  mutable QCache<qint64, QByteArray> chunks{64 * 1024 * 1024};
 };
 struct Detection
 {

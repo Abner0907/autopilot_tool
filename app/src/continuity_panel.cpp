@@ -26,6 +26,7 @@ namespace
 using continuity::Event;
 using continuity::Stream;
 using Streams = std::vector<const Stream*>;
+const QString allSensors = QStringLiteral("IMU + All CSI");
 const QColor ink("#19364b"), muted("#526b7d"), grid("#dce5ec"), red("#be392c"), amber("#b9600e");
 const QColor colors[] = {QColor("#176abb"), QColor("#008474"), QColor("#8952b4")};
 
@@ -118,6 +119,10 @@ public:
   QString fileName;
   const Event* selected = nullptr;
 
+  // setReport orders the IMU first, then cameras by CSI number.
+  bool combined() const { return streams.size() > 1 && streams.front()->imu; }
+  int leftMargin() const { return combined() ? 190 : 114; }
+
   void range(double left, double right)
   {
     first = std::clamp(left, 0., duration - .001);
@@ -135,7 +140,8 @@ public:
   {
     if (streams.empty())
       return;
-    const double fraction = std::clamp((e->position().x() - 114.) / (width() - 147.), 0., 1.);
+    const double fraction = std::clamp((e->position().x() - leftMargin()) /
+                                       std::max(1, width() - leftMargin() - 33), 0., 1.);
     const double anchor = first + fraction * (last - first);
     const double scale = e->angleDelta().y() > 0 ? .7 : 1. / .7;
     range(anchor + (first - anchor) * scale, anchor + (last - anchor) * scale);
@@ -147,9 +153,9 @@ public:
     p.fillRect(0, 0, w, h, Qt::white);
     if (streams.empty())
       return;
-    const bool imu = streams.front()->imu;
-    const int lanes = imu ? 4 : int(streams.size());
-    const int left = 114, width = w - left - 33;
+    const bool imuDetail = streams.size() == 1 && streams.front()->imu;
+    const int lanes = imuDetail ? 4 : int(streams.size());
+    const int left = leftMargin(), width = w - left - 33;
     const int top = 37, step = (h - top - 34) / lanes;
     if (width < 1 || step < 12)
     {
@@ -164,13 +170,16 @@ public:
     p.setFont(bold);
     p.setPen(ink);
     const auto* head = streams.front();
-    const QString title = (streams.size() > 1 ? QString("All cameras") : head->topic) + "    /    " + fileName;
+    const QString title = (combined() ? allSensors : streams.size() > 1 ? QString("All cameras") : head->topic)
+                          + "    /    " + fileName;
     p.drawText(12, 20, p.fontMetrics().elidedText(title, Qt::ElideMiddle, std::max(60, w - 570)));
     p.restore();
     p.setPen(muted);
     const QString scale = QString("Reference %1 Hz     Gap > %2 ms").arg(number(1000 / head->period), number(head->limit, 4));
-    p.drawText(QRect(0, 3, w - 13, 23), Qt::AlignRight | Qt::AlignVCenter,
-               scale + (imu ? "      X blue    Y teal    Z purple" : "      Timing red    Sequence orange"));
+    const QString legend = combined() ? QString("Δt (ms)    ·    Independent scales    ·    Timing red    Sequence orange")
+                                      : scale + (imuDetail ? "      X blue    Y teal    Z purple"
+                                                           : "      Timing red    Sequence orange");
+    p.drawText(QRect(0, 3, w - 13, 23), Qt::AlignRight | Qt::AlignVCenter, legend);
     for (int tick = 0; tick <= 8; ++tick)
     {
       const double t = first + (last - first) * tick / 8.;
@@ -184,16 +193,33 @@ public:
     p.drawText(12, h - 19, "Log time (s)");
     for (int lane = 0; lane < lanes; ++lane)
     {
-      const auto& s = *streams[imu ? 0 : lane];
+      const auto& s = *streams[imuDetail ? 0 : lane];
       const int y = top + lane * step;
       const QRect plot(left, y, width, step - 7);
-      const bool interval = !imu || lane == 0;
-      const bool sequence = imu && lane == 1;
+      const bool interval = !imuDetail || lane == 0;
+      const bool sequence = imuDetail && lane == 1;
       const int axes = interval || sequence ? 1 : 3;
-      const auto label = !imu ? s.label + " · ms" :
+      const auto label = !imuDetail ? s.label + " · ms" :
           QStringList{"Δt · ms", "Lost IDs", "m/s²", "rad/s"}[lane];
       p.setPen(ink);
-      p.drawText(QRect(9, plot.top(), left - 10, plot.height()), Qt::AlignVCenter, label);
+      if (combined())
+      {
+        const int line = p.fontMetrics().height();
+        const bool showLimit = plot.height() >= 3 * line;
+        const bool showRate = plot.height() >= 2 * line;
+        const int start = y + (plot.height() - line * (1 + showRate + showLimit)) / 2;
+        p.save();
+        p.setFont(bold);
+        p.drawText(QRect(9, start, 98, line), Qt::AlignVCenter, s.label);
+        p.restore();
+        p.setPen(muted);
+        if (showRate)
+          p.drawText(QRect(9, start + line, 105, line), Qt::AlignVCenter, number(1000 / s.period) + " Hz");
+        if (showLimit)
+          p.drawText(QRect(9, start + 2 * line, 115, line), Qt::AlignVCenter, "Gap > " + number(s.limit) + " ms");
+      }
+      else
+        p.drawText(QRect(9, plot.top(), left - 10, plot.height()), Qt::AlignVCenter, label);
       p.setPen(grid);
       p.drawLine(plot.bottomLeft(), plot.bottomRight());
       if (s.samples.size() < 2 || (sequence && !s.known))
@@ -263,10 +289,19 @@ public:
       auto py = [&](double v) { return plot.bottom() - 3 - (v - lo) / (hi - lo) * (plot.height() - 7); };
       p.setPen(muted);
       for (double v : {lo, hi})
-        p.drawText(QRect(55, v == hi ? plot.top() : plot.bottom() - 17, 54, 17), Qt::AlignRight,
-                   QString::number(v, 'g', 4));
+        if (plot.height() >= 34 || v == hi)
+          p.drawText(QRect(combined() ? 117 : 55, v == hi ? plot.top() : plot.bottom() - 17,
+                           combined() ? 68 : 54, 17), Qt::AlignRight,
+                     combined() && std::abs(v) >= 1000 ? number(v, 0) : QString::number(v, 'g', 4));
       p.save();
       p.setClipRect(plot.adjusted(0, 0, 1, 1));
+      if (combined() && selected)
+      {
+        const double a = x(std::clamp(std::min(selected->start, selected->end), first, last));
+        const double b = x(std::clamp(std::max(selected->start, selected->end), first, last));
+        if (a < b)
+          p.fillRect(QRectF(a, y, b - a, plot.height()), QColor(23, 106, 187, 20));
+      }
       if (interval && std::isfinite(s.period))
       {
         p.setPen(QPen(colors[1], 1, Qt::DashLine));
@@ -421,6 +456,8 @@ void ContinuityPanel::setReport(const continuity::Report* report, const QString&
     return a->label.mid(3).toInt() < b->label.mid(3).toInt();
   });
   bool cameras = false;
+  if (streams.size() > 1 && streams.front()->imu)
+    _stream->addItem(allSensors, "**");
   for (auto* s : streams)
   {
     if (!s->imu && !cameras)
@@ -459,8 +496,11 @@ void ContinuityPanel::setReport(const continuity::Report* report, const QString&
   _longest->setEnabled(false);
   if (!active)
   {
-    _status->setText(report && report->limited() ? "Continuity unavailable: more than 2 million sensor messages or 256 streams."
-                                                : "No /imu/data or /camN/image channels in this file.");
+    if (!report)
+      _status->clear();
+    else
+      _status->setText(report->limited() ? "Continuity unavailable: more than 2 million sensor messages or 256 streams."
+                                         : "No /imu/data or /camN/image channels in this file.");
     return;
   }
   _chart->duration = std::max(.001, report->duration());
@@ -478,7 +518,7 @@ void ContinuityPanel::selectStream()
   {
     const auto key = _summary->item(row, 0)->data(Qt::UserRole).toString();
     const auto& s = _report->streams().at(key);
-    if (key == topic || (topic == "*" && !s.imu))
+    if (key == topic || topic == "**" || (topic == "*" && !s.imu))
       _chart->streams.push_back(&s);
     if (key == topic)
       _summary->selectRow(row);
@@ -500,7 +540,10 @@ void ContinuityPanel::fullRange()
   QString detail = QString("%1 events   ·   %2 s recorded").arg(_model->rowCount()).arg(number(_report->duration(), 3));
   if (_chart->streams.size() == 1)
     detail += QString("   ·   %1   ·   %2 short intervals").arg(s.clock).arg(s.shortIntervals);
-  if (s.imu)
+  if (_chart->combined())
+    detail += QString("   ·   IMU + %1 cameras   ·   Shared log time   ·   Reference rate per stream")
+                  .arg(_chart->streams.size() - 1);
+  else if (s.imu)
   {
     detail += QString("   ·   %1 suspect samples   ·   %2 invalid JSON").arg(s.suspect).arg(s.invalidJson);
     if (s.samples.size() < 2 || !std::isfinite(s.period))
@@ -563,12 +606,12 @@ void ContinuityPanel::save(bool png)
   else if (ok)
   {
     QByteArray header("start_s,end_s,kinds,dt_ms,seq_before,seq_after,seq_missing,estimated_slots\n");
-    if (!_chart->streams.front()->imu)
+    if (_chart->combined() || !_chart->streams.front()->imu)
       header.prepend("topic,counter,");
     ok = file.write(header) == header.size();
     for (const auto& row : _model->entries)
     {
-      const auto bytes = continuity::csvRow(*row.stream, *row.event).toUtf8();
+      const auto bytes = continuity::csvRow(*row.stream, *row.event, _chart->combined()).toUtf8();
       if (!ok || file.write(bytes) != bytes.size())
       {
         ok = false;

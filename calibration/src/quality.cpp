@@ -30,6 +30,8 @@ J quality(const string& path, const J& q)
   string summary = QFileInfo(qt(path)).fileName().toStdString();
   std::map<string, vector<double>> focals;
   vector<double> shifts;
+  std::map<int, vector<double>> pair_shifts;
+  string basis;
   require(root.size() > 0 && root.size() <= 4, "Expected 1-4 cameras");
   bool joint = p.stage == "imucam";
   for (int i = 0; i < root.size(); i++)
@@ -40,15 +42,35 @@ J quality(const string& path, const J& q)
       errors.push_back(cam(i) + " invalid focal length or aspect");
     if (a.kind == "ds" && (a.k[1] <= 0 || a.k[1] >= 1 || std::abs(a.k[0]) > 2))
       errors.push_back(cam(i) + " invalid double sphere parameters");
-    focals[a.kind + fmt(a.w) + "x" + fmt(a.h)].push_back(.5 * (a.fx + a.fy));
+    int pair_group = i / 2;
+    if (c["rostopic"] && c["rostopic"].IsScalar())
+    {
+      int slot_id = -1;
+      if (sscanf(c["rostopic"].as<string>().c_str(), "/cam%d/image", &slot_id) == 1 && slot_id >= 0)
+        pair_group = slot_id / 2;
+    }
+    focals["p" + std::to_string(pair_group) + "_" + a.kind + fmt(a.w) + "x" + fmt(a.h)].push_back(
+        .5 * (a.fx + a.fy));
+    if (basis.empty() && c["timestamp_basis"] && c["timestamp_basis"].IsScalar())
+      basis = c["timestamp_basis"].as<string>();
     if (c["timeshift_cam_imu"])
-      shifts.push_back(c["timeshift_cam_imu"].as<double>());
+    {
+      const double sh = c["timeshift_cam_imu"].as<double>();
+      shifts.push_back(sh);
+      pair_shifts[pair_group].push_back(sh);
+    }
   }
   auto spread = [](auto& v)
   { return *std::max_element(v.begin(), v.end()) - *std::min_element(v.begin(), v.end()); };
-  if (!shifts.empty() && (spread(shifts) > .002 || !std::all_of(shifts.begin(), shifts.end(),
-                                                                [](double x) { return std::isfinite(x); })))
-    errors.push_back("Invalid camera timing or spread over 2 ms");
+  const double rig_limit = (basis == "dma-v1-1080p30") ? .008 : .002;
+  bool bad_shift = !shifts.empty() && (!std::all_of(shifts.begin(), shifts.end(),
+                                                    [](double x) { return std::isfinite(x); }) ||
+                                       spread(shifts) > rig_limit + 1e-12);
+  for (auto& [pg, v] : pair_shifts)
+    if (v.size() >= 2 && spread(v) > .002 + 1e-12)
+      bad_shift = true;
+  if (bad_shift)
+    errors.push_back("Invalid camera timing or spread exceeds limit");
   for (auto& [key, v] : focals)
   {
     double f = 1 + spread(v) / *std::min_element(v.begin(), v.end());

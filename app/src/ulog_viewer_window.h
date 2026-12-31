@@ -30,6 +30,10 @@ class ULogPlotGrid;
 class ULogPlotTabs;
 class McapCameraPanel;
 class VioHealthPanel;
+class VioReplay;
+class QToolButton;
+class QProgressBar;
+class QHBoxLayout;
 class ContinuityPanel;
 class ULogReplayPanel;
 class QTextBrowser;
@@ -123,6 +127,19 @@ private:
   // ULog stream of an encrypted PX4 log as a standard .ulg file.
   void exportDecryptedUlog();
   void populateCurveTree();
+  QTreeWidgetItem* addCurveTopic(const QString& topic, const LogSource::Timeseries& ts);
+  void setupVioReplay(QHBoxLayout* top, QVBoxLayout* plots);
+  void resetVioReplay();
+  void runVioReplay();
+  void showVioComparison(LogSource::Timeseries series, const QJsonObject& summary);
+  void updateVioSummary();
+  QPushButton* _vioPeak = nullptr;
+  VioReplay* _vioJob = nullptr;
+  QToolButton* _vioRun = nullptr;
+  QWidget* _vioBar = nullptr;
+  QLabel* _vioStatus = nullptr;
+  QProgressBar* _vioProgress = nullptr;
+  std::map<std::string, LogSource::Timeseries> _vioRuns;
   void populateInfo();
   void populateParameters();
   void populateLogs();
@@ -140,7 +157,7 @@ private:
   // The plot layout - tabs, tiling, curves, styles - as JSON. Used by the
   // Save/Load Layout buttons and to carry the layout across a file load,
   // since curve names are resolved against whatever log is open.
-  QJsonArray captureLayout() const;
+  QJsonArray captureLayout(bool carryOver = false) const;
   void applyLayout(const QJsonArray& tabs, bool refit);
   // Reports the curves a restored layout named that the open log does not
   // have. They stay attached to their plots, so this explains an empty

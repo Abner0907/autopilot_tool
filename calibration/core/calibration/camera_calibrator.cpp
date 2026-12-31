@@ -262,19 +262,51 @@ CalibrationResult CameraCalibrator::Calibrate(const std::vector<CameraFrames>& c
     init[c] = std::move(*camera_init);
   }
 
-  // --- baselines, seeded from the frames each camera shares with cam0 ---------------------
-  for (std::size_t c = 1; c < n; ++c) {
-    std::vector<sym::Pose3d> relative;
-    for (const auto& [stamp, T_c0_t] : init[0].T_cam_target) {
-      const auto it = init[c].T_cam_target.find(stamp);
-      if (it != init[c].T_cam_target.end()) relative.push_back(it->second * T_c0_t.Inverse());
+  // --- baselines, seeded via maximum-overlap spanning tree rooted at cam0 ----------------
+  // Supports both 2-cam stereo and 4-cam multi-view rigs where distant cameras (e.g. cam0
+  // and cam3 at 122 deg) have zero mutual overlap and connect via intermediate cameras.
+  std::vector<bool> connected(n, false);
+  connected[0] = true;
+  for (std::size_t step = 1; step < n; ++step) {
+    int best_c = -1;
+    int best_parent = -1;
+    std::vector<sym::Pose3d> best_relative;
+    for (std::size_t c = 0; c < n; ++c) {
+      if (connected[c]) continue;
+      for (std::size_t p = 0; p < n; ++p) {
+        if (!connected[p]) continue;
+        std::vector<sym::Pose3d> relative;
+        for (const auto& [stamp, T_cp_t] : init[p].T_cam_target) {
+          const auto it = init[c].T_cam_target.find(stamp);
+          if (it != init[c].T_cam_target.end()) relative.push_back(it->second * T_cp_t.Inverse());
+        }
+        if (relative.size() > best_relative.size()) {
+          best_relative = std::move(relative);
+          best_c = static_cast<int>(c);
+          best_parent = static_cast<int>(p);
+        }
+      }
     }
-    if (relative.size() < 3) {
-      throw std::runtime_error("camera " + std::to_string(c) + " sees the target together "
-                               "with camera 0 in only " + std::to_string(relative.size()) +
-                               " frames; at least 3 are needed to relate the two");
+    if (best_c < 0 || best_relative.size() < 3) {
+      std::string missing;
+      for (std::size_t c = 0; c < n; ++c) {
+        if (!connected[c]) {
+          if (!missing.empty()) missing += ", ";
+          missing += std::to_string(c);
+        }
+      }
+      throw std::runtime_error("camera(s) [" + missing + "] share fewer than 3 simultaneous "
+                               "target frames with any connected camera (best=" +
+                               std::to_string(best_relative.size()) +
+                               "); at least 3 shared frames along a connected chain are required");
     }
-    result.T_cam_cam0[c] = MedianPose(relative);
+    const sym::Pose3d T_c_p = MedianPose(best_relative);
+    result.T_cam_cam0[best_c] = T_c_p * result.T_cam_cam0[best_parent];
+    connected[best_c] = true;
+    if (options_.verbose) {
+      std::printf("  seeded cam%d <- cam%d (%zu shared views)\n", best_c, best_parent,
+                  best_relative.size());
+    }
   }
 
   // --- one target pose per frame, from whichever camera saw it --------------------------
@@ -315,11 +347,23 @@ CalibrationResult CameraCalibrator::Calibrate(const std::vector<CameraFrames>& c
       for (std::size_t i = 0; i < free.size(); ++i) lens_blocks[c]->SetActive(i, free[i]);
       if (c > 0) baseline_blocks[c] = problem.AddPose(&result.T_cam_cam0[c]);
     }
+    // Only include target poses constrained by >= 4 inlier corners (a 6-DoF pose with
+    // 0..3 surviving corners after outlier rejection makes the undamped Hessian singular
+    // and causes LM oscillation & Covariance() failure).
+    std::map<Timestamp, int> stamp_inliers;
+    for (const Corner& corner : corners) {
+      if (!corner.outlier) ++stamp_inliers[corner.stamp];
+    }
+    for (Corner& corner : corners) {
+      if (!corner.outlier && stamp_inliers[corner.stamp] < 4) corner.outlier = true;
+    }
     std::map<Timestamp, Block*> pose_blocks;
-    for (auto& [stamp, pose] : result.T_cam0_target) pose_blocks[stamp] = problem.AddPose(&pose);
+    for (auto& [stamp, pose] : result.T_cam0_target) {
+      if (stamp_inliers[stamp] >= 4) pose_blocks[stamp] = problem.AddPose(&pose);
+    }
 
     for (const Corner& corner : corners) {
-      if (corner.outlier) continue;
+      if (corner.outlier || !pose_blocks.count(corner.stamp)) continue;
       const int c = corner.camera;
       const Lens* lens = &lenses[c];
       const sym::Pose3d* T_target = &result.T_cam0_target.at(corner.stamp);

@@ -234,28 +234,33 @@ J audit(const string& prefix, bool joint)
                   {"border_frac", double(border[i]) / count},
                   {"edge_note", cameras[i].notes()}});
     coverage.push_back(stats);
-    if (!i)
-      continue;
-    Support a, b;
-    int points = 0;
-    for (auto& [key, cell] : index[0])
-    {
-      auto it = index[i].find(key);
-      if (it == index[i].end())
-        continue;
-      a.add(cell, key.first);
-      b.add(it->second, key.first);
-      points++;
-    }
-    auto& A = cameras[0];
-    auto& B = cameras[i];
-    pairs.push_back({{"indices", {0, i}},
-                     {"points", points},
-                     {"views", a.times.size()},
-                     {"baseline_mm", 1000 * (A.T.translation() - B.T.translation()).norm()},
-                     {"axes_deg", angle(A, B)},
-                     {"sides", {overlap(A, B, a), overlap(B, A, b)}}});
   }
+  for (int u = 0; u < n; ++u)
+    for (int v = u + 1; v < n; ++v)
+    {
+      Support a, b;
+      int points = 0;
+      for (auto& [key, cell] : index[u])
+      {
+        auto it = index[v].find(key);
+        if (it == index[v].end())
+          continue;
+        a.add(cell, key.first);
+        b.add(it->second, key.first);
+        points++;
+      }
+      auto& A = cameras[u];
+      auto& B = cameras[v];
+      const double deg_uv = angle(A, B);
+      if (n > 2 && deg_uv >= 105.0)
+        continue;
+      pairs.push_back({{"indices", {u, v}},
+                       {"points", points},
+                       {"views", a.times.size()},
+                       {"baseline_mm", 1000 * (A.T.translation() - B.T.translation()).norm()},
+                       {"axes_deg", deg_uv},
+                       {"sides", {overlap(A, B, a), overlap(B, A, b)}}});
+    }
   J o = {{"version", 1},
          {"stage", p.stage},
          {"digest", p.hash()},

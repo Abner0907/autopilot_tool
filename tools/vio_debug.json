@@ -1,0 +1,592 @@
+{
+    "tabs": [
+        {
+            "name": "sum",
+            "root": {
+                "children": [
+                    {
+                        "children": [
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/vio/odom/rpy_deg[0]"
+                                    },
+                                    {
+                                        "color": "#d62728",
+                                        "name": "/vio/odom/rpy_deg[1]"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 559.9551158989501,
+                                "xmin": 256.4736614043704,
+                                "xy": false
+                            },
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/vio/odom/rpy_deg[2]"
+                                    }
+                                ],
+                                "style": 2,
+                                "type": "plot",
+                                "xmax": 559.9551158989501,
+                                "xmin": 256.4736614043704,
+                                "xy": false
+                            }
+                        ],
+                        "orientation": "vertical",
+                        "sizes": [
+                            338,
+                            338
+                        ],
+                        "type": "splitter"
+                    },
+                    {
+                        "children": [
+                            {
+                                "curves": [
+                                    {
+                                        "x": "/vio/odom/position[0]",
+                                        "y": "/vio/odom/position[1]"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 2.6998839999999973,
+                                "xmin": -70.082115,
+                                "xy": true
+                            },
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/vio/odom/position[2]"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 559.9551158989501,
+                                "xmin": 256.4736614043704,
+                                "xy": false
+                            }
+                        ],
+                        "orientation": "vertical",
+                        "sizes": [
+                            338,
+                            338
+                        ],
+                        "type": "splitter"
+                    },
+                    {
+                        "children": [
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/vio/odom/velocity[0]"
+                                    },
+                                    {
+                                        "color": "#d62728",
+                                        "name": "/vio/odom/velocity[1]"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 559.9551158989501,
+                                "xmin": 256.4736614043704,
+                                "xy": false
+                            },
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/vio/odom/velocity[2]"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 559.9551158989501,
+                                "xmin": 256.4736614043704,
+                                "xy": false
+                            }
+                        ],
+                        "orientation": "vertical",
+                        "sizes": [
+                            338,
+                            338
+                        ],
+                        "type": "splitter"
+                    },
+                    {
+                        "children": [
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/imu/data/gyro_rads[0]"
+                                    },
+                                    {
+                                        "color": "#d62728",
+                                        "name": "/imu/data/gyro_rads[1]"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 559.9551158989501,
+                                "xmin": 256.4736614043704,
+                                "xy": false
+                            },
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "dt": 0,
+                                        "filter": 6,
+                                        "name": "/imu/data/gyro_rads[2]",
+                                        "samples": 10,
+                                        "scale": 57.3,
+                                        "threshold": 3,
+                                        "timeOffset": false,
+                                        "timeShift": 0,
+                                        "valueOffset": 0
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 559.9551158989501,
+                                "xmin": 256.4736614043704,
+                                "xy": false
+                            }
+                        ],
+                        "orientation": "vertical",
+                        "sizes": [
+                            338,
+                            338
+                        ],
+                        "type": "splitter"
+                    }
+                ],
+                "orientation": "horizontal",
+                "sizes": [
+                    530,
+                    530,
+                    530,
+                    530
+                ],
+                "type": "splitter"
+            }
+        },
+        {
+            "name": "pose",
+            "root": {
+                "children": [
+                    {
+                        "children": [
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/vio/odom/position[0]"
+                                    },
+                                    {
+                                        "color": "#d62728",
+                                        "name": "/vio/odom/position[1]"
+                                    }
+                                ],
+                                "style": 2,
+                                "type": "plot",
+                                "xmax": 526.4780210959487,
+                                "xmin": 473.61237356509184,
+                                "xy": false
+                            },
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/vio/odom/velocity[0]"
+                                    },
+                                    {
+                                        "color": "#d62728",
+                                        "name": "/vio/odom/velocity[1]"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 526.4780210959487,
+                                "xmin": 473.61237356509184,
+                                "xy": false
+                            },
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/vio/odom/rpy_deg[0]"
+                                    },
+                                    {
+                                        "color": "#d62728",
+                                        "name": "/vio/odom/rpy_deg[1]"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 526.4780210959487,
+                                "xmin": 473.61237356509184,
+                                "xy": false
+                            }
+                        ],
+                        "orientation": "horizontal",
+                        "sizes": [
+                            31,
+                            31,
+                            30
+                        ],
+                        "type": "splitter"
+                    },
+                    {
+                        "children": [
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/vio/odom/position[2]"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 526.4780210959487,
+                                "xmin": 473.61237356509184,
+                                "xy": false
+                            },
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/vio/odom/velocity[2]"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 526.4780210959487,
+                                "xmin": 473.61237356509184,
+                                "xy": false
+                            },
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/vio/odom/rpy_deg[2]"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 526.4780210959487,
+                                "xmin": 473.61237356509184,
+                                "xy": false
+                            }
+                        ],
+                        "orientation": "horizontal",
+                        "sizes": [
+                            31,
+                            31,
+                            30
+                        ],
+                        "type": "splitter"
+                    }
+                ],
+                "orientation": "vertical",
+                "sizes": [
+                    13,
+                    13
+                ],
+                "type": "splitter"
+            }
+        },
+        {
+            "name": "posxy",
+            "root": {
+                "curves": [
+                    {
+                        "x": "/vio/odom/position[0]",
+                        "y": "/vio/odom/position[1]"
+                    }
+                ],
+                "style": 0,
+                "type": "plot",
+                "xmax": 2.6998839999999973,
+                "xmin": -70.082115,
+                "xy": true
+            }
+        },
+        {
+            "name": "matches",
+            "root": {
+                "children": [
+                    {
+                        "children": [
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/stereo0/annotations/stereo/temporal_left"
+                                    },
+                                    {
+                                        "color": "#d62728",
+                                        "name": "/stereo0/annotations/stereo/temporal_right"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 711.943544,
+                                "xmin": 0.043468,
+                                "xy": false
+                            },
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/stereo1/annotations/stereo/temporal_left"
+                                    },
+                                    {
+                                        "color": "#d62728",
+                                        "name": "/stereo1/annotations/stereo/temporal_right"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 711.943544,
+                                "xmin": 0.043468,
+                                "xy": false
+                            }
+                        ],
+                        "orientation": "horizontal",
+                        "sizes": [
+                            48,
+                            48
+                        ],
+                        "type": "splitter"
+                    },
+                    {
+                        "children": [
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/stereo1/annotations/stereo/epip_deg"
+                                    },
+                                    {
+                                        "color": "#d62728",
+                                        "name": "/stereo0/annotations/stereo/epip_deg"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 711.943408,
+                                "xmin": 0.0438,
+                                "xy": false
+                            },
+                            {
+                                "curves": [
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 711.984837,
+                                "xmin": 0,
+                                "xy": false
+                            }
+                        ],
+                        "orientation": "horizontal",
+                        "sizes": [
+                            48,
+                            48
+                        ],
+                        "type": "splitter"
+                    }
+                ],
+                "orientation": "vertical",
+                "sizes": [
+                    13,
+                    13
+                ],
+                "type": "splitter"
+            }
+        },
+        {
+            "name": "score",
+            "root": {
+                "children": [
+                    {
+                        "children": [
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/vio/odom/health_score"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 711.984837,
+                                "xmin": 0,
+                                "xy": false
+                            },
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/vio/odom/stereo_fit_mask"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 711.984837,
+                                "xmin": 0,
+                                "xy": false
+                            }
+                        ],
+                        "orientation": "horizontal",
+                        "sizes": [
+                            48,
+                            48
+                        ],
+                        "type": "splitter"
+                    },
+                    {
+                        "children": [
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/vio/odom/msckf_accepted"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 711.984837,
+                                "xmin": 0,
+                                "xy": false
+                            },
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/vio/odom/pos_std[0]"
+                                    },
+                                    {
+                                        "color": "#d62728",
+                                        "name": "/vio/odom/pos_std[1]"
+                                    },
+                                    {
+                                        "color": "#2ca02c",
+                                        "name": "/vio/odom/pos_std[2]"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 711.984837,
+                                "xmin": 0,
+                                "xy": false
+                            }
+                        ],
+                        "orientation": "horizontal",
+                        "sizes": [
+                            48,
+                            48
+                        ],
+                        "type": "splitter"
+                    }
+                ],
+                "orientation": "vertical",
+                "sizes": [
+                    13,
+                    13
+                ],
+                "type": "splitter"
+            }
+        },
+        {
+            "name": "propagate",
+            "root": {
+                "children": [
+                    {
+                        "children": [
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/vio/odom/propagated_only"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 711.984837,
+                                "xmin": 0,
+                                "xy": false
+                            },
+                            {
+                                "curves": [
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 711.984837,
+                                "xmin": 0,
+                                "xy": false
+                            }
+                        ],
+                        "orientation": "horizontal",
+                        "sizes": [
+                            1064,
+                            1064
+                        ],
+                        "type": "splitter"
+                    },
+                    {
+                        "children": [
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/vio/odom/inertial_budget_s"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 711.984837,
+                                "xmin": 0,
+                                "xy": false
+                            },
+                            {
+                                "curves": [
+                                    {
+                                        "color": "#1f77b4",
+                                        "name": "/vio/odom/health_flags"
+                                    }
+                                ],
+                                "style": 0,
+                                "type": "plot",
+                                "xmax": 711.984837,
+                                "xmin": 0,
+                                "xy": false
+                            }
+                        ],
+                        "orientation": "horizontal",
+                        "sizes": [
+                            1064,
+                            1064
+                        ],
+                        "type": "splitter"
+                    }
+                ],
+                "orientation": "vertical",
+                "sizes": [
+                    684,
+                    684
+                ],
+                "type": "splitter"
+            }
+        }
+    ],
+    "version": 1
+}

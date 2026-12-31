@@ -330,10 +330,10 @@ void Report::finish()
   }
 }
 
-QString csvRow(const Stream& stream, const Event& e)
+QString csvRow(const Stream& stream, const Event& e, bool includeImuSource)
 {
   QStringList fields;
-  if (!stream.imu)
+  if (!stream.imu || includeImuSource)
     fields << stream.topic << stream.counter;
   fields << QString::number(e.start, 'f', 9) << QString::number(e.end, 'f', 9) << e.kinds
          << (std::isfinite(e.dt) ? QString::number(e.dt, 'f', 6) : QString());

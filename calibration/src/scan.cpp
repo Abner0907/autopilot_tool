@@ -50,8 +50,8 @@ J scan(const J& q, const Recording& r, bool stereo)
     gyro[i] += s.m.gyro.squaredNorm();
     cnt[i]++;
   }
-  bool verified = r.dma && nc == 2 && r.issue.empty() && r.imuTopic == "/imu/data";
-  if (!stereo && r.dma && nc == 2)
+  bool verified = r.dma && nc >= 2 && r.issue.empty() && r.imuTopic == "/imu/data";
+  if (!stereo && r.dma && nc >= 2)
     require(verified, r.issue.empty() ? "Select /imu/data" : r.issue);
   for (int i = 0; i < n; i++)
   {
@@ -96,29 +96,62 @@ J scan(const J& q, const Recording& r, bool stereo)
   auto score = [&](int a, int b, bool joint) -> J
   {
     double m = b - a, until = std::min(end, double(b)), dur = until - a;
-    int shared = n, all = 0, any = 0, gap = 0, longest = 0, ng = 0;
+    int shared = n, all = 0, paired = 0, any = 0, gap = 0, longest = 0, ng = 0;
     double g = 0, total = 0;
-    for (auto& v : hits)
+    for (int c = 0; c < nc; ++c)
     {
-      int common = 0, count = 0;
+      int count = 0;
       for (int i = a; i < b; i++)
       {
-        total += v[i];
-        if (v[i] >= minimum)
-        {
+        total += hits[c][i];
+        if (hits[c][i] >= minimum)
           count++;
-          common += hits.front()[i] >= minimum;
-        }
       }
       if (!count)
         return nullptr;
-      shared = std::min(common, shared);
     }
-    if (!joint && nc > 1 && shared < 3)
-      return nullptr;
+    if (nc > 1)
+    {
+      // Maximum-overlap spanning tree bottleneck across all camera pairs so 4-cam rigs
+      // (where cam0 and cam3 have 0% overlap) are validated by connected chain overlap.
+      vector<vector<int>> adj(nc, vector<int>(nc, 0));
+      for (int u = 0; u < nc; ++u)
+        for (int v = u + 1; v < nc; ++v)
+        {
+          int common = 0;
+          for (int i = a; i < b; ++i)
+            common += (hits[u][i] >= minimum && hits[v][i] >= minimum);
+          adj[u][v] = adj[v][u] = common;
+        }
+      vector<bool> vis(nc, false);
+      vis[0] = true;
+      int tree_min = n;
+      int reached = 1;
+      for (int step = 1; step < nc; ++step)
+      {
+        int best_v = -1, best_w = -1;
+        for (int u = 0; u < nc; ++u)
+          if (vis[u])
+            for (int v = 0; v < nc; ++v)
+              if (!vis[v] && adj[u][v] > best_w)
+              {
+                best_w = adj[u][v];
+                best_v = v;
+              }
+        if (best_v < 0)
+          break;
+        vis[best_v] = true;
+        tree_min = std::min(tree_min, best_w);
+        ++reached;
+      }
+      shared = (reached == nc) ? tree_min : 0;
+      if (!joint && shared < 3)
+        return nullptr;
+    }
     for (int i = a; i < b; ++i)
     {
       all += seen[i] == nc;
+      paired += seen[i] >= std::min(nc, 2);
       any += seen[i] > 0;
       gap = seen[i] ? 0 : gap + 1;
       longest = std::max(longest, gap);
@@ -128,7 +161,8 @@ J scan(const J& q, const Recording& r, bool stereo)
         g += gyro[i] * gyro[i];
       }
     }
-    double x = 100 * all / m, y = 100 * any / m, avg = total / (m * nc), rms = ng ? std::sqrt(g / ng) : 0;
+    double x = 100 * (nc > 2 ? paired : all) / m, y = 100 * any / m, avg = total / (m * nc),
+           rms = ng ? std::sqrt(g / ng) : 0;
     double f = std::min(1., dur / 30) * std::clamp(1 - (dur - 65) / 200, .75, 1.);
     double val =
         .48 * x + .14 * y + 16 * std::max(0., 1 - longest / 6.) + 12 * f +
@@ -153,7 +187,7 @@ J scan(const J& q, const Recording& r, bool stereo)
           included.emplace(w["start_s"].get<int>(), w["end_s"].get<double>()).second)
         wins.push_back(w);
     };
-    for (int k : {nc, 1})
+    for (int k : {std::min(nc, 2), 1})
     {
       for (int i = 0; i < n;)
       {

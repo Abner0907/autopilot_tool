@@ -24,15 +24,44 @@ void Recording::align()
     if (s.paired)
       pulses.emplace(s.pulse, t);
   }
-  std::map<Ns, std::array<const Image*, 2>> edges;
-  for (int c : {0, 1})
+  const size_t nc = frames.size();
+  std::map<Ns, vector<const Image*>> edges;
+  for (size_t c = 0; c < nc; ++c)
     for (auto& i : frames[c])
-      edges[i.edge][c] = &i;
+    {
+      auto& slot = edges[i.edge];
+      if (slot.empty())
+        slot.assign(nc, nullptr);
+      slot[c] = &i;
+    }
   Ns prev = -1;
   for (auto& [e, lr] : edges)
   {
-    auto a = lr[0], b = lr[1];
-    auto id = (a ? a : b)->seq;
+    const Image* first = nullptr;
+    Ns min_s = INT64_MAX, max_s = 0;
+    bool complete = (lr.size() == nc);
+    for (size_t c = 0; c < nc && complete; ++c)
+    {
+      if (!lr[c])
+      {
+        complete = false;
+        break;
+      }
+      if (!first)
+        first = lr[c];
+      else if (lr[c]->seq != first->seq)
+        complete = false;
+      min_s = std::min(min_s, lr[c]->stamp);
+      max_s = std::max(max_s, lr[c]->stamp);
+    }
+    if (!first)
+      for (auto* p : lr)
+        if (p)
+        {
+          first = p;
+          max_s = std::max(max_s, p->stamp);
+        }
+    auto id = first->seq;
     Ns t = sync.count(id) ? sync[id] : 0;
     if (trigger)
     {
@@ -45,16 +74,16 @@ void Recording::align()
           break;
         }
     }
-    if (!a || !b || a->seq != b->seq || std::abs(a->stamp - b->stamp) > tolerance || t < e || t - e > 2500000)
+    if (!complete || max_s - min_s > tolerance || t < e || t - e > 2500000)
     {
-      gaps.push_back(
-          {e, std::max(a ? a->stamp : 0, b ? b->stamp : 0), "Unmatched FSYNC " + std::to_string(id)});
+      gaps.push_back({e, max_s, "Unmatched FSYNC " + std::to_string(id)});
       continue;
     }
+    auto a = lr[0];
     if (prev >= 0 &&
         (id != uint32_t(prev + 1) || e - pairs.back().edge <= 16666667 || e - pairs.back().edge >= 50000000))
-      gaps.push_back({pairs.back().a, a->stamp, "Skipped camera pair"});
-    pairs.push_back({a->stamp, b->stamp, e, t});
+      gaps.push_back({pairs.back().a, a->stamp, "Skipped camera bundle"});
+    pairs.push_back({a->stamp, max_s, e, t});
     prev = id;
   }
   if (samples.empty() || pairs.empty())
@@ -103,9 +132,9 @@ J Recording::timing(J range, bool joint) const
            {"window", range.empty() ? J::array({0, duration()}) : range},
            {"issues", J::array()}};
   auto& issues = out["issues"];
-  if ((!dma && !trigger) || ids.size() != 2 || imuTopic != "/imu/data")
+  if ((!dma && !trigger) || ids.size() < 2 || imuTopic != "/imu/data")
   {
-    out["unsupported"] = "Raw sync checks require stereo capture with /imu/data";
+    out["unsupported"] = "Raw sync checks require multi-camera capture with /imu/data";
     require(!restricted || !joint, "Cannot verify raw timing");
     return out;
   }

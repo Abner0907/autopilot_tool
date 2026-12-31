@@ -20,6 +20,7 @@ struct ULogCurveData
 {
   std::vector<double> x;  // Non-decreasing for timeseries, unsorted for XY.
   std::vector<double> y;
+  std::vector<double> xyTime;  // XY only: log seconds for each coordinate pair, in sample order.
   double xMin = 0.0;
   double xMax = 0.0;
   double yMin = 0.0;

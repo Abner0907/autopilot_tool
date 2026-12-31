@@ -40,9 +40,13 @@ public:
     bool indexImages = true; // independent of the numeric topic selection
     continuity::Settings continuity;
     bool allowIncomplete = false; // Log Viewer only. Calibration and batch jobs stay strict.
+    bool continuityOnly = false; // Scan all log timestamps and sensor timing, without plot columns or playback indexes.
+    size_t maxNumericCells = 64'000'000; // Includes timestamps and padding for sparse fields.
   };
   using Progress = std::function<bool(int)>; // false cancels the load
   static bool matches(const QByteArray& prefix);
+  // Decode a complete MCAP Chunk payload and validate its declared size and CRC.
+  static QByteArray decodeChunk(const QByteArray& block);
   static QMap<QString, QString> catalog(const QString& path, bool* incomplete = nullptr);
   bool incomplete() const { return _incomplete; }
   explicit McapParser(const QString& path, const Options& options, const Progress& progress = {});

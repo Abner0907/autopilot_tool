@@ -32,6 +32,7 @@ public:
   void resetToSingleTab();
 
 signals:
+  void currentGridChanged();
   void timeSelected(double seconds, bool clicked);
   void curvesDropped(ULogPlotWidget* target, const QStringList& curveNames);
   void xyCurveDropped(ULogPlotWidget* target, const QStringList& curveNames);

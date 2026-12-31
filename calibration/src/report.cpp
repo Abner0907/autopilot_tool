@@ -297,15 +297,18 @@ J report(const string& path, const J& q, bool pdf)
     pages.push_back({{"title", title.toStdString()}, {"file", name}});
   };
   auto& coverage = audit["coverage"];
-  for (int i = 1; i < std::max<int>(2, coverage.size()); i++)
+  const auto& pairs = audit["pairs"];
+  const int pair_pages = pairs.empty() ? 1 : static_cast<int>(pairs.size());
+  for (int pi = 0; pi < pair_pages; ++pi)
     page("Target support   /   4 × 3 grid",
          [&](QPainter& p)
          {
-           J pair = coverage.size() > 1 ? audit["pairs"][i - 1] : J();
+           J pair = pairs.empty() ? J() : pairs[pi];
            for (int col = 0; col < (pair.is_null() ? 1 : 2); col++)
            {
              int x = 80 + col * 700;
-             auto& c = coverage[col ? i : 0];
+             const int cam_idx = pair.is_null() ? 0 : pair["indices"][col].get<int>();
+             auto& c = coverage[cam_idx];
              label(p, x, 151, qt(str(c, "topic")) + "    /    " + num(c["corners"]) + " corners", 26, blue);
              label(p, x, 204,
                    "Full image     " + num(100 * c["grid_coverage"].get<double>()) + "% supported     " +

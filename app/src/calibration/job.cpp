@@ -61,6 +61,7 @@ QJsonObject Job::invoke(const QString& program, QStringList args, const QByteArr
   child.closeWriteChannel();
   QByteArray pending;
   QJsonDocument reply;
+  const QRegularExpression gridLine("^AprilGrid ([0-9]+)/([0-9]+)$");
   do
   {
     if (isInterruptionRequested())
@@ -80,8 +81,26 @@ QJsonObject Job::invoke(const QString& program, QStringList args, const QByteArr
       pending.remove(0, end + 1);
       if (line.startsWith("@athena "))
         reply = QJsonDocument::fromJson(line.mid(8));
+      else if (line.startsWith("@phase "))
+      {
+        const auto title = calibrationStage + " · " + QString::fromUtf8(line.mid(7));
+        emit phase(title);
+        emit message(title);
+      }
       else if (!line.isEmpty())
-        emit message(QString::fromUtf8(line));
+      {
+        const auto text = QString::fromUtf8(line);
+        if (line.startsWith("Checking repeatability on the "))
+          emit phase(calibrationStage + " · " + text);
+        const auto match = gridLine.match(text);
+        if (match.hasMatch())
+        {
+          const int done = match.captured(1).toInt(), total = match.captured(2).toInt();
+          if (total > 0 && done <= total)
+            emit detectionProgress(done, total);
+        }
+        emit message(text);
+      }
     }
   } while (child.state() != QProcess::NotRunning);
   if (reply.object().contains("error"))
@@ -140,7 +159,8 @@ QStringList Job::window(bool joint)
 void Job::solve(bool joint)
 {
   QString key = joint ? "joint" : "stereo";
-  emit phase(joint ? "Camera-IMU" : "Camera calibration");
+  calibrationStage = joint ? "Camera-IMU" : "Camera calibration";
+  emit phase(calibrationStage);
   QString chain = prefix + (joint ? "-camchain-imucam.yaml" : "-camchain.yaml");
   double frequency = q.value(key + "Hz").toDouble(joint ? 0 : 4), sigma = q.value("sigma").toDouble(1);
   require(frequency >= 0 && sigma > 0, "Invalid sampling frequency or pixel sigma.");
@@ -181,7 +201,8 @@ void Job::execute()
   if (task == "continuity")
   {
     McapParser::Options opt;
-    // Include image-only MCAPs and late channels without a summary.
+    // Continuity reads sensor messages in file order, including late channels.
+    opt.continuityOnly = true;
     int last = -1;
     recording = std::make_unique<McapParser>(file(str("mcap")), opt,
                                              [this, &last](int percent)
@@ -190,8 +211,9 @@ void Job::execute()
                                                  emit progress(last = percent);
                                                return !isInterruptionRequested();
                                              });
-    for (const auto& stream : recording->cameras())
-      emit message(stream.first + "   " + QString::number(stream.second.size()) + " images");
+    for (const auto& stream : recording->continuityReport().streams())
+      if (!stream.second.imu)
+        emit message(stream.first + "   " + QString::number(stream.second.samples.size()) + " images");
     return;
   }
   if (task == "rig" || task == "diagnostics" || task == "inspect" || task == "chain")
@@ -251,8 +273,8 @@ void Job::execute()
   }
   if (task == "both")
   {
-    require(ids.size() == 2 && str("topic") == "/imu/data" && topics["/imu/data"].toDouble() > 0,
-            "Stereo + IMU requires two cameras and /imu/data.");
+    require(ids.size() >= 2 && str("topic") == "/imu/data" && topics["/imu/data"].toDouble() > 0,
+            "Multi-camera + IMU requires at least two cameras and /imu/data.");
     if (!q["stereo"].toArray().isEmpty())
       window(false);
     if (!q["joint"].toArray().isEmpty())

@@ -205,24 +205,35 @@ string detections(const J& q, const Recording& r, bool joint, const J& timing)
   {
     if (a.stamp < lo || a.stamp > hi || (last >= 0 && a.stamp - last < period))
       continue;
-    const Image* b = nullptr;
+    vector<const Image*> matched(count, nullptr);
+    matched[0] = &a;
     if (r.restricted)
     {
-      require(count == 2, "DMA recovery requires two cameras");
-      auto& v = r.frames[1];
-      auto it = std::lower_bound(v.begin(), v.end(), a.edge, [](auto& i, Ns t) { return i.edge < t; });
-      if (it == v.end() || it->edge != a.edge)
+      require(count >= 2, "DMA recovery requires at least two cameras");
+      bool all_ok = true;
+      Ns lo_s = a.stamp, hi_s = a.stamp;
+      for (size_t c = 1; c < count; ++c)
+      {
+        auto& v = r.frames[c];
+        auto it = std::lower_bound(v.begin(), v.end(), a.edge, [](auto& i, Ns t) { return i.edge < t; });
+        if (it == v.end() || it->edge != a.edge)
+        {
+          all_ok = false;
+          break;
+        }
+        require(it->seq == a.seq, "Conflicting FSYNC sequence");
+        lo_s = std::min(lo_s, it->stamp);
+        hi_s = std::max(hi_s, it->stamp);
+        matched[c] = &*it;
+      }
+      if (!all_ok || hi_s - lo_s > r.tolerance)
         continue;
-      require(it->seq == a.seq, "Conflicting FSYNC sequence");
-      if (std::abs(it->stamp - a.stamp) > r.tolerance)
-        continue;
-      b = &*it;
     }
     total++;
     last = a.stamp;
     for (int c = 0; c < int(count); c++)
     {
-      auto image = c == 0 ? &a : (b ? b : r.nearest(c, last, matching));
+      auto image = (c == 0 || r.restricted) ? matched[c] : r.nearest(c, last, matching);
       if (!image || used[c] == image->stamp)
         continue;
       used[c] = image->stamp;
@@ -235,6 +246,8 @@ string detections(const J& q, const Recording& r, bool joint, const J& timing)
   vector<cv::Size> sizes(count);
   std::ostringstream rows;
   rows << std::fixed << std::setprecision(4);
+  if (!work.empty())
+    std::cerr << "AprilGrid 0/" << work.size() << std::endl;
   for (int base = 0; base < int(work.size()); base += 128)
   {
     int end = std::min(base + 128, int(work.size()));

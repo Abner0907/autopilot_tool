@@ -430,10 +430,7 @@ void ULogPlotWidget::setReplayMarker(double t, bool visible)
   }
   _replayTime = t;
   _replayVisible = visible;
-  if (!_isXY)
-  {
-    scheduleUpdate();
-  }
+  scheduleUpdate();
 }
 
 void ULogPlotWidget::setTrackerTime(double t, bool visible)
@@ -694,6 +691,61 @@ bool ULogPlotWidget::decimate(const ULogCurveData& d, const QRectF& canvas, QPol
   return ulogDecimateCurve(
       d, _xMin, _xMax, static_cast<int>(canvas.width()), _style == Steps,
       [&](double x) { return xToPixel(x, canvas); }, [&](double y) { return yToPixel(y, canvas); }, poly);
+}
+
+void ULogPlotWidget::drawXYReplay(QPainter& p, const QRectF& canvas) const
+{
+  const bool multiple = _curves.size() > 1;
+  int row = 0;
+  p.save();
+  p.setClipRect(canvas);
+  p.setRenderHint(QPainter::Antialiasing);
+  for (const Curve& c : _curves)
+  {
+    if (c.hidden)
+      continue;
+    const auto& times = c.sourceData->xyTime;
+    const auto& d = *c.data;
+    if (times.empty() || times.size() != d.x.size() || times.size() != d.y.size() ||
+        _replayTime < times.front() || _replayTime > times.back())
+      continue;
+
+    // Sample order matters at crossings. Match the time plots' nearest-sample rule.
+    const auto it = std::lower_bound(times.begin(), times.end(), _replayTime);
+    if (it == times.end())
+      continue;
+    size_t i = static_cast<size_t>(it - times.begin());
+    if (i > 0 && times[i] - _replayTime > _replayTime - times[i - 1])
+      --i;
+    const double x = d.x[i], y = d.y[i];
+    if (!std::isfinite(x) || !std::isfinite(y))
+      continue;
+    const QPointF pt(xToPixel(x, canvas), yToPixel(y, canvas));
+    if (!canvas.contains(pt))
+      continue;
+
+    p.setPen(QPen(Qt::white, 2.5));
+    p.setBrush(multiple ? c.color : QColor(0xb7, 0x1c, 0x1c));
+    p.drawEllipse(pt, 7, 7);
+    const QString label = QString("%1 s   X %2   Y %3")
+                              .arg(_replayTime, 0, 'f', 3).arg(x, 0, 'f', 3).arg(y, 0, 'f', 3);
+    const QFontMetrics fm(p.font());
+    const int w = fm.horizontalAdvance(label) + 12, h = fm.height() + 6;
+    if (w > canvas.width() || h + 12 > canvas.height() / 2)
+      continue;
+    // Two trajectories can be almost coincident. Keep readouts separate.
+    const double left = multiple ? canvas.left() + 3 : qBound(canvas.left(), pt.x() - w / 2.0, canvas.right() - w);
+    const double top = multiple ? canvas.top() + 3 + row++ * (h + 3)
+                                : (pt.y() - h - 12 >= canvas.top() ? pt.y() - h - 12 : pt.y() + 12);
+    if (top + h > canvas.bottom())
+      continue;
+    const QRectF tag(left, top, w, h);
+    p.setPen(Qt::NoPen);
+    p.drawRoundedRect(tag, 3, 3);
+    p.setPen(Qt::white);
+    p.drawText(tag, Qt::AlignCenter, label);
+  }
+  p.restore();
 }
 
 void ULogPlotWidget::projectXYCurve(Curve& curve, const QRectF& canvas) const
@@ -1185,7 +1237,11 @@ void ULogPlotWidget::paintEvent(QPaintEvent*)
 
   // Replay position: thick and red, so that during playback it reads as
   // the flight's current time rather than as another cursor line.
-  if (!_isXY && _replayVisible && _replayTime >= _xMin && _replayTime <= _xMax)
+  if (_isXY && _replayVisible)
+  {
+    drawXYReplay(p, canvas);
+  }
+  else if (_replayVisible && _replayTime >= _xMin && _replayTime <= _xMax)
   {
     const double px = xToPixel(_replayTime, canvas);
     // An opaque casing under a dark red line: the default curve palette
@@ -1595,8 +1651,13 @@ void ULogPlotWidget::mouseReleaseEvent(QMouseEvent* event)
     if (r.width() < 5 || r.height() < 5)
     {
       const auto canvas = canvasRect();
-      if (!_isXY && r.width() < 5 && r.height() < 5 && canvas.contains(event->pos()))
-        emit timeClicked(pixelToX(event->pos().x(), canvas));
+      if (r.width() < 5 && r.height() < 5 && canvas.contains(event->pos()))
+      {
+        if (!_isXY)
+          emit timeClicked(pixelToX(event->pos().x(), canvas));
+        else
+          seekXY(event->pos(), canvas);
+      }
       return;  // a click, not a drag
     }
     const QRectF canvas = canvasRect();
@@ -1615,6 +1676,35 @@ void ULogPlotWidget::mouseReleaseEvent(QMouseEvent* event)
       emit viewXRangeChangedByUser(_xMin, _xMax);
     }
   }
+}
+
+void ULogPlotWidget::seekXY(const QPoint& pos, const QRectF& canvas)
+{
+  // Hit-test in screen space so zoom and different X/Y scales are respected.
+  // Search original samples, since decimation drops the timestamp at crossings.
+  double best = 12 * 12, time = 0;
+  bool found = false;
+  for (const auto& curve : _curves)
+  {
+    const auto& times = curve.sourceData->xyTime;
+    const auto& d = *curve.data;
+    if (curve.hidden || times.size() != d.x.size() || times.size() != d.y.size())
+      continue;
+    for (size_t i = 0; i < times.size(); ++i)
+    {
+      const double dx = xToPixel(d.x[i], canvas) - pos.x();
+      const double dy = yToPixel(d.y[i], canvas) - pos.y();
+      const double distance = dx * dx + dy * dy;
+      if (distance < best)
+      {
+        found = true;
+        best = distance;
+        time = times[i];
+      }
+    }
+  }
+  if (found)
+    emit timeClicked(time);
 }
 
 void ULogPlotWidget::mouseDoubleClickEvent(QMouseEvent* event)

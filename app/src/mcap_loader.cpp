@@ -136,6 +136,10 @@ std::unique_ptr<LogSource> loadMcap(QWidget* parent, const QString& path, bool c
   try
   {
     McapParser::Options options;
+    // Allow about 1 GiB of numeric samples for long, high-rate VIO recordings.
+    // Keep the smaller budget for 32-bit builds and non-interactive imports.
+    if (sizeof(void*) >= 8)
+      options.maxNumericCells = 128'000'000;
     options.allowIncomplete = true; // Direct open skips the topic picker.
     if (chooseTopics && !choose(parent, path, options, showHealth))
       return {};

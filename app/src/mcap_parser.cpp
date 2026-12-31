@@ -24,7 +24,6 @@
 namespace
 {
 constexpr quint64 maxBlock = 256ULL << 20;
-constexpr size_t maxCells = 64000000;
 constexpr double missing = std::numeric_limits<double>::quiet_NaN();
 const QByteArray magic("\x89MCAP0\r\n", 8);
 enum Opcode
@@ -207,7 +206,7 @@ ChannelInfo channel(Cursor& c)
 struct Topic
 {
   LogSource::Timeseries& series;
-  size_t& cells;
+  size_t& remainingCells;
   struct Column
   {
     size_t index;
@@ -219,7 +218,12 @@ struct Topic
   bool limited = false;
 
   Topic(LogSource::Timeseries& data, size_t& budget, const QString& topic)
-      : series(data), cells(budget), frontendStats(topic == "/slam/frontend_stats") {}
+      : series(data), remainingCells(budget), frontendStats(topic == "/slam/frontend_stats") {}
+  void consumeCells(size_t count)
+  {
+    check(count <= remainingCells, "Too much numeric data. Select fewer MCAP topics.");
+    remainingCells -= count;
+  }
   void value(const QString& name, double v, bool derived = false)
   {
     auto it = columns.find(name);
@@ -230,8 +234,7 @@ struct Topic
         limited = true;
         return;
       }
-      cells += series.timestamps.size();
-      check(cells <= maxCells, "Too much numeric data. Select fewer MCAP topics.");
+      consumeCells(series.timestamps.size());
       it = columns.emplace(name, Column{series.data.size(), derived}).first;
       series.data.emplace_back(name.toStdString(), std::vector<double>(series.timestamps.size(), missing));
     }
@@ -338,13 +341,19 @@ struct Topic
       return;
     }
   }
+  // Avoid doubling the capacity of dozens of large columns at the same time.
+  template <typename T> static void appendCell(std::vector<T>& column, T value)
+  {
+    if (column.size() == column.capacity() && column.size() >= 65536)
+      column.reserve(column.size() + column.size() / 4);
+    column.push_back(value);
+  }
   void append(quint64 ns, quint32 sequence)
   {
-    cells += 1 + series.data.size();
-    check(cells <= maxCells, "Too much numeric data. Select fewer MCAP topics.");
-    series.timestamps.push_back(ns / 1000);
+    consumeCells(1 + series.data.size());
+    appendCell(series.timestamps, uint64_t(ns / 1000));
     for (auto& column : series.data)
-      column.second.push_back(missing);
+      appendCell(column.second, missing);
     value("/_mcap/sequence", sequence);
     value("/_mcap/dt_ms", series.timestamps.size() == 1
                               ? missing
@@ -375,6 +384,13 @@ struct Topic
 bool McapParser::matches(const QByteArray& prefix)
 {
   return prefix.startsWith(magic);
+}
+
+QByteArray McapParser::decodeChunk(const QByteArray& block)
+{
+  auto raw = unpackChunk(block);
+  raw.detach(); // An uncompressed view must not outlive the caller's block.
+  return raw;
 }
 
 QMap<QString, QString> McapParser::catalog(const QString& path, bool* incomplete)
@@ -420,7 +436,8 @@ McapParser::McapParser(const QString& path, const Options& options, const Progre
   std::map<quint16, QString> schemas;
   std::map<quint16, ChannelInfo> channels;
   std::map<QString, Topic> topics;
-  size_t cells = 0, messages = 0, invalid = 0, fallback = 0;
+  size_t remainingCells = options.maxNumericCells;
+  size_t messages = 0, invalid = 0, fallback = 0;
   size_t frameCount = 0;
   auto record = [&](int op, const QByteArray& data, qint64 fileOffset, quint32 chunkBytes, quint32 offset)
   {
@@ -453,12 +470,13 @@ McapParser::McapParser(const QString& path, const Options& options, const Progre
     const auto publish = c.get<quint64>();
     const auto time = options.useLogTime || !publish ? log : publish;
     const auto& schema = schemas[ch.schema];
-    if (options.indexImages && ch.encoding == "json" && schema == "foxglove.CompressedImage")
+    if (!options.continuityOnly && options.indexImages && ch.encoding == "json" && schema == "foxglove.CompressedImage")
     {
       check(++frameCount <= 4000000, "Too many images. Disable camera playback on import.");
       _cameras[ch.topic].push_back({time / 1000, seq, fileOffset, chunkBytes, offset + 22, quint32(c.left)});
     }
-    const bool selected = options.topics.isEmpty() || options.topics.contains(ch.topic);
+    const bool selected = !options.continuityOnly &&
+                          (options.topics.isEmpty() || options.topics.contains(ch.topic));
     const bool json = ch.encoding == "json" && schema != "foxglove.ImageAnnotations";
     QJsonDocument doc;
     QByteArray payload;
@@ -478,13 +496,18 @@ McapParser::McapParser(const QString& path, const Options& options, const Progre
     }
     // Inspect even unchecked streams, before sortRows() changes file order.
     _continuity.message(ch.topic, log, seq, doc);
+    if (options.continuityOnly)
+    {
+      ++messages;
+      return;
+    }
     if (!selected)
       return;
     auto entry = topics.find(ch.topic);
     if (entry == topics.end())
     {
       check(topics.size() < 4096, "Too many topics. Select fewer MCAP topics.");
-      entry = topics.try_emplace(ch.topic, _series[ch.topic.toStdString()], cells, ch.topic).first;
+      entry = topics.try_emplace(ch.topic, _series[ch.topic.toStdString()], remainingCells, ch.topic).first;
     }
     auto& topic = entry->second;
     topic.append(time, seq);
@@ -577,7 +600,8 @@ McapParser::McapParser(const QString& path, const Options& options, const Progre
     _info["MCAP skipped tail bytes"] = std::to_string(ignoredTail);
     _info["MCAP DataEnd"] = finished ? "Present" : "Missing";
   }
-  check(messages != 0, "No MCAP messages found in the selected topics.");
+  check(messages != 0, options.continuityOnly ? "No MCAP messages found in the recording."
+                                             : "No MCAP messages found in the selected topics.");
   _continuity.finish();
   for (auto& item : topics)
   {
@@ -593,7 +617,7 @@ McapParser::McapParser(const QString& path, const Options& options, const Progre
     std::stable_sort(frames.begin(), frames.end(), [](const Frame& a, const Frame& b) { return a.usec < b.usec; });
   }
   _info["MCAP indexed images"] = std::to_string(frameCount);
-  _info["MCAP clock"] = options.useLogTime ? "Log time" : "Publish time (log time if zero)";
+  _info["MCAP clock"] = options.useLogTime || options.continuityOnly ? "Log time" : "Publish time (log time if zero)";
   _info["MCAP clock fallbacks"] = std::to_string(fallback);
   _info["MCAP messages"] = std::to_string(messages);
   _info["MCAP invalid JSON messages"] = std::to_string(invalid);
@@ -633,8 +657,7 @@ QByteArray McapImageReader::imageBytes(const McapParser::Frame& frame)
     {
       check(_file.seek(frame.fileOffset));
       const auto block = read(_file, frame.chunkBytes);
-      raw = unpackChunk(block);
-      raw.detach();
+      raw = McapParser::decodeChunk(block);
       if (raw.size() <= _chunks.maxCost())
         _chunks.insert(frame.fileOffset, new QByteArray(raw), int(raw.size()));
     }

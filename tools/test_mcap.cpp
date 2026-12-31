@@ -52,12 +52,10 @@ const std::vector<double>& field(const LogSource::Timeseries& ts, const std::str
   throw std::runtime_error("Missing " + name);
 }
 void expectError(const QString& path, const char* reason, const McapParser::Progress& progress = {},
-                 bool allowIncomplete = false)
+                 const McapParser::Options& options = {})
 {
   try
   {
-    McapParser::Options options;
-    options.allowIncomplete = allowIncomplete;
     McapParser log(path, options, progress);
   }
   catch (const std::runtime_error& e)
@@ -95,6 +93,16 @@ int main()
     require(field(pose, "/good")[0] == 1 && std::isnan(field(pose, "/good")[1]), "late bool");
     require(field(pose, "/_mcap/dt_ms")[0] == -1, "signed dt in file order");
     require(field(log.timeseries().at("/opaque"), "/_mcap/sequence")[0] == 7, "opaque timing");
+    // Two pose rows of seven cells (including the late /good field), plus three opaque cells.
+    McapParser::Options budget;
+    budget.maxNumericCells = 17;
+    require(McapParser(path, budget).timeseries().size() == 2, "exact numeric budget");
+    budget.maxNumericCells = 16;
+    expectError(path, "Too much numeric data", {}, budget);
+    budget.topics.insert("/vio/pose");
+    require(McapParser(path, budget).timeseries().size() == 1, "unselected topics consumed cells");
+    budget.maxNumericCells = 13;
+    expectError(path, "Too much numeric data", {}, budget);
     write(file, wrap(data));
     require(McapParser::catalog(path).isEmpty(), "no summary");
     McapParser selected(path, {{"/vio/pose"}, true});
@@ -113,9 +121,9 @@ int main()
     recover.allowIncomplete = true;
     require(McapParser(path, recover).incomplete(), "damaged footer must be reported");
     write(file, wrap(chunk(1)).chopped(50));
-    expectError(path, "checksum", {}, true);
+    expectError(path, "checksum", {}, recover);
     write(file, wrap(channels).chopped(50));
-    expectError(path, "No MCAP messages", {}, true);
+    expectError(path, "No MCAP messages", {}, recover);
     write(file, wrap(data).chopped(50) + QByteArray(5, 'x'));
     bool incomplete = false;
     require(McapParser::catalog(path, &incomplete).size() == 2 && incomplete, "unfinished channel list");
@@ -131,11 +139,19 @@ int main()
                                       text("json") + le<quint32>(0));
     const auto images = schema + camera + message(8, 7, 1000000, 50000000, R"({"data":"YWJj"})") +
                         message(8, 8, 2000000, 0, R"({"data":"ZGVm"})");
+    McapParser::Options timingOnly;
+    timingOnly.continuityOnly = true;
     for (bool chunked : {false, true})
     {
       const auto block = record(6, QByteArray(16, 0) + le<quint64>(images.size()) + le<quint32>(0) +
                                       text("") + le<quint64>(images.size()) + images);
       write(file, wrap(data + (chunked ? block : images)));
+      const McapParser timingScan(path, timingOnly);
+      require(timingScan.timeseries().empty() && timingScan.cameras().empty(),
+              "timing scan must not allocate plot columns or image indexes");
+      require(timingScan.continuityReport().streams().at("/cam0/image").samples.size() == 2 &&
+              std::abs(timingScan.continuityReport().duration() - .003) < 1e-10,
+              "timing scan lost a late camera channel or the full log time range");
       McapParser indexed(path, {{"/vio/pose"}, false});
       require(indexed.timeseries().size() == 1, "numeric field filter");
       const auto& frames = indexed.cameras().at("/cam0/image");
@@ -204,11 +220,27 @@ int main()
     require(continuity::csvRow(cam, cam.events.front()) ==
             "/cam0/image,dma_fsync_seq,0.033000000,0.100000000,Time gap + Seq gap,67.000000,0,2,1,1\n",
             "camera event export");
+    const auto& imuStream = report.at("/imu/data");
+    const continuity::Event imuGap{0., .01, "Time gap", 10.};
+    const auto imuOnly = continuity::csvRow(imuStream, imuGap);
+    require(imuOnly.count(',') == 7 &&
+            continuity::csvRow(imuStream, imuGap, true) == "/imu/data,seq," + imuOnly &&
+            continuity::csvRow(cam, cam.events.front(), true) == continuity::csvRow(cam, cam.events.front()),
+            "combined continuity CSV must identify every stream without changing single-stream exports");
     const auto& partial = report.at("/cam1/image");
     require(partial.counter == "pulse_id" && partial.events.size() == 2 && partial.events[0].gap() &&
             partial.events[1].gap(), "camera coverage");
     require(report.at("/cam2/image").events.at(0).kinds == "No frames", "empty camera");
     const auto& imu = report.at("/imu/data");
+    const McapParser timingScan(path, timingOnly);
+    const auto& timingStreams = timingScan.continuityReport().streams();
+    const auto& timingImu = timingStreams.at("/imu/data");
+    require(timingScan.timeseries().empty() && timingStreams.size() == report.size() &&
+            timingImu.samples.size() == imu.samples.size() && timingImu.axes.size() == imu.axes.size() &&
+            timingImu.axes.at(0) == imu.axes.at(0) &&
+            timingImu.events.size() == imu.events.size() && timingImu.invalidJson == imu.invalidJson &&
+            timingStreams.at("/cam0/image").missing == cam.missing &&
+            timingStreams.at("/cam0/image").gaps == cam.gaps, "timing-only sensor diagnostics");
     require(imu.period == 2 && imu.suspect == 41 && imu.invalidJson == 1 && imu.events.size() == 2,
             "IMU median, invalid sample or frozen axes");
     require(imu.events[0].kinds == "Frozen axes (40+)" && imu.events[1].kinds == "Invalid axes + Missing seq",

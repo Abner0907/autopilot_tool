@@ -21,6 +21,7 @@ signals:
   void message(QString text);
   void phase(QString title);
   void progress(int percent);
+  void detectionProgress(int images, int total);
 
 private:
   void run() override;
@@ -32,6 +33,7 @@ private:
   QString str(const QString& name) const;
   QStringList window(bool joint);
   QJsonObject q;
+  QString calibrationStage;
   QString prefix;
   QStringList ids;
   double duration = 0;

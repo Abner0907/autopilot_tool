@@ -1,4 +1,5 @@
 <RCC><qresource prefix="/">
+<file alias="icon_auto.png">../resources/icon_auto.png</file>
 <file>config/april_6x6.yaml</file>
 <file>config/april_6x6_big.yaml</file>
 <file>config/imu_calibration.yaml</file>

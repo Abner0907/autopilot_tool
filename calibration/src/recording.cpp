@@ -1,4 +1,5 @@
 #include "native.h"
+#include "mcap_parser.h"
 #include <QtEndian>
 #include <cstring>
 #include <opencv2/imgcodecs.hpp>
@@ -60,7 +61,8 @@ Recording::Recording(const J& q, bool metadata)
               footer.endsWith(QByteArray("\x89MCAP0\r\n", 8)),
           "Incomplete MCAP footer");
   std::map<int, string> names;
-  auto process = [&](int type, const char* p, int size, qint64 offset)
+  auto process = [&](int type, const char* p, int size, qint64 offset,
+                     qint64 chunkOffset = 0, int chunkBytes = 0)
   {
     if (type == 4)
     {
@@ -87,7 +89,7 @@ Recording::Recording(const J& q, bool metadata)
     if (cameras.count(name))
     {
       auto& stream = frames[cameras[name]];
-      Image frame{t, 0, -1, offset, size};
+      Image frame{t, 0, -1, offset, size, chunkOffset, chunkBytes};
       if (dma || trigger)
       {
         constexpr char key[] = ",\"data\":";
@@ -197,16 +199,20 @@ Recording::Recording(const J& q, bool metadata)
       process(type, data.data(), data.size(), pos);
       continue;
     }
-    require(size >= 40 && le<quint32>(data.data() + 28) == 0,
-            "Calibration requires uncompressed MCAP chunks");
-    const auto& chunk = data;
-    require(le<quint64>(chunk.data() + 32) == size - 40, "Truncated chunk");
-    for (quint64 i = 40; i < size;)
+    require(size >= 40, "Truncated chunk");
+    const bool compressed = le<quint32>(data.constData() + 28) != 0;
+    // Direct offsets remain usable for uncompressed chunks. For compressed
+    // chunks retain the on-disk block location and the decoded payload offset.
+    const auto chunk = McapParser::decodeChunk(data);
+    const quint64 bytes = chunk.size();
+    for (quint64 i = 0; i < bytes;)
     {
-      require(i + 9 <= size, "Bad chunk");
-      auto n = le<quint64>(chunk.data() + i + 1);
-      require(n <= size - i - 9, "Truncated chunk record");
-      process(uchar(chunk.at(i)), chunk.data() + i + 9, n, pos + i + 9);
+      require(i + 9 <= bytes, "Bad chunk");
+      auto n = le<quint64>(chunk.constData() + i + 1);
+      require(n <= bytes - i - 9, "Truncated chunk record");
+      require(uchar(chunk.at(i)) != 6, "Nested MCAP chunk");
+      process(uchar(chunk.at(i)), chunk.constData() + i + 9, int(n),
+              (compressed ? 0 : pos + 40) + i + 9, compressed ? pos : 0, compressed ? int(size) : 0);
       i += 9 + n;
     }
   }
@@ -219,14 +225,39 @@ Recording::Recording(const J& q, bool metadata)
     if (!dma && !trigger)
       std::stable_sort(s.begin(), s.end(), [](const Image& a, const Image& b) { return a.stamp < b.stamp; });
   }
-  if ((dma || trigger) && ids.size() == 2 && imuTopic == "/imu/data" && issue.empty())
+  if ((dma || trigger) && ids.size() >= 2 && imuTopic == "/imu/data" && issue.empty())
     align();
 }
 cv::Mat Recording::gray(const Image& i) const
 {
-  QFile f(qt(path));
-  require(f.open(QIODevice::ReadOnly) && f.seek(i.offset), "Cannot seek image");
-  auto data = f.read(i.size);
+  QByteArray data;
+  if (i.chunkBytes)
+  {
+    // Parallel detection often requests multiple frames in the same chunk.
+    // Only the cache and block read are shared. JPEG decoding stays parallel.
+    std::lock_guard<std::mutex> lock(chunkMutex);
+    QByteArray raw;
+    if (auto* cached = chunks.object(i.chunkOffset))
+      raw = *cached;
+    else
+    {
+      QFile f(qt(path));
+      require(f.open(QIODevice::ReadOnly) && f.seek(i.chunkOffset), "Cannot seek image chunk");
+      const auto block = f.read(i.chunkBytes);
+      require(block.size() == i.chunkBytes, "Short image chunk");
+      raw = McapParser::decodeChunk(block);
+      if (raw.size() <= chunks.maxCost())
+        chunks.insert(i.chunkOffset, new QByteArray(raw), int(raw.size()));
+    }
+    require(i.offset >= 0 && i.offset + i.size <= raw.size(), "Invalid image range");
+    data = raw.mid(int(i.offset), i.size);
+  }
+  else
+  {
+    QFile f(qt(path));
+    require(f.open(QIODevice::ReadOnly) && f.seek(i.offset), "Cannot seek image");
+    data = f.read(i.size);
+  }
   require(data.size() == i.size, "Short image");
   auto at = data.indexOf(",\"data\":\"");
   QByteArray encoded;

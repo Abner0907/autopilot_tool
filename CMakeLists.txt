@@ -359,6 +359,16 @@ endfunction()
 athena_mcap_codec(ZSTD zstd.h zstd)
 athena_mcap_codec(LZ4 lz4frame.h lz4)
 
+if(NOT ANDROID AND NOT IOS)
+    target_sources(athena_mcap PRIVATE app/src/vio_replay.cpp app/src/vio_replay.h)
+    add_executable(VioReplayTest EXCLUDE_FROM_ALL tools/test_vio_replay.cpp)
+    target_link_libraries(VioReplayTest PRIVATE athena_mcap)
+    target_sources(Athena PRIVATE app/src/ulog_vio_replay.cpp)
+    set(ATHENA_VIO_REPLAY_EXECUTABLE "" CACHE FILEPATH "Default Octopus replay backend for this desktop build")
+    set_property(SOURCE app/src/ulog_vio_replay.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        ATHENA_DEFAULT_REPLAY="${ATHENA_VIO_REPLAY_EXECUTABLE}")
+endif()
+
 option(ATHENA_ENABLE_VIO_CALIBRATION "Build the independent native VIO calibration tool" ON)
 option(ATHENA_REQUIRE_VIO_CALIBRATION "Fail configuration if the calibration UI or worker is unavailable" OFF)
 if(ANDROID OR IOS)

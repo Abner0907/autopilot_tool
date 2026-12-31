@@ -129,7 +129,7 @@ public:
   // The replay position, which is a different thing from the mouse
   // tracker: it is driven by playback rather than by the pointer, so it
   // is drawn as a thick red line that cannot be confused with the thin
-  // dashed line following the cursor.
+  // dashed line following the cursor. XY plots show a dot on each trajectory.
   void setReplayMarker(double t, bool visible);
 
   void setSelected(bool selected);
@@ -261,6 +261,8 @@ private:
   // denser than the canvas), which the painter uses to decide whether
   // antialiasing is worth its cost.
   bool decimate(const ULogCurveData& data, const QRectF& canvas, QPolygonF& out) const;
+  void seekXY(const QPoint& pos, const QRectF& canvas);
+  void drawXYReplay(QPainter& p, const QRectF& canvas) const;
   void projectXYCurve(Curve& curve, const QRectF& canvas) const;
   // Asks for a colour and applies it - from the context menu, or from a
   // click on the curve's legend row.

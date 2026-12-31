@@ -430,8 +430,65 @@ encodings (including CDR and Protobuf) have timing only. Check **Info**
 for skipped data. Payloads over 8 MiB after image removal, arrays over
 64 elements, nesting beyond 16 levels and fields beyond 512 columns per
 topic are skipped. Records and decompressed chunks are limited to 256 MiB.
-Select fewer topics if the 64 million numeric cell limit is reached.
+The 64-bit Log Viewer accepts up to 128 million numeric cells per import.
+32-bit builds and batch reports retain the 64 million cell limit. Timestamps
+and padding for sparse fields count toward the limit. Select fewer topics
+if a recording exceeds it.
 Run `cmake --build build --target McapTest && ./build/McapTest` to test.
+
+#### VIO Replay (desktop)
+
+Open a complete Octopus MCAP with `/vio/odom` selected and **Sync camera
+images** checked. Keep `vio_obs.vobs.zst` (or `vio_obs.vobs`),
+`octopus_rig.yaml` and `imu_calibration.yaml` in the same directory. Click
+**VIO Replay** in the Log Viewer toolbar. **Stop replay** cancels the
+current job without removing completed comparisons.
+
+Athena runs the external `octopus_vio_replay` program in `msckf_slam`
+mode. It streams recorded IMU samples and visual observations into the
+backend. The camera video is for inspection. Feature detection and
+matching are not rerun. Zstd input uses the MCAP build's Zstd support.
+
+Use the arrow beside **VIO Replay → Choose backend…** to select a trusted
+executable. Athena remembers that choice. Otherwise it checks the
+`ATHENA_VIO_REPLAY` environment variable, the optional CMake setting
+`ATHENA_VIO_REPLAY_EXECUTABLE`, the application directory and then PATH.
+Use an absolute path for either setting. The backend is built separately.
+
+Each successful run adds a numbered **VIO** group and opens **Compare**.
+The following tabs are populated automatically. Optional diagnostics
+appear only when both sources provide samples on the same matched frames.
+
+| Tab | Plots |
+| --- | --- |
+| Compare | XY tracks, horizontal separation, signed Z difference, velocity difference magnitude and wrapped yaw difference |
+| Motion | Recorded and replayed X, Y, Z positions and velocities |
+| Attitude | Roll, pitch and yaw with wrapped signed differences |
+| IMU bias | Three-axis gyroscope (rad/s) and accelerometer (m/s²) biases |
+| Filter | Health score, accepted MSCKF features, landmarks and XYZ position standard deviations (m) |
+
+The summary shows the matched frame count, final horizontal separation
+and root mean square differences over matched samples. XY and velocity
+use the lengths of the 2D and 3D difference vectors respectively.
+The update rate and 95th percentile filter time come from the backend's
+whole-run report. Click **Peak XY** to seek to the largest horizontal
+separation. Switching numbered tabs restores that run's statistics.
+
+Drag additional fields from the tree, including clone counts, ZUPT
+and control validity when available. Click a track or time curve to seek, or
+use the common play, step and slider controls. Without image indexing
+the playhead still drives the plots. Results live in this viewer session
+until another log is loaded. The recording is read-only.
+
+Only initialized replay frames with an exact monotonic `stamp_ns` match
+to a recorded visual posterior's `input_stamp_ns` are compared. The
+recorded row's selected MCAP timestamp places both poses on the video
+timeline. Differences use replay minus recorded in the original world
+frames, without spatial alignment. A cold start can differ from a running
+estimator. These differences measure agreement between the two runs.
+
+Run `cmake --build build --target VioReplayTest && ./build/VioReplayTest`
+to test streaming, alignment and failure handling with a mock backend.
 
 #### VIO health
 

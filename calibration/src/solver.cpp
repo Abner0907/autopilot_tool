@@ -6,35 +6,39 @@ namespace native
 void CheckSynchronised(const std::vector<CameraFrames>& cameras, bool allow)
 {
   constexpr double kMaxSkewMs = 2.0;
-  for (std::size_t c = 1; c < cameras.size(); ++c)
+  for (std::size_t a = 0; a < cameras.size(); ++a)
   {
-    std::vector<double> skews_ms;
-    for (const auto& [stamp, observation] : cameras[0].frames)
+    for (std::size_t b = a + 1; b < cameras.size(); ++b)
     {
-      const auto it = cameras[c].frames.find(stamp);
-      if (it == cameras[c].frames.end())
+      std::vector<double> skews_ms;
+      for (const auto& [stamp, observation] : cameras[a].frames)
+      {
+        const auto it = cameras[b].frames.find(stamp);
+        if (it == cameras[b].frames.end())
+          continue;
+        if (observation.capture == 0 || it->second.capture == 0)
+          continue;
+        skews_ms.push_back(std::abs(static_cast<double>(it->second.capture - observation.capture)) * 1e-6);
+      }
+      if (skews_ms.empty())
         continue;
-      if (observation.capture == 0 || it->second.capture == 0)
+      std::nth_element(skews_ms.begin(), skews_ms.begin() + skews_ms.size() / 2, skews_ms.end());
+      const double median_ms = skews_ms[skews_ms.size() / 2];
+      if (median_ms <= kMaxSkewMs)
         continue;
-      skews_ms.push_back(std::abs(static_cast<double>(it->second.capture - observation.capture)) * 1e-6);
-    }
-    if (skews_ms.empty())
-      continue;
-    std::nth_element(skews_ms.begin(), skews_ms.begin() + skews_ms.size() / 2, skews_ms.end());
-    const double median_ms = skews_ms[skews_ms.size() / 2];
-    if (median_ms <= kMaxSkewMs)
-      continue;
 
-    std::ostringstream message;
-    message << "camera " << c << " was exposed a median " << median_ms << " ms apart from camera 0 over "
-            << skews_ms.size() << " shared frames: they do not appear hardware-synchronised";
-    if (!allow)
-    {
-      throw std::runtime_error(message.str() +
-                               " (use the stationary override only for a static target and rig)");
+      std::ostringstream message;
+      message << "camera " << b << " was exposed a median " << median_ms << " ms apart from camera " << a
+              << " over " << skews_ms.size()
+              << " shared frames: they do not appear hardware-synchronised";
+      if (!allow)
+      {
+        throw std::runtime_error(message.str() +
+                                 " (use the stationary override only for a static target and rig)");
+      }
+      std::fprintf(stderr, "warning: %s -- continuing because of --allow-unsynchronised\n",
+                   message.str().c_str());
     }
-    std::fprintf(stderr, "warning: %s -- continuing because of --allow-unsynchronised\n",
-                 message.str().c_str());
   }
 }
 J solve(J q, const Recording& r, bool joint)
@@ -62,7 +66,7 @@ J solve(J q, const Recording& r, bool joint)
             "Stale detection origin or topic");
   double sigma = q.value("sigma", 1.);
   require(sigma > 0, "Pixel uncertainty must be positive");
-  std::cerr << "Solving " << stage << std::endl;
+  std::cerr << "@phase Solving" << std::endl;
   if (!joint)
   {
     CheckSynchronised(cameras, q.value("unsynced", false));

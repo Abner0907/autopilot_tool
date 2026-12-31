@@ -57,6 +57,7 @@
 #include <QSettings>
 #include <QTextBrowser>
 #include <QTimer>
+#include <QToolButton>
 #include <QDrag>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -479,6 +480,9 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   auto* timeline = new QSplitter(Qt::Vertical, rightPane);
   timeline->setChildrenCollapsible(false);
   _plotTabs = new ULogPlotTabs(timeline);
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+  setupVioReplay(topRow, rightLayout);
+#endif
   _cameras = new McapCameraPanel(timeline);
   timeline->addWidget(_plotTabs);
   timeline->addWidget(_cameras);
@@ -486,7 +490,7 @@ ULogViewerWindow::ULogViewerWindow(QWidget* parent) : QWidget(parent)
   rightLayout->addWidget(timeline, /*stretch=*/1);
   auto updatePanels = [this] {
     _health->setVisible(_showHealth->isChecked());
-    _cameras->setPanels(_showVideo->isChecked(), _showHealth->isChecked());
+    _cameras->setPanels(_showVideo->isChecked(), _showHealth->isChecked() || !_vioRuns.empty());
     if (_showHealth->isChecked())
       _health->setTime(_cameras->presentedTime());
   };
@@ -844,6 +848,13 @@ QByteArray ULogViewerWindow::decryptLogFile(const QByteArray& fileBytes, const Q
 
 void ULogViewerWindow::loadFile(const QString& path, bool chooseTopics)
 {
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+  if (_vioJob)
+  {
+    QMessageBox::information(this, "VIO Replay", "Stop the current replay before opening another recording.");
+    return;
+  }
+#endif
   _cameras->pause();
   QFile file(path);
   if (!file.open(QIODevice::ReadOnly))
@@ -897,6 +908,9 @@ void ULogViewerWindow::loadFile(const QString& path, bool chooseTopics)
     _tabs->removeTab(_tabs->indexOf(_continuity));
   if (_tabs->indexOf(_paramTab) >= 0)
     _tabs->setTabVisible(_tabs->indexOf(_paramTab), !mcap);
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+  resetVioReplay();
+#endif
   _showHealth->setChecked(false);
   _showHealth->hide();
 #if ATHENA_ENABLE_VIO_CALIBRATION
@@ -906,7 +920,7 @@ void ULogViewerWindow::loadFile(const QString& path, bool chooseTopics)
   _showVideo->setChecked(false);
   _showVideo->hide();
   _cameras->setLog(nullptr, {}, 0);
-  const QJsonArray previousLayout = captureLayout();
+  const QJsonArray previousLayout = captureLayout(/*carryOver=*/true);
   _plotTabs->resetToSingleTab();
   _curveCache.clear();
   _curveTree->clear();
@@ -1055,6 +1069,8 @@ void ULogViewerWindow::loadFile(const QString& path, bool chooseTopics)
     _showVideo->setVisible(_cameras->available());
     _health->setLog(recording, quint64(_logStartUsec));
     _showHealth->show();
+    if (_vioRun)
+      _vioRun->setVisible(!recording->incomplete());
 #if ATHENA_ENABLE_VIO_CALIBRATION
     _calibrationButton->setVisible(!recording->incomplete() && calibration::Launcher::instance().isUnlocked());
 #endif
@@ -1085,28 +1101,32 @@ void ULogViewerWindow::populateCurveTree()
     {
       continue;
     }
-    const QString topic = QString::fromStdString(topicName);
-
-    auto* topicItem = new QTreeWidgetItem(_curveTree);
-    topicItem->setText(0, topic);
-    // The sample count is in the tooltip rather than a column of its own:
-    // the pane is narrow and the names are what it is for.
-    topicItem->setToolTip(0, QString("%1 samples").arg(ts.timestamps.size()));
-    topicItem->setFlags(topicItem->flags() & ~Qt::ItemIsDragEnabled);
-
-    for (const auto& [fieldName, values] : ts.data)
-    {
-      const QString field = QString::fromStdString(fieldName);
-      auto* fieldItem = new QTreeWidgetItem(topicItem);
-      // Field names carry a leading '/', so strip it for display but keep
-      // the full "topic/field" as the curve's identity.
-      fieldItem->setText(0, field.startsWith('/') ? field.mid(1) : field);
-      fieldItem->setToolTip(0, QString("%1\n%2 samples").arg(topic + field).arg(values.size()));
-      fieldItem->setData(0, kRoleCurveName, topic + field);
-      fieldItem->setFlags(fieldItem->flags() | Qt::ItemIsDragEnabled);
-    }
+    addCurveTopic(QString::fromStdString(topicName), ts);
   }
   _curveTree->collapseAll();
+}
+
+QTreeWidgetItem* ULogViewerWindow::addCurveTopic(const QString& topic, const LogSource::Timeseries& ts)
+{
+  auto* topicItem = new QTreeWidgetItem(_curveTree);
+  topicItem->setText(0, topic);
+  // The sample count is in the tooltip rather than a column of its own:
+  // the pane is narrow and the names are what it is for.
+  topicItem->setToolTip(0, QString("%1 samples").arg(ts.timestamps.size()));
+  topicItem->setFlags(topicItem->flags() & ~Qt::ItemIsDragEnabled);
+
+  for (const auto& [fieldName, values] : ts.data)
+  {
+    const QString field = QString::fromStdString(fieldName);
+    auto* fieldItem = new QTreeWidgetItem(topicItem);
+    // Field names carry a leading '/', so strip it for display but keep
+    // the full "topic/field" as the curve's identity.
+    fieldItem->setText(0, field.startsWith('/') ? field.mid(1) : field);
+    fieldItem->setToolTip(0, QString("%1\n%2 samples").arg(topic + field).arg(values.size()));
+    fieldItem->setData(0, kRoleCurveName, topic + field);
+    fieldItem->setFlags(fieldItem->flags() | Qt::ItemIsDragEnabled);
+  }
+  return topicItem;
 }
 
 QString ULogViewerWindow::makeDerivedName(const QString& function, const QStringList& sources)
@@ -1359,7 +1379,8 @@ std::shared_ptr<const ULogCurveData> ULogViewerWindow::curveData(const QString& 
   }
 
   // Both topic and field can contain slashes, e.g. /vio/pose/pose/position/x.
-  const auto& series = _parser->timeseries();
+  const auto& series = _vioRuns.count(curveName.section('/', 0, 0).toStdString())
+                           ? _vioRuns : _parser->timeseries();
   const LogSource::Timeseries* sourceSeries = nullptr;
   const std::vector<double>* values = nullptr;
   for (int slash = curveName.lastIndexOf('/'); slash > 0 && !values; slash = curveName.lastIndexOf('/', slash - 1))
@@ -1465,6 +1486,7 @@ std::shared_ptr<const ULogCurveData> ULogViewerWindow::buildXYCurve(const QStrin
   }
 
   auto out = std::make_shared<ULogCurveData>();
+  out->xyTime = ys->x;
   out->x.reserve(ys->y.size());
   out->y.reserve(ys->y.size());
 
@@ -1535,7 +1557,7 @@ void ULogViewerWindow::addXYCurveToPlot(ULogPlotWidget* plot, const QStringList&
   plot->addXYCurve(curveNames[1] + "  vs  " + curveNames[0], curveNames, xy);
 }
 
-QJsonArray ULogViewerWindow::captureLayout() const
+QJsonArray ULogViewerWindow::captureLayout(bool carryOver) const
 {
   QJsonArray tabs;
   for (int i = 0; i < _plotTabs->tabCount(); ++i)
@@ -1545,6 +1567,8 @@ QJsonArray ULogViewerWindow::captureLayout() const
     {
       continue;
     }
+    if (carryOver && grid->property("vioComparison").toBool())
+      continue;
     QJsonObject tab = grid->saveLayout();
     tab["name"] = _plotTabs->tabName(i);
     tabs.append(tab);
@@ -2593,6 +2617,8 @@ logcsv::Selection ULogViewerWindow::selectedTopicsForCsv() const
   logcsv::Selection selection;
   for (QTreeWidgetItem* item : _curveTree->selectedItems())
   {
+    if (_vioRuns.count((item->parent() ? item->parent() : item)->text(0).toStdString()))
+      continue;
     const QString curveName = item->data(0, kRoleCurveName).toString();
     if (curveName.isEmpty())
     {

@@ -15,7 +15,8 @@ int main(int argc, char* argv[])
 {
   QApplication app(argc, argv);
   QApplication::setApplicationName("Athena");
-  QApplication::setWindowIcon(QIcon(":/icon_auto.ico"));
+  QApplication::setDesktopFileName("Athena");
+  QApplication::setWindowIcon(QIcon(":/icon_auto.png"));
 
   // Must happen before any widget is constructed: widgets cache metrics
   // from the application font when they are created. A no-op on a normal

@@ -26,6 +26,7 @@ ULogPlotTabs::ULogPlotTabs(QWidget* parent) : QWidget(parent)
   connect(addButton, &QPushButton::clicked, this, [this]() { addTab(); });
   _tabs->setCornerWidget(addButton, Qt::TopRightCorner);
 
+  connect(_tabs, &QTabWidget::currentChanged, this, &ULogPlotTabs::currentGridChanged);
   connect(_tabs, &QTabWidget::tabCloseRequested, this, &ULogPlotTabs::closeTab);
   connect(_tabs->tabBar(), &QTabBar::tabBarDoubleClicked, this, &ULogPlotTabs::renameTab);
 

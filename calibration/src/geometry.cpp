@@ -162,12 +162,24 @@ static J transform(Pose p)
   return {
       {"R", {vec(m.row(0)), vec(m.row(1)), vec(m.row(2))}}, {"t", vec(p.translation())}, {"euler", euler(m)}};
 }
+// RFU mounting angles of the optical frame in the IMU. Heading turns from
+// +Y toward +X. Positive roll tilts the image top toward the camera's right.
+static J mountAngles(const R& imuFromCamera)
+{
+  const V forward = imuFromCamera.col(2), top = -imuFromCamera.col(1);
+  V right(forward.y(), -forward.x(), 0);
+  const double horizontal = right.norm();
+  const double elevation = atan2(forward.z(), horizontal) * deg;
+  if (horizontal < 1e-8)
+    return {nullptr, elevation, nullptr};
+  right /= horizontal;
+  return {atan2(forward.x(), forward.y()) * deg, elevation,
+          atan2(top.dot(right), top.dot(right.cross(forward))) * deg};
+}
+
 J Camera::describe(int id, YAML::Node c, string temp) const
 {
   auto o = transform(T);
-  V f = T.linear().col(2), top = -T.linear().col(1), right(f.y(), -f.x(), 0);
-  double d = right.norm(), el = atan2(f.z(), d) * deg;
-  right.normalize();
   auto b = J::array();
   for (int k = 0; k < 4; k++)
   {
@@ -207,9 +219,6 @@ J Camera::describe(int id, YAML::Node c, string temp) const
             {"size", {w, h}},
             {"intrinsics", {fx, fy, cx, cy}},
             {"coeffs", k},
-            {"angles", d < 1e-8 ? J{nullptr, el, nullptr}
-                                : J{atan2(f.x(), f.y()) * deg, el,
-                                    atan2(top.dot(right), top.dot(right.cross(f))) * deg}},
             {"fov",
              {off(-.5, cy) + off(w - .5, cy), off(cx, -.5) + off(cx, h - .5),
               off(-.5, -.5) + off(w - .5, h - .5)}},
@@ -242,13 +251,18 @@ J rig(const J& q)
   Pose imu = m ? pose(m) : Pose::Identity();
   J data = {
       {"imu", transform(imu)}, {"cameras", J::array()}, {"pairs", J::array()}, {"models", models(path)}};
+  data["imu"]["assumedBody"] = !m;
   data["imu"]["body"] = (imu.matrix() - Eigen::Matrix4d::Identity()).cwiseAbs().maxCoeff() < 1e-9;
   std::map<int, Camera> cameras;
   for (int i = 0; i < 4; i++)
     if (auto c = root["cameras"][cam(i)]; c && !c["calibration_pending"].as<bool>(false))
     {
       Camera a(c, pose(c["T_B_C"]), false);
-      data["cameras"].push_back(a.describe(i, c, str(q, "temp")));
+      auto camera = a.describe(i, c, str(q, "temp"));
+      const Pose imuFromCamera = imu.inverse() * a.T;
+      camera["T_I_C"] = transform(imuFromCamera);
+      camera["angles"] = mountAngles(imuFromCamera.linear());
+      data["cameras"].push_back(std::move(camera));
       cameras.emplace(i, a);
     }
   require(!cameras.empty(), "No complete pair yet. Import a Camera-IMU chain to view body geometry.");

@@ -25,6 +25,21 @@ QByteArray contents(const QString& file)
 QJsonObject run(QString task, const QJsonObject& inputs, bool failure = false)
 {
   calibration::Job j(task, inputs);
+  int completedDetections = 0, last = -1, count = 0;
+  bool ordered = true;
+  QObject::connect(&j, &calibration::Job::detectionProgress, [&](int done, int total)
+                   {
+                     if (!done)
+                     {
+                       ordered &= last < 0 || last == count;
+                       count = total;
+                       last = -1;
+                     }
+                     ordered &= count == total && done > last && done <= total;
+                     last = done;
+                     if (done == total)
+                       ++completedDetections;
+                   });
   QObject::connect(&j, &calibration::Job::message, [](QString m) { qInfo().noquote() << m; });
   QObject::connect(&j, &calibration::Job::phase, [](QString s) { qInfo().noquote() << "Running" << s; });
   j.start();
@@ -35,8 +50,12 @@ QJsonObject run(QString task, const QJsonObject& inputs, bool failure = false)
     return {};
   }
   expect(j.error.isEmpty(), j.error);
+  if (task == "both")
+    expect(ordered && completedDetections == 2, "Expected separate camera and Camera-IMU detection progress");
   if (task == "continuity")
   {
+    expect(j.recording->timeseries().empty() && j.recording->cameras().empty(),
+           "Continuity should not import plot data or build a playback index");
     auto& report = j.recording->continuityReport();
     expect(!report.limited() && report.streams().size() >= 3, "Incomplete continuity report");
     for (auto& e : report.streams())

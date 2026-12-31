@@ -412,6 +412,21 @@ QVector3D axis(QJsonObject c, int n)
   return QVector3D(a.at(0).toArray().at(n).toDouble(), a.at(1).toArray().at(n).toDouble(),
                    a.at(2).toArray().at(n).toDouble());
 }
+const QColor axisColors[] = {QColor("#f28072"), QColor("#7fd29b"), QColor("#83baff")};
+
+QStringList opticalAxisAngles(const QJsonObject& camera, int digits)
+{
+  const auto ray = axis(camera["T_I_C"].toObject(), 2);
+  QStringList result;
+  for (int n = 0; n < 3; ++n)
+  {
+    const double perpendicular = std::hypot(ray[(n + 1) % 3], ray[(n + 2) % 3]);
+    const double angle = qRadiansToDegrees(std::atan2(perpendicular, double(ray[n])));
+    result << QString("+%1 %2°").arg(QString("XYZ").at(n)).arg(angle, 0, 'f', digits);
+  }
+  return result;
+}
+
 QString values(QJsonValue v, double scale = 1, int digits = 2)
 {
   QStringList out;
@@ -427,6 +442,7 @@ class Scene : public QWidget
   QVector3D right, up, normal;
   QMap<int, QByteArray> masks;
   QMap<int, QPointF> markers;
+  QMap<int, QRectF> tags;
   QRectF mapRect;
   QImage map;
   double extent = 1;
@@ -437,11 +453,12 @@ class Scene : public QWidget
     normal = {float(-sin(a) * cos(b)), float(-cos(a) * cos(b)), float(sin(b))};
     up = QVector3D::crossProduct(normal, right);
   }
+  double viewShift = 0;
   QPointF project(QVector3D point)
   {
     double s = qMin(width(), height()) * .37 * zoom / extent;
     return QPointF(rect().center() + pan) +
-           QPointF(s * QVector3D::dotProduct(point, right), -s * QVector3D::dotProduct(point, up));
+           QPointF(s * QVector3D::dotProduct(point, right), viewShift - s * QVector3D::dotProduct(point, up));
   }
   static int index(QVector3D ray)
   {
@@ -519,12 +536,279 @@ class Scene : public QWidget
       p.drawPolygon(face);
     }
   }
+  // The scene is in B. Express the IMU reference directions in B before projection.
+  QPolygonF drawAxisArcs(QPainter& p, const QJsonObject& camera, QList<QRectF>& occupied)
+  {
+    const auto center = vec(camera["t"]) * 1000;
+    const auto ray = axis(camera, 2).normalized();
+    const auto imu = data["imu"].toObject();
+    const auto origin = project(center);
+    const double scale = qMin(width(), height()) * .37 * zoom / extent;
+    const float length = qBound(65., extent * .34 * scale, 165.) / scale;
+    QPolygonF anchors;
+    p.save();
+    p.setBrush(Qt::NoBrush);
+    p.setPen(QPen(tint(camera["slot"].toInt()), 2.5));
+    p.drawLine(origin, project(center + length * ray));
+    auto draw = [&](int n, QVector3D start, QVector3D tangent, double radians) {
+      const auto color = axisColors[n];
+      const float radius = length * (.94f - n * .17f);
+      QPolygonF arc;
+      for (int k = 0; k <= 48; ++k)
+      {
+        const double a = radians * k / 48;
+        arc << project(center + radius * (std::cos(a) * start + std::sin(a) * tangent));
+      }
+      p.setPen(QPen(color, 1, Qt::DashLine));
+      p.drawLine(origin, arc.first());
+      p.drawLine(origin, arc.last());
+      p.setPen(QPen(QColor("#101f2e"), 4));
+      p.drawPolyline(arc);
+      p.setPen(QPen(color, 1.8, Qt::SolidLine, Qt::RoundCap));
+      p.drawPolyline(arc);
+      anchors << arc[24];
+      occupied << arc.boundingRect().adjusted(-4, -4, 4, 4);
+    };
+    if (directionAngles)
+    {
+      for (int n = 0; n < 3; ++n)
+      {
+        const auto unit = axis(imu, n);
+        const double dot = QVector3D::dotProduct(ray, unit);
+        auto tangent = ray - dot * unit;
+        const double angle = std::atan2(tangent.length(), dot);
+        if (tangent.lengthSquared() < 1e-12f)
+          tangent = axis(imu, (n + 1) % 3);
+        draw(n, unit, tangent.normalized(), angle);
+      }
+    }
+    else
+    {
+      const auto a = camera["angles"].toArray();
+      const auto x = axis(imu, 0), y = axis(imu, 1), z = axis(imu, 2);
+      const double heading = qDegreesToRadians(a.at(0).toDouble());
+      const auto horizontal = std::cos(heading) * y + std::sin(heading) * x;
+      const auto lateral = std::cos(heading) * x - std::sin(heading) * y;
+      if (a.at(0).isDouble())
+        draw(0, y, x, heading);
+      else
+        anchors << origin; // Vertical view has no unique heading or roll.
+      draw(1, horizontal, z, qDegreesToRadians(a.at(1).toDouble()));
+      if (a.at(2).isDouble())
+        draw(2, QVector3D::crossProduct(lateral, ray), lateral, qDegreesToRadians(a.at(2).toDouble()));
+    }
+    p.restore();
+    return anchors;
+  }
+  // Keep measurements at a fixed screen position while the rig rotates.
+  int readoutHeight() const
+  {
+    return labels && selected >= 0 && (angles || offsets) && height() >= 370 && width() >= 450 ? 64 : 0;
+  }
+  void drawReadout(QPainter& p, int h)
+  {
+    if (!h)
+      return;
+    QJsonObject camera;
+    for (QJsonValue entry : data["cameras"].toArray())
+      if (entry["slot"].toInt() == selected)
+        camera = entry.toObject();
+    if (camera.isEmpty())
+      return;
+    QList<QPair<QString, QString>> fields;
+    const auto t = camera.value("T_I_C")["t"];
+    fields.append(QPair<QString, QString>{"CAMERA", QString("CSI %1").arg(selected)});
+    if (angles)
+    {
+      const auto a = camera["angles"].toArray();
+      for (int i = 0; i < 3; ++i)
+        fields.append(QPair<QString, QString>{QStringList{"HEADING", "ELEVATION", "ROLL"}[i],
+                       a.at(i).isDouble() ? QString::number(a.at(i).toDouble(), 'f', 1) + "°" : "—"});
+    }
+    const bool showXYZ = offsets && t.isArray() && width() >= 790;
+    if (offsets && t.isArray())
+    {
+      fields.append(QPair<QString, QString>{"IMU DISTANCE", fmt(1000 * vec(t).length()) + " mm"});
+      if (showXYZ)
+        fields.append(QPair<QString, QString>{"IMU XYZ  /  mm", values(t, 1000, 1)});
+    }
+    if (fields.size() == 1)
+      return;
+    p.save();
+    const int y = height() - h;
+    p.fillRect(QRect(0, y, width(), h), QColor("#102131"));
+    p.fillRect(QRect(0, y, width(), 1), QColor("#294052"));
+    QFont f = p.font();
+    const int extra = showXYZ ? 120 : 0;
+    const int step = qMin(155, (width() - extra) / int(fields.size()));
+    const int margin = (width() - step * fields.size() - extra) / 2;
+    for (int i = 0; i < fields.size(); ++i)
+    {
+      int x = margin + step * i;
+      if (i)
+        p.fillRect(QRect(x, y + 16, 1, 32), QColor("#2b4051"));
+      const int w = step + (i == fields.size() - 1 ? extra : 0);
+      f.setPixelSize(step < 108 ? 10 : 11);
+      f.setWeight(QFont::Medium);
+      p.setFont(f);
+      p.setPen(QColor("#91a9bb"));
+      p.drawText(QRect(x, y + 9, w, 18), Qt::AlignCenter, fields[i].first);
+      f.setPixelSize(step < 108 ? 13 : 15);
+      f.setWeight(QFont::DemiBold);
+      p.setFont(f);
+      p.setPen(i ? QColor("#edf5fc") : tint(selected).lighter(120));
+      p.drawText(QRect(x, y + 27, w, 26), Qt::AlignCenter, fields[i].second);
+    }
+    p.restore();
+  }
+  void annotate(QPainter& p, QPointF imu)
+  {
+    p.save();
+    QFont font = p.font();
+    font.setPixelSize(13);
+    font.setWeight(QFont::DemiBold);
+    p.setFont(font);
+    const auto fm = p.fontMetrics();
+    const int line = fm.height() + 2;
+    const int footer = readoutHeight();
+    const QRectF area = rect().adjusted(10, 36, -10, -10 - footer);
+    QList<QRectF> occupied;
+    const double pad = qBound(20., 14 * qMin(width(), height()) * .37 * zoom / extent, 80.);
+    auto reserve = [&](QPointF q) { occupied << QRectF(q.x() - pad, q.y() - pad, 2 * pad, 2 * pad); };
+    reserve(imu);
+    for (auto q : markers)
+      reserve(q);
+
+    // Try the nearest free location on either side of the projected point.
+    auto tag = [&](QPointF q, QColor color, const QString& text, int id)
+    {
+      if (!area.contains(q))
+        return false;
+      const int w = fm.horizontalAdvance(text) + (id >= 0 ? 26 : 14);
+      const int h = line + (id >= 0 ? 8 : 4);
+      if (w > area.width() || h > area.height())
+        return false;
+      QRectF box;
+      double best = 1e12;
+      int side = q.x() < imu.x() ? -1 : 1;
+      int vertical = q.y() < imu.y() ? -1 : 1;
+      for (int i = 0; i * 12 < area.height() + h; ++i)
+      {
+        if (i * 12 > best + h)
+          break;
+        for (int dx : {side, -side})
+          for (int dy : {vertical, -vertical})
+          {
+            const double gap = id >= 0 ? pad + 12 : 14;
+            double x = q.x() + (dx > 0 ? gap : -gap - w);
+            double y = q.y() - h * .5 + dy * i * 12;
+            QRectF candidate(qBound(area.left(), x, area.right() - w),
+                             qBound(area.top(), y, area.bottom() - h), w, h);
+            double cost = QLineF(q, candidate.center()).length() + (dx == side ? 0 : 24);
+            if (cost >= best)
+              continue;
+            bool free = true;
+            for (auto r : occupied)
+              if (candidate.intersects(r))
+              {
+                free = false;
+                break;
+              }
+            if (free)
+            {
+              best = cost;
+              box = candidate;
+            }
+          }
+      }
+      if (box.isEmpty())
+        return false;
+      occupied << box.adjusted(-5, -5, 5, 5);
+      if (id >= 0)
+        tags[id] = box;
+      const bool camera = id >= 0;
+      const bool active = camera && selected == id;
+      const QPointF edge(qBound(box.left(), q.x(), box.right()), qBound(box.top(), q.y(), box.bottom()));
+      p.setPen(QPen(color, camera ? 1 : .85));
+      p.drawLine(q, edge);
+      p.setPen(Qt::NoPen);
+      p.setBrush(active ? color : QColor(12, 26, 39, 242));
+      p.drawRoundedRect(box, 5, 5);
+      if (camera && !active)
+        p.fillRect(QRectF(box.left() + 5, box.top() + 6, 3, box.height() - 12), color);
+      p.setPen(active ? QColor("#091927") : camera ? QColor("#e4f0f8") : color);
+      p.drawText(box.translated(camera && !active ? 3 : 0, 0), Qt::AlignCenter, text);
+      return true;
+    };
+    if (baselines)
+      for (auto entry : data["pairs"].toArray())
+      {
+        const auto pair = entry.toArray();
+        const auto mid = (markers[pair.at(0).toInt()] + markers[pair.at(1).toInt()]) * .5;
+        occupied << QRectF(mid.x() - 5, mid.y() - 5, 10, 10);
+      }
+    if (arcMode != ArcsOff)
+    {
+      struct ArcLabels
+      {
+        QPolygonF anchors;
+        QStringList degrees;
+      };
+      QList<ArcLabels> annotations;
+      for (QJsonValue entry : data["cameras"].toArray())
+      {
+        const auto camera = entry.toObject();
+        const int id = camera["slot"].toInt();
+        if ((arcMode == SelectedCamera && selected != id) || !rect().contains(markers[id].toPoint()))
+          continue;
+        QStringList degrees;
+        if (directionAngles)
+          degrees = opticalAxisAngles(camera, 1);
+        else
+        {
+          auto a = camera["angles"].toArray();
+          for (int n = 0; n < 3; ++n)
+            degrees << (a.at(n).isDouble() ? QStringList{"Hdg ", "Elev ", "Roll "}[n] +
+                                                QString::number(a.at(n).toDouble(), 'f', 1) + "°"
+                                          : QString());
+        }
+        annotations.append(ArcLabels{drawAxisArcs(p, camera, occupied), degrees});
+      }
+      // Place labels only after reserving the space used by every arc.
+      if (axisAngles)
+        for (const auto& item : annotations)
+          for (int n = 0; n < item.anchors.size(); ++n)
+            if (!item.degrees[n].isEmpty())
+              tag(item.anchors[n], axisColors[n], item.degrees[n], -1);
+    }
+    if (baselines)
+      for (auto entry : data["pairs"].toArray())
+      {
+        auto pair = entry.toArray();
+        int a = pair.at(0).toInt(), b = pair.at(1).toInt();
+        auto mid = (markers[a] + markers[b]) * .5;
+        tag(mid, QColor("#c4d6e6"), fmt(pair.at(2).toDouble()) + " mm", -1);
+      }
+    if (labels)
+      for (QJsonValue c : data["cameras"].toArray())
+      {
+        int id = c["slot"].toInt();
+        auto color = c["enabled"].toBool() ? tint(id) : QColor("#a0aab7");
+        tag(markers[id], color, QString("CSI %1").arg(id), id);
+      }
+    p.restore();
+    drawReadout(p, footer);
+  }
   void paintEvent(QPaintEvent*) override
   {
     QPainter p(this);
-    p.fillRect(rect(), QColor("#101f2e"));
+    QRadialGradient background(rect().center(), .7 * qMax(width(), height()));
+    background.setColorAt(0, QColor("#192e40"));
+    background.setColorAt(1, QColor("#0a1521"));
+    p.fillRect(rect(), background);
     p.setRenderHint(QPainter::Antialiasing);
     markers.clear();
+    tags.clear();
     basis();
     if (mode)
       coverage(p);
@@ -545,7 +829,8 @@ class Scene : public QWidget
         h = qMax(h, double(abs(t.y())));
         extent = qMax(extent, double(t.length()) + 30);
       }
-      p.setPen(QColor("#233b4d"));
+      viewShift = -readoutHeight() * .5 - qMin(width(), height()) * .04;
+      p.setPen(QColor(117, 158, 189, 26));
       for (int i = -10; i <= 10; ++i)
       {
         p.drawLine(project({i * 20.f, -200, -19}), project({i * 20.f, 200, -19}));
@@ -553,10 +838,10 @@ class Scene : public QWidget
       }
       if (platform)
       {
-        body(p, {0, 0, -15}, {float(w * .78), 0, 0}, {0, float(h * .72), 0}, {0, 0, 2}, QColor("#41566e"));
+        body(p, {0, 0, -15}, {float(w * .78), 0, 0}, {0, float(h * .72), 0}, {0, 0, 2}, QColor("#30475b"));
         for (auto t : centers)
         {
-          p.setPen(QPen(QColor("#607c97"), 6, Qt::SolidLine, Qt::RoundCap));
+          p.setPen(QPen(QColor("#486176"), 4, Qt::SolidLine, Qt::RoundCap));
           p.drawLine(project({0, 0, -13}), project({t.x(), t.y(), -13}));
           p.drawLine(project({t.x(), t.y(), -13}), project(t));
         }
@@ -566,7 +851,7 @@ class Scene : public QWidget
         {
           auto pair = a.toArray();
           auto l = centers[pair.at(0).toInt()], r = centers[pair.at(1).toInt()];
-          p.setPen(QPen(QColor("#cce4ec"), 1.5, Qt::DashLine));
+          p.setPen(QPen(QColor("#a4b9ca"), 1.2, Qt::DashLine));
           p.drawLine(project(l), project(r));
         }
       std::sort(ordered.begin(), ordered.end(),
@@ -602,7 +887,7 @@ class Scene : public QWidget
           p.drawPolygon(ring);
         }
         p.setPen(QPen(color, 2));
-        p.drawLine(project(t), project(t + z * (fov ? range : float(extent * .32))));
+        p.drawLine(project(t), project(t + z * (fov ? range : float(extent * (id == selected ? .32 : .18)))));
         p.setPen(QPen(Qt::white, 2));
         p.drawLine(project(t), project(t - 12 * y));
         if (axes)
@@ -611,46 +896,59 @@ class Scene : public QWidget
           p.drawText(project(t - 15 * y), "↑");
         }
         markers[id] = project(t);
-        p.setPen(selected == id ? Qt::white : color);
-        if (labels)
-        {
-          auto q = project(t);
-          auto delta = q - QPointF(rect().center() + pan);
-          QPointF anchor = q + QPointF(delta.x() > 0 ? 30 : -88, delta.y() > 0 ? 10 : -36);
-          p.setPen(QPen(color, 1));
-          p.drawLine(q, anchor + QPointF(28, 12));
-          p.setBrush(QColor("#102032"));
-          p.drawRoundedRect(QRectF(anchor, QSizeF(58, 24)), 4, 4);
-          p.drawText(QRectF(anchor, QSizeF(58, 24)), Qt::AlignCenter, "CSI " + QString::number(id));
-        }
       }
       auto imu = data["imu"].toObject();
       auto t = vec(imu["t"]) * 1000;
       body(p, t, axis(imu, 0) * 6, axis(imu, 1) * 6, axis(imu, 2) * 2, QColor("#90b070"));
-      p.setPen(Qt::white);
       if (labels)
-        p.drawText(project(t) + QPointF(-12, 17), "IMU");
+      {
+        p.save();
+        QFont font = p.font();
+        font.setPixelSize(12);
+        font.setWeight(QFont::DemiBold);
+        p.setFont(font);
+        p.setPen(QColor("#eff7e9"));
+        p.drawText(project(t) + QPointF(-12, 22), "IMU");
+        p.restore();
+      }
       if (axes)
         for (int n = 0; n < 3; ++n)
         {
-          V v;
-          v[n] = extent * .65;
-          p.setPen(QPen(QColor(QStringList{"#f28072", "#7fd29b", "#83baff"}[n]), 2));
-          p.drawLine(project({}), project(v));
+          const auto v = t + axis(imu, n) * (extent * .65);
+          p.setPen(QPen(axisColors[n], 2));
+          p.drawLine(project(t), project(v));
           p.drawText(project(v), QStringList{"X", "Y", "Z"}[n]);
         }
+      annotate(p, project(t));
     }
-    p.setPen(QColor("#c3d7e8"));
-    p.drawText(12, 20,
-               mode ? "Hover for azimuth, elevation and visibility"
-                    : "RFU   •   Grid 20 mm   •   Housings and platform schematic");
+    QFont caption = p.font();
+    caption.setPixelSize(12);
+    p.setFont(caption);
+    p.setPen(QColor("#a5bbcc"));
+    if (mode)
+      p.drawText(16, 23, "Hover for azimuth, elevation and visibility");
+    else
+    {
+      p.drawText(16, 23, data["imu"].toObject()["assumedBody"].toBool()
+                            ? "IMU = body (assumed)   /   20 mm grid"
+                            : "IMU RFU   /   20 mm grid");
+      if (width() >= 555)
+        for (int i = 0; i < 3; ++i)
+        {
+          p.setPen(axisColors[i]);
+          const QStringList legend = directionAngles || arcMode == ArcsOff
+                                         ? QStringList{"+X  Right", "+Y  Forward", "+Z  Up"}
+                                         : QStringList{"Heading", "Elevation", "Roll"};
+          p.drawText(width() - 265 + i * 90, 23, legend[i]);
+        }
+    }
   }
   void mousePressEvent(QMouseEvent* e) override
   {
     last = e->pos();
-    if (!mode)
+    if (!mode && last.y() < height() - readoutHeight())
       for (auto id : markers.keys())
-        if (QLineF(last, markers[id]).length() < 13)
+        if (tags.value(id).contains(last) || QLineF(last, markers[id]).length() < 13)
           pick(id);
   }
   void mouseMoveEvent(QMouseEvent* e) override
@@ -699,6 +997,10 @@ class Scene : public QWidget
 public:
   int selected = -1, mode = 0;
   double yaw = 18, pitch = 60, sight = 0;
+  enum ArcMode { ArcsOff, SelectedCamera, AllCameras };
+  ArcMode arcMode = SelectedCamera;
+  bool directionAngles = false;
+  bool offsets = true, angles = true, axisAngles = true;
   bool axes = false, platform = true, fov = false, fillCone = false, labels = true, baselines = true;
   QJsonObject data;
   std::function<void(int)> pick;
@@ -743,9 +1045,10 @@ public:
         seen[j] += w;
       map.setPixel(i % 720, i / 720, n ? qRgb(r / n, g / n, b / n) : qRgb(29, 50, 68));
     }
-    QString summary =
-        QString("Sky coverage   ≥1  %1%    ≥2  %2%    ≥3  %3%")
-            .arg(fmt(100 * seen[0] / weight), fmt(100 * seen[1] / weight), fmt(100 * seen[2] / weight));
+    QString summary = "<b>Sky coverage</b><table width='100%' cellspacing='0' cellpadding='3'><tr>";
+    for (int i = 0; i < 3; ++i)
+      summary += QString("<td>≥%1 &nbsp; <b>%2%</b></td>").arg(i + 1).arg(fmt(100 * seen[i] / weight));
+    summary += "</tr></table><table width='100%' cellspacing='0' cellpadding='3'>";
     for (auto entry : rig["pairs"].toArray())
     {
       auto pair = entry.toArray();
@@ -761,18 +1064,42 @@ public:
         if (masks[a].at(i) && masks[b].at(i))
           both += w;
       }
-      summary += QString("\nCSI %1–%2   %3 mm    %4°    overlap %5%")
+      summary += QString("<tr><td>CSI %1–%2</td><td>%3 mm</td><td>%4°</td>"
+                         "<td align='right'>%5% overlap</td></tr>")
                      .arg(a)
                      .arg(b)
                      .arg(fmt(pair.at(2).toDouble()), fmt(pair.at(3).toDouble()),
                           fmt(100 * both / qMax(1.e-9, either)));
     }
     reset();
-    return summary;
+    return summary + "</table>";
   }
 };
 RigView::RigView(QWidget* parent) : QWidget(parent)
 {
+  setObjectName("rigView");
+  setStyleSheet(R"(
+    #rigView { background:#ffffff; }
+    #rigView QLabel, #rigView QComboBox, #rigView QPushButton { color:#27465c; font-size:13px; }
+    #rigView QPushButton, #rigView QComboBox { background:white; border:1px solid #cedbe3; border-radius:5px; padding:6px 12px; }
+    #rigView QPushButton[hasMenu="true"] { padding-right:19px; }
+    #rigView QPushButton:hover { background:#edf7f7; border-color:#7cb8b9; }
+    #rigView QSlider::groove:horizontal { background:#dce6ec; height:4px; border-radius:2px; }
+    #rigView QSlider::handle:horizontal { background:#087e80; width:12px; margin:-4px 0; border-radius:6px; }
+    #rigView QSlider::sub-page:horizontal { background:#087e80; }
+    #rigView QSplitter::handle { background:#e1e9ef; }
+    #rigInspector { background:#f5f8fa; }
+    #rigInspector QLabel { font-size:13px; color:#365167; }
+    #rigInspector QTableWidget, #rigInspector QTextBrowser {
+      background:white; color:#1b3549; border:1px solid #dde7ed; font-size:13px;
+      selection-background-color:#d6f1ef; selection-color:#075e61;
+    }
+    #rigView QPushButton::menu-indicator { subcontrol-position:right center; right:5px; }
+    #rigInspector QHeaderView::section { font-size:12px; background:#e8eff4; color:#50697b; border:none; padding:6px 1px; font-weight:500; }
+    #rigInspector QTableWidget::item { border-bottom:1px solid #eef3f6; }
+    #rigInspector QTextBrowser { padding:6px; }
+    #rigView QLabel#rigHints { color:#5e7889; font-size:12px; padding:3px; }
+  )");
   auto* layout = new QVBoxLayout(this);
   auto* bar = new QHBoxLayout;
   layout->addLayout(bar);
@@ -829,8 +1156,11 @@ RigView::RigView(QWidget* parent) : QWidget(parent)
   for (auto pair : QList<QPair<QString, bool*>>{{"Mount", &scene->platform},
                                                 {"Labels", &scene->labels},
                                                 {"Baselines", &scene->baselines},
+                                                {"Mount angles", &scene->angles},
+                                                {"Angle values", &scene->axisAngles},
+                                                {"IMU offsets", &scene->offsets},
                                                 {"Fill", &scene->fillCone},
-                                                {"Axes", &scene->axes},
+                                                {"IMU axes", &scene->axes},
                                                 {"FOV", &scene->fov}})
   {
     auto* box = layers->addAction(pair.first);
@@ -845,10 +1175,39 @@ RigView::RigView(QWidget* parent) : QWidget(parent)
               scene->update();
             });
   }
+  auto* arcMenu = layers->addMenu("Angle arcs");
+  auto* group = new QActionGroup(arcMenu);
+  for (auto choice : {Scene::ArcsOff, Scene::SelectedCamera, Scene::AllCameras})
+  {
+    auto* action = arcMenu->addAction(QStringList{"Off", "Selected camera", "All cameras"}[choice]);
+    group->addAction(action);
+    action->setCheckable(true);
+    action->setChecked(choice == scene->arcMode);
+    connect(action, &QAction::triggered, this, [=] {
+      scene->arcMode = choice;
+      scene->update();
+    });
+  }
+  arcMenu->addSeparator();
+  auto* reference = new QActionGroup(arcMenu);
+  for (bool direction : {false, true})
+  {
+    auto* action = arcMenu->addAction(direction ? "Optical axis to IMU X/Y/Z" : "IMU heading / elevation / roll");
+    reference->addAction(action);
+    action->setCheckable(true);
+    action->setChecked(direction == scene->directionAngles);
+    connect(action, &QAction::triggered, this, [=] {
+      scene->directionAngles = direction;
+      scene->update();
+    });
+  }
   auto* length = new QSlider(Qt::Horizontal);
   length->setRange(0, 100);
   auto* distance = new QLabel("Auto");
-  bar->addWidget(new QLabel("Range"));
+  bar->addStretch();
+  length->setMaximumWidth(210);
+  distance->setMinimumWidth(64);
+  bar->addWidget(new QLabel("FOV range"));
   bar->addWidget(length);
   bar->addWidget(distance);
   connect(length, &QSlider::valueChanged, this,
@@ -863,16 +1222,28 @@ RigView::RigView(QWidget* parent) : QWidget(parent)
   layout->addWidget(split, 1);
   split->addWidget(scene);
   auto* side = new QWidget;
+  side->setObjectName("rigInspector");
   auto* v = new QVBoxLayout(side);
+  v->setSpacing(10);
+  v->setContentsMargins(12, 12, 12, 12);
   split->addWidget(side);
   stats = new QLabel;
   stats->setWordWrap(true);
   v->addWidget(stats);
+  v->addWidget(new QLabel("<b>Mount angles in IMU frame</b>"));
   table = grid({"CSI", "Heading °", "Elev. °", "Roll °"});
+  table->horizontalHeaderItem(1)->setToolTip("Optical axis heading from IMU +Y toward +X");
+  table->horizontalHeaderItem(2)->setToolTip("Optical axis elevation above IMU XY, positive toward +Z");
+  table->horizontalHeaderItem(3)->setToolTip("Image top tilt about the optical axis from projected IMU +Z");
+  table->setShowGrid(false);
+  table->horizontalHeader()->setHighlightSections(false);
+  table->verticalHeader()->setDefaultSectionSize(32);
   v->addWidget(table);
   details = new QTextBrowser;
   v->addWidget(details, 2);
-  split->setSizes({710, 365});
+  split->setStretchFactor(0, 1);
+  split->setStretchFactor(1, 0);
+  split->setSizes({780, 375});
   connect(table, &QTableWidget::currentCellChanged, this,
           [=](int i)
           {
@@ -884,46 +1255,77 @@ RigView::RigView(QWidget* parent) : QWidget(parent)
               details->clear();
               return;
             }
-            QString text = QString("CSI %1   %2    %3\n%4   %5\n")
-                               .arg(scene->selected)
-                               .arg(cam["model"].toString(), values(cam["size"], 1, 0),
-                                    cam["enabled"].toBool() ? "Enabled" : "Disabled",
-                                    cam["estimator"].toBool() ? "In estimator" : "Excluded");
-            text += "FOV H / V / D (°)   " + values(cam["fov"]) + "\n" + cam["notes"].toString() + "\n";
-            for (auto v : {axis(cam, 2), -axis(cam, 1)})
+            auto field = [](QString name, QString value) {
+              return "<tr><td style='color:#607588'>" + name.toHtmlEscaped() +
+                     "</td><td align='right'>" + value.toHtmlEscaped() + "</td></tr>";
+            };
+            auto heading = [](QString title) {
+              return "<p style='margin-top:12px; margin-bottom:4px; color:#006f71'><b>" +
+                     title.toHtmlEscaped() + "</b></p><table width='100%' cellspacing='0' cellpadding='3'>";
+            };
+            auto matrix = [](QJsonObject obj) {
+              QString html = "</table><table width='100%' bgcolor='#eff4f7' cellpadding='4' cellspacing='0'>";
+              for (auto r : obj["R"].toArray())
+              {
+                html += "<tr>";
+                for (auto x : r.toArray())
+                  html += "<td align='right'>" + QString::number(x.toDouble(), 'f', 7) + "</td>";
+                html += "</tr>";
+              }
+              return html + "</table>";
+            };
+            QString text = heading(QString("CSI %1   /   %2").arg(scene->selected).arg(cam["model"].toString()));
+            text += field("Resolution", values(cam["size"], 1, 0).replace("   ", " × "));
+            text += field(cam["enabled"].toBool() ? "Enabled" : "Disabled",
+                          cam["estimator"].toBool() ? "In estimator" : "Excluded");
+            text += field("FOV H / V / D (°)", values(cam["fov"]));
+            text += "</table>";
+            if (!cam["notes"].toString().isEmpty())
+              text += "<p>" + cam["notes"].toString().toHtmlEscaped() + "</p>";
+            auto relative = cam["T_I_C"].toObject();
+            if (!relative.isEmpty())
             {
-              text += (v == axis(cam, 2) ? "Optical axis   " : "Image top    ") +
-                      values(QJsonArray{v.x(), v.y(), v.z()}, 1, 4) + "\n";
+              text += heading("Camera in IMU   /   T_I_C");
+              text += field("Distance", fmt(vec(relative["t"]).length() * 1000) + " mm");
+              text += field("XYZ (mm)", values(relative["t"], 1000, 3));
+              text += field("Raw Euler XYZ (°)", values(relative["euler"])) + matrix(relative);
             }
+            text += heading("Directions in IMU frame");
+            text += field("Optical axis", opticalAxisAngles(cam, 2).join("  "));
+            for (auto v : {axis(relative, 2), -axis(relative, 1)})
+              text += field(v == axis(relative, 2) ? "Forward" : "Image top",
+                            values(QJsonArray{v.x(), v.y(), v.z()}, 1, 4));
+            text += "</table>";
             for (auto p : scene->data["pairs"].toArray())
             {
               auto a = p.toArray();
               int l = a.at(0).toInt(), r = a.at(1).toInt();
               if (scene->selected == l || scene->selected == r)
               {
-                text += QString("\nCSI %1 in CSI %2   %3 mm   %4°\n")
-                            .arg(r)
-                            .arg(l)
-                            .arg(fmt(a.at(2).toDouble()), fmt(a.at(3).toDouble()));
-                text += "Centre (mm)   " + values(a.at(4), 1000, 3) + "\nXYZ (°)   " + values(a.at(5)) + "\n";
+                text += heading(QString("CSI %1 in CSI %2").arg(r).arg(l));
+                text += field("Baseline", fmt(a.at(2).toDouble()) + " mm");
+                text += field("Axis separation", fmt(a.at(3).toDouble()) + "°");
+                text += field("Centre (mm)", values(a.at(4), 1000, 3));
+                text += field("Rotation XYZ (°)", values(a.at(5))) + "</table>";
               }
             }
             for (bool imu : {false, true})
             {
               auto obj = imu ? scene->data["imu"].toObject() : cam;
-              text += imu ? "\nIMU   T_B_I\n" : "\nCamera   T_B_C\n";
-              for (auto r : obj["R"].toArray())
-                text += values(r, 1, 7) + "\n";
-              text +=
-                  "Centre (mm)   " + values(obj["t"], 1000, 3) + "\nXYZ (°)   " + values(obj["euler"]) + "\n";
+              text += heading(imu ? "IMU in body   /   T_B_I" : "Camera in body   /   T_B_C");
+              text += field("Centre (mm)", values(obj["t"], 1000, 3));
+              text += field("Rotation XYZ (°)", values(obj["euler"])) + matrix(obj);
               if (abs(axis(obj, 0).z()) > .99999999)
-                text += "Check Euler singularity\n";
+                text += "<p>Check Euler singularity</p>";
               if (obj["body"].toBool())
-                text += "IMU frame coincides with B\n";
+                text += "<p>IMU frame coincides with B</p>";
             }
-            text += "\nEuler convention   Rz · Ry · Rx\nIntrinsics   " + values(cam["intrinsics"], 1, 4) +
-                    "\nDistortion   " + values(cam["coeffs"], 1, 7);
-            details->setPlainText(text);
+            text += heading("Calibration parameters");
+            text += field("Euler order", "Rz · Ry · Rx") + "</table>";
+            text += "<p>Intrinsics<br>" + values(cam["intrinsics"], 1, 4) + "</p>";
+            text += "<p>Distortion<br>" + values(cam["coeffs"], 1, 7) + "</p>";
+            details->setHtml(text);
+            details->verticalScrollBar()->setValue(0);
           });
   scene->pick = [this](int id)
   {
@@ -931,8 +1333,10 @@ RigView::RigView(QWidget* parent) : QWidget(parent)
       if (table->item(i, 0)->text().toInt() == id)
         table->setCurrentCell(i, 0);
   };
-  layout->addWidget(new QLabel(
-      "Drag to orbit   •   Right drag to pan   •   Wheel to zoom   •   Select a camera for its FOV"));
+  auto* hint = new QLabel("Drag to orbit     ·     Right drag to pan     ·     Scroll to zoom     ·     Click a camera to inspect");
+  hint->setObjectName("rigHints");
+  hint->setWordWrap(true);
+  layout->addWidget(hint);
 }
 void RigView::display(const QJsonObject& data)
 {
@@ -945,8 +1349,12 @@ void RigView::display(const QJsonObject& data)
     for (auto x : e["angles"].toArray())
       line << (x.isNull() ? "—" : fmt(x.toDouble()));
     row(table, line);
-    table->item(table->rowCount() - 1, 0)->setForeground(tint(e["slot"].toInt()));
+    for (int col = 0; col < line.size(); ++col)
+      table->item(table->rowCount() - 1, col)->setTextAlignment(Qt::AlignCenter);
+    table->item(table->rowCount() - 1, 0)->setForeground(tint(e["slot"].toInt()).darker(165));
   }
+  table->setMaximumHeight(table->horizontalHeader()->sizeHint().height() +
+                          table->rowCount() * table->verticalHeader()->defaultSectionSize() + 4);
   if (table->rowCount())
     table->setCurrentCell(0, 0);
 }

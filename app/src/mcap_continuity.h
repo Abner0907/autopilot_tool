@@ -74,5 +74,5 @@ private:
   std::map<QString, std::vector<std::array<qint64, 4>>> _ids;
 };
 
-QString csvRow(const Stream& stream, const Event& event);
+QString csvRow(const Stream& stream, const Event& event, bool includeImuSource = false);
 }  // namespace continuity

@@ -11,6 +11,10 @@ namespace calibration
 namespace
 {
 using Action = std::function<void()>;
+QString durationText(qint64 seconds)
+{
+  return QString("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0'));
+}
 QPushButton* button(QString text, Action click, bool primary = false)
 {
   auto* b = new QPushButton(text);
@@ -656,8 +660,9 @@ class Window final : public QWidget
         "Use a window with reliable IMU coverage. Leave both limits blank to use the entire recording."));
     tools(v, true);
     v = page("Apply to config");
-    auto* guide = new QLabel("Select one *-camchain-imucam.yaml per stereo pair. CSI slots come from the "
-                             "camera topics. For stereo geometry alone, select a single *-camchain.yaml.");
+    auto* guide = new QLabel("Select one 4-camera *-camchain-imucam.yaml (leave Other pair empty), or one "
+                             "per stereo pair. CSI slots come from camera topics. For stereo geometry alone, "
+                             "select a single *-camchain.yaml.");
     guide->setWordWrap(true);
     v->addWidget(guide);
     v->addLayout(pathRow("applyChain", "Primary result"));
@@ -991,6 +996,7 @@ class Window final : public QWidget
     }
     if (task == "continuity")
     {
+      info->setText("Checking IMU and camera timing…");
       duration = 0;
       scanButton->setEnabled(false);
       clearScan();
@@ -1032,7 +1038,34 @@ class Window final : public QWidget
     }
     job = new Job(task, input, this);
     connect(job, &Job::message, this, [this](QString s) { note(s); });
-    connect(job, &Job::phase, status, &QLabel::setText);
+    connect(job, &Job::phase, this, [this](const QString& title)
+            {
+              status->setText(title);
+              status->setToolTip(title);
+              busy->resetFormat();
+              busy->setRange(0, 0);
+            });
+    connect(job, &Job::detectionProgress, this,
+            [this, clock = QElapsedTimer(), stage = QString()](int done, int total) mutable
+            {
+              if (!done || stage.isEmpty())
+              {
+                stage = status->text();
+                clock.start();
+              }
+              busy->setRange(0, total);
+              busy->setFormat(QString::number(100.0 * done / total, 'f', 1) + "%");
+              busy->setValue(done);
+              QString text = stage + QString(" · AprilGrid  %1/%2").arg(done).arg(total);
+              // Only estimate image detection. Solver time depends on convergence.
+              if (done > 0 && done < total && clock.elapsed() >= 1000)
+              {
+                const double seconds = clock.elapsed() * .001 * (total - done) / done;
+                text += " · ~" + durationText(qint64(std::ceil(seconds))) + " left";
+              }
+              status->setText(text);
+              status->setToolTip(text);
+            });
     connect(job, &Job::progress, this,
             [this](int n)
             {
@@ -1063,7 +1096,6 @@ class Window final : public QWidget
     time->clear();
     const auto task = done->task;
     const auto out = done->result;
-    status->setText(task + (done->error.isEmpty() ? "   •   Complete" : "   •   Stopped"));
     for (QString key : {"stereo", "joint"})
       if (out.contains(key))
       {
@@ -1073,10 +1105,14 @@ class Window final : public QWidget
     for (QString key : {"cameraChain", "applyChain"})
       if (out.contains(key))
         set(key, out[key].toString());
+    status->setText(task + (done->error.isEmpty() ? "   •   Complete" : "   •   Stopped"));
+    status->setToolTip({});
     if (!done->error.isEmpty())
     {
       scanOnLoad = 0;
       showLog->setChecked(true);
+      if (task == "continuity")
+        info->setText(done->error == "Cancelled" ? "Timing check cancelled" : "Timing check failed · See log");
       if (task == "diff" || task == "apply")
       {
         destination->setText((task == "diff" ? "Review blocked · No file written. " : "Save failed · ") +
@@ -1300,7 +1336,7 @@ public:
     stop->hide();
     r->addWidget(stop);
     connect(&timer, &QTimer::timeout, this,
-            [this] { time->setText(QString::number(elapsed.elapsed() / 1000) + " s"); });
+            [this] { time->setText(durationText(elapsed.elapsed() / 1000)); });
 
     resetDefaults();
     QSettings settings("Athena", "AthenaCalibration");

@@ -230,7 +230,7 @@ J allan(const J& q, const Recording& r)
 J exports(const J& q)
 {
   McapParser::Options opt;
-  opt.indexImages = false;
+  opt.continuityOnly = true;
   opt.continuity.imuTopic = qt(str(q, "stream", "/imu/data"));
   auto param = [&](string k)
   {

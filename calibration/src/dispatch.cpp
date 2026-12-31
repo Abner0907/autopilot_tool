@@ -65,9 +65,13 @@ J dispatch(const J& q)
   bool joint = task == "joint";
   string prefix = str(q, "prefix");
   solve(q, r, joint);
+  std::cerr << "@phase Checking calibration quality" << std::endl;
   audit(prefix, joint);
   if (q.value("pdf", true))
+  {
+    std::cerr << "@phase Writing PDF report" << std::endl;
     report(prefix + (joint ? "-camchain-imucam.yaml" : "-camchain.yaml"), q, true);
+  }
   return J::object();
 }
 } // namespace native
